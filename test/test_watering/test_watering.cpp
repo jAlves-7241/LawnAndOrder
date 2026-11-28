@@ -16,8 +16,11 @@ void setUp(void) {
     resetAllTestMocks();
     gState.rtc_valid = true;
     gState.setup_done = true;
+    rtclock = RTClock();
     storage = Storage();
     history = History();
+    wateringCtrl = WateringController();
+    scheduler = Scheduler();
     storage.begin();
     history.begin();
     wateringCtrl.begin();

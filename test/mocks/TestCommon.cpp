@@ -1,5 +1,6 @@
 #include "TestCommon.h"
 #include "log.h"
+#include "esp_task_wdt.h"
 
 // Define global mock variables
 uint32_t _mock_millis = 1000;
@@ -36,5 +37,8 @@ void resetAllTestMocks() {
     _log_suspended = false;
     _log_suppressed_total = 0;
     _log_suppressed_warn_err = 0;
+    _mock_wdt_delete_calls = 0;
+    _mock_wdt_add_calls = 0;
+    _mock_wdt_paused = false;
     initAppState();
 }

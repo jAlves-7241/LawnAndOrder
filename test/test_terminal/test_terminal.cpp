@@ -47,14 +47,23 @@ void setUp(void) {
     _ui_in_setup = false;
     _ui_synced_setup = false;
     _ui_refreshed_clock = false;
+    rtclock = RTClock();
+    storage = Storage();
+    history = History();
+    wateringCtrl = WateringController();
+    scheduler = Scheduler();
+    terminal = Terminal();
     terminal.begin();
     storage.begin();
     history.begin();
+    wateringCtrl.begin();
     gState.rtc_valid = true;
     Serial.reset();
 }
 
-void tearDown(void) {}
+void tearDown(void) {
+    wateringCtrl.stop();
+}
 
 struct UnitTestAccess {
 static void test_terminal_help_command(void) {

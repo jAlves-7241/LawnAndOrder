@@ -814,6 +814,7 @@ static void test_storage_rejects_and_sanitizes_pre_2020_suspended_until(void) {
 
 void setUp(void) {
     resetAllTestMocks();
+    storage = Storage();
     storage.begin();
 }
 

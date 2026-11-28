@@ -300,6 +300,24 @@ static void test_boot_system_full_order_and_recovery_invariants(void) {
     tickSystem(ui);
 }
 
+static void test_clear_i2c_bus_stuck_sda_runs_nine_clocks(void) {
+    memset(_mock_gpio, LOW, sizeof(_mock_gpio));
+    memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
+    memset(_mock_gpio_glitch_low, 0, sizeof(_mock_gpio_glitch_low));
+    _mock_gpio[PIN_SDA] = LOW;
+    _mock_enforce_periman = true;
+
+    uint32_t usBefore = micros();
+    bool ok = clearI2CBus();
+
+    TEST_ASSERT_TRUE(ok);
+    TEST_ASSERT_FALSE(_mock_gpio_glitch_low[PIN_SCL]);
+    // 25 us settle + 9 * 50 us SCL clocks + 75 us STOP + 2000 us settle = 2550 us
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(2550UL, micros() - usBefore);
+
+    _mock_enforce_periman = false;
+}
+
 };
 
 int main(void) {
@@ -309,5 +327,6 @@ int main(void) {
     RUN_UT(test_recover_i2c_with_throttle_and_wraparound);
     RUN_UT(test_evaluate_boot_suspension_all_paths);
     RUN_UT(test_boot_system_full_order_and_recovery_invariants);
+    RUN_UT(test_clear_i2c_bus_stuck_sda_runs_nine_clocks);
     return UNITY_END();
 }

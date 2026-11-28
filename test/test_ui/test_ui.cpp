@@ -1766,6 +1766,8 @@ void setUp(void) {
     rtclock = RTClock();
     storage = Storage();
     history = History();
+    wateringCtrl = WateringController();
+    scheduler = Scheduler();
     storage.begin();
     history.begin();
     wateringCtrl.begin();
