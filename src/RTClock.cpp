@@ -42,7 +42,8 @@ bool RTClock::_ensureRtcDriver() {
 
 bool RTClock::begin() {
     const bool wasValid = gState.rtc_valid;
-    if (wasValid && _anchorUnix >= UNIX_MIN_VALID && gState.now.unix == _lastKnownUnix) {
+    if (wasValid && _anchorUnix >= UNIX_MIN_VALID && _anchorUnix <= UNIX_MAX_VALID &&
+        gState.now.unix == _lastKnownUnix) {
         _incrementSoftwareClock();
     }
     const SystemTime prevTime = gState.now;
@@ -249,10 +250,11 @@ void RTClock::update() {
                         LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_FAIL_REC);
                         _batRecoveryWarned = true;
                     }
-                    if (_anchorUnix >= UNIX_MIN_VALID && gState.now.unix == _lastKnownUnix) {
+                    if (_anchorUnix >= UNIX_MIN_VALID && _anchorUnix <= UNIX_MAX_VALID &&
+                        gState.now.unix == _lastKnownUnix) {
                         _incrementSoftwareClock();
                     }
-                    DateTime restoredUtc = (gState.now.unix >= UNIX_MIN_VALID)
+                    DateTime restoredUtc = (gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID)
                         ? DateTime(gState.now.unix)
                         : localToUtc(DateTime(gState.now.year, gState.now.month, gState.now.day,
                                               gState.now.hour, gState.now.min, gState.now.sec));
@@ -388,10 +390,11 @@ void RTClock::update() {
                 LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_FAIL_REC);
                 _batRecoveryWarned = true;
             }
-            if (_anchorUnix >= UNIX_MIN_VALID && gState.now.unix == _lastKnownUnix) {
+            if (_anchorUnix >= UNIX_MIN_VALID && _anchorUnix <= UNIX_MAX_VALID &&
+                gState.now.unix == _lastKnownUnix) {
                 _incrementSoftwareClock();
             }
-            DateTime restoredUtc = (gState.now.unix >= UNIX_MIN_VALID)
+            DateTime restoredUtc = (gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID)
                 ? DateTime(gState.now.unix)
                 : localToUtc(DateTime(gState.now.year, gState.now.month, gState.now.day,
                                       gState.now.hour, gState.now.min, gState.now.sec));
@@ -476,6 +479,7 @@ bool RTClock::set(uint16_t year, uint8_t month,  uint8_t day,
         _lostPower = false;
         _batteryLow = false;
         _batRecoveryWarned = false;
+        _consecErrors = 0;
         _lastReadMs = millis();
     } else {
         _lastReadMs = millis();

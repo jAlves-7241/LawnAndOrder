@@ -760,6 +760,39 @@ static void test_rtclock_begin_osf_restore_accepts_valid_utc_across_year_2100_lo
     TEST_ASSERT_EQUAL_UINT32(late2099Utc, rtclock._rtc.now().unixtime());
 }
 
+static void test_rtclock_set_clears_consec_errors_and_update_osf_bounds(void) {
+    // 1. Successful hardware set() resets _consecErrors so one later glitch does not trigger bus recovery
+    static int errCbCalls = 0;
+    errCbCalls = 0;
+    rtclock.setErrorCallback([]() { errCbCalls++; });
+    TEST_ASSERT_TRUE(rtclock.begin());
+    rtclock._consecErrors = 2;
+
+    TEST_ASSERT_TRUE(rtclock.set(2026, 6, 15, 10, 0, 0));
+    TEST_ASSERT_EQUAL_UINT8(0, rtclock._consecErrors);
+
+    rtclock._rtc.mockI2cReadFail = true;
+    advanceMockMillis(31000);
+    rtclock.update();
+    TEST_ASSERT_EQUAL_INT(0, errCbCalls);
+    TEST_ASSERT_EQUAL_UINT8(1, rtclock._consecErrors);
+    rtclock._rtc.mockI2cReadFail = false;
+
+    // 2. update() OSF restore falls back to localToUtc() when gState.now.unix > UNIX_MAX_VALID
+    gState.rtc_valid = true;
+    gState.now = { 2026, 6, 15, 12, 0, 0, 1, UNIX_MAX_VALID + 100UL };
+    rtclock._anchorMs = millis();
+    rtclock._anchorUnix = gState.now.unix;
+    rtclock._lastKnownUnix = gState.now.unix;
+    rtclock._rtc.mockLostPower = true;
+    advanceMockMillis(31000);
+    rtclock.update();
+    TEST_ASSERT_FALSE(rtclock._lostPower);
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+    TEST_ASSERT_EQUAL_UINT16(2026, gState.now.year);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(UNIX_MAX_VALID, gState.now.unix);
+}
+
 };
 
 int main(void) {
@@ -785,5 +818,6 @@ int main(void) {
     RUN_UT(test_rtclock_failed_set_aligns_hotplug_retry_interval);
     RUN_UT(test_rtclock_hotplug_osf_restore_reanchors_sw_clock);
     RUN_UT(test_rtclock_begin_osf_restore_accepts_valid_utc_across_year_2100_local);
+    RUN_UT(test_rtclock_set_clears_consec_errors_and_update_osf_bounds);
     return UNITY_END();
 }
