@@ -3,6 +3,28 @@
 #include <string.h>
 #include "log.h"
 
+// Compile-time invariants for user-customizable config.h parameters
+static_assert(NUM_ZONES == 4, "NUM_ZONES must remain 4 (NVS v5 schema, CSV, and 20x4 UI)");
+static_assert(MAX_SLOTS_PER_MODE == 4, "MAX_SLOTS_PER_MODE must remain 4 (NVS v5 schema and UI)");
+static_assert(RELAY_ON != RELAY_OFF, "RELAY_ON and RELAY_OFF must be opposite logic levels");
+static_assert(sizeof(ZONE1_NAME) <= 8 && sizeof(ZONE2_NAME) <= 8 &&
+              sizeof(ZONE3_NAME) <= 8 && sizeof(ZONE4_NAME) <= 8,
+              "Zone default names must be <= 7 chars to fit 20x4 LCD menus without truncation");
+static_assert(ZONE1_DUR <= 20 && ZONE2_DUR <= 20 && ZONE3_DUR <= 20 && ZONE4_DUR <= 20,
+              "Default zone durations must be <= 20 min");
+static_assert(SCHED_INTENSO_SLOT0_H < 24 && SCHED_INTENSO_SLOT0_M < 60 &&
+              SCHED_INTENSO_SLOT1_H < 24 && SCHED_INTENSO_SLOT1_M < 60 &&
+              SCHED_INTENSO_SLOT2_H < 24 && SCHED_INTENSO_SLOT2_M < 60 &&
+              SCHED_MEDIO_SLOT0_H   < 24 && SCHED_MEDIO_SLOT0_M   < 60 &&
+              SCHED_MEDIO_SLOT1_H   < 24 && SCHED_MEDIO_SLOT1_M   < 60 &&
+              SCHED_FRACO_SLOT0_H   < 24 && SCHED_FRACO_SLOT0_M   < 60 &&
+              SCHED_CUSTOM_SLOT0_H  < 24 && SCHED_CUSTOM_SLOT0_M  < 60,
+              "Default schedule slot times must be valid HH:MM (0..23, 0..59)");
+static_assert(SCHED_CUSTOM_SLOTS >= 1 && SCHED_CUSTOM_SLOTS <= MAX_SLOTS_PER_MODE,
+              "SCHED_CUSTOM_SLOTS must be within 1..MAX_SLOTS_PER_MODE");
+static_assert(SCHED_CUSTOM_INTERVAL >= 1 && SCHED_CUSTOM_INTERVAL <= 14,
+              "SCHED_CUSTOM_INTERVAL must be within 1..14 days");
+
 AppState gState;
 
 // ─────────────────────────────────────────────────────────
