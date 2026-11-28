@@ -627,20 +627,42 @@ bool Scheduler::computeNext(AppMode mode, const SystemTime& now,
         limit = dayOffset + sched.interval_days;
     }
 
+    // Detect first pass of an ambiguous EU DST fall-back hour (same local hour repeats 3600 s later).
+    // Guard against synthetic SystemTime callers whose unix field is unset or unaligned with calendar fields.
+    bool inDstFallbackFirstPass = false;
+    if (gState.auto_dst && now.unix >= UNIX_MIN_VALID && now.unix <= UNIX_MAX_VALID) {
+        DateTime nowLocalCheck = RTClock::utcToLocal(DateTime(now.unix));
+        if (nowLocalCheck.year() == now.year &&
+            nowLocalCheck.month() == now.month &&
+            nowLocalCheck.day() == now.day &&
+            nowLocalCheck.hour() == now.hour &&
+            nowLocalCheck.minute() == now.min) {
+            DateTime nextHourLocal = RTClock::utcToLocal(DateTime(now.unix + 3600UL));
+            inDstFallbackFirstPass = (nextHourLocal.year() == now.year &&
+                                      nextHourLocal.month() == now.month &&
+                                      nextHourLocal.day() == now.day &&
+                                      nextHourLocal.hour() == now.hour);
+        }
+    }
+
     while (dayOffset <= limit) {
         uint32_t candidate_day_1970 = start_day_1970 + dayOffset;
 
         if (_dayMatches(sched, candidate_day_1970, writeBack)) {
             bool found = false;
-            uint16_t bestMins = 0xFFFF;
+            uint16_t bestKey = 0xFFFF;
             for (uint8_t i = 0; i < sched.slot_count; i++) {
                 const ScheduleSlot& sl = sched.slots[i];
-                
+                bool isFallbackRepeat = false;
+
                 // For today (dayOffset==0) skip slots already past (or already triggered
                 // within the 2h DST fall-back duplicate window on the active mode).
                 if (dayOffset == 0) {
                     if (sl.hour < now.hour) continue;
-                    if (sl.hour == now.hour && sl.minute <= now.min) continue;
+                    if (sl.hour == now.hour && sl.minute <= now.min) {
+                        if (!inDstFallbackFirstPass) continue;
+                        isFallbackRepeat = true;
+                    }
                     if (mode == gState.mode && now.unix >= UNIX_MIN_VALID &&
                         _lastTriggerUnix[i] > 0) {
                         DateTime slotLocal(now.year, now.month, now.day, sl.hour, sl.minute, 0);
@@ -651,9 +673,13 @@ bool Scheduler::computeNext(AppMode mode, const SystemTime& now,
                         }
                     }
                 }
-                uint16_t slotMins = (uint16_t)sl.hour * 60U + sl.minute;
-                if (!found || slotMins < bestMins) {
-                    bestMins = slotMins;
+                uint16_t slotKey = (uint16_t)sl.hour * 60U + sl.minute;
+                if (dayOffset == 0 && inDstFallbackFirstPass &&
+                    (isFallbackRepeat || sl.hour > now.hour)) {
+                    slotKey = (uint16_t)(slotKey + 60U); // Pass-2 and post-transition slots follow Pass-1
+                }
+                if (!found || slotKey < bestKey) {
+                    bestKey  = slotKey;
                     out_hour = sl.hour;
                     out_min  = sl.minute;
                     found    = true;

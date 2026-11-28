@@ -16,6 +16,13 @@
 
 void setUp(void) {
     resetAllTestMocks();
+    rtclock = RTClock();
+    storage = Storage();
+    history = History();
+    wateringCtrl = WateringController();
+    scheduler = Scheduler();
+    storage.begin();
+    history.begin();
     wateringCtrl.begin();
     gState.rtc_valid = true;
     gState.setup_done = true;
@@ -1367,6 +1374,74 @@ static void test_scheduler_dst_catchup_collision_and_superseded_defer_logging(vo
     wateringCtrl.stop();
 }
 
+static void test_scheduler_compute_next_october_dst_fallback_second_pass(void) {
+    // 2026-10-25 is the EU October DST fall-back Sunday (transition at 01:00 UTC).
+    // At 00:45 UTC (Pass 1 of the repeated hour), the local hour repeats at 01:45 UTC (Pass 2).
+    gState.auto_dst = true;
+    gState.mode = AppMode::PERSONALIZADO;
+
+    DateTime pass1Utc(2026, 10, 25, 0, 45, 0);
+    DateTime pass1Local = RTClock::utcToLocal(pass1Utc);
+    const uint8_t repHour = pass1Local.hour();
+    const uint32_t today1970 = DateTime(pass1Local.year(), pass1Local.month(), pass1Local.day(), 0, 0, 0).unixtime() / 86400UL;
+
+    SystemTime stPass1 = {
+        pass1Local.year(), pass1Local.month(), pass1Local.day(),
+        pass1Local.hour(), pass1Local.minute(), 0,
+        pass1Local.dayOfTheWeek(), pass1Utc.unixtime()
+    };
+
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::EVERY_X_DAYS;
+    cs.interval_days = 1;
+    cs.slot_count = 1;
+    cs.slots[0] = { repHour, 30 };
+    gState.custom_ref_day = today1970;
+    scheduler.clearLastTriggers();
+
+    // 1. Un-fired slot earlier in the repeated hour MUST be scheduled for today's Pass 2 (01:30 UTC)
+    uint8_t nextH = 0, nextM = 0;
+    uint32_t nextDay = 0;
+    TEST_ASSERT_TRUE(scheduler.computeNext(AppMode::PERSONALIZADO, stPass1, nextH, nextM, &nextDay, false));
+    TEST_ASSERT_EQUAL_UINT32(today1970, nextDay);
+    TEST_ASSERT_EQUAL_UINT8(repHour, nextH);
+    TEST_ASSERT_EQUAL_UINT8(30, nextM);
+    TEST_ASSERT_EQUAL_UINT32(DateTime(2026, 10, 25, 1, 30, 0).unixtime(),
+                             scheduler.getNextCycleUnix(stPass1));
+
+    // 2. If slot already fired in Pass 1 (00:30 UTC), Pass 2 is suppressed -> advances to tomorrow
+    scheduler._lastTriggerUnix[0] = DateTime(2026, 10, 25, 0, 30, 0).unixtime();
+    TEST_ASSERT_TRUE(scheduler.computeNext(AppMode::PERSONALIZADO, stPass1, nextH, nextM, &nextDay, false));
+    TEST_ASSERT_EQUAL_UINT32(today1970 + 1UL, nextDay);
+
+    // 3. Ordering: un-fired Pass-1 slot (:50 = 00:50 UTC) must beat un-fired Pass-2 slot (:30 = 01:30 UTC)
+    scheduler.clearLastTriggers();
+    cs.slot_count = 2;
+    cs.slots[0] = { repHour, 30 };
+    cs.slots[1] = { repHour, 50 };
+    TEST_ASSERT_TRUE(scheduler.computeNext(AppMode::PERSONALIZADO, stPass1, nextH, nextM, &nextDay, false));
+    TEST_ASSERT_EQUAL_UINT32(today1970, nextDay);
+    TEST_ASSERT_EQUAL_UINT8(repHour, nextH);
+    TEST_ASSERT_EQUAL_UINT8(50, nextM);
+
+    // 4. In Pass 2 (01:45 UTC), :30 is genuinely in the past -> advances to tomorrow
+    cs.slot_count = 1;
+    DateTime pass2Utc(2026, 10, 25, 1, 45, 0);
+    DateTime pass2Local = RTClock::utcToLocal(pass2Utc);
+    SystemTime stPass2 = {
+        pass2Local.year(), pass2Local.month(), pass2Local.day(),
+        pass2Local.hour(), pass2Local.minute(), 0,
+        pass2Local.dayOfTheWeek(), pass2Utc.unixtime()
+    };
+    TEST_ASSERT_TRUE(scheduler.computeNext(AppMode::PERSONALIZADO, stPass2, nextH, nextM, &nextDay, false));
+    TEST_ASSERT_EQUAL_UINT32(today1970 + 1UL, nextDay);
+
+    // 5. With auto_dst == false, no repeated hour exists -> advances to tomorrow
+    gState.auto_dst = false;
+    TEST_ASSERT_TRUE(scheduler.computeNext(AppMode::PERSONALIZADO, stPass1, nextH, nextM, &nextDay, false));
+    TEST_ASSERT_EQUAL_UINT32(today1970 + 1UL, nextDay);
+}
+
 };
 
 int main(void) {
@@ -1412,5 +1487,6 @@ int main(void) {
     RUN_UT(test_scheduler_collision_defers_after_test_and_custom_runs);
     RUN_UT(test_scheduler_collision_manual_sets_skipped_indicator_no_double_water);
     RUN_UT(test_scheduler_dst_catchup_collision_and_superseded_defer_logging);
+    RUN_UT(test_scheduler_compute_next_october_dst_fallback_second_pass);
     return UNITY_END();
 }
