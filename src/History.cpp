@@ -944,7 +944,7 @@ void History::_rotateAndAppend(const char* newLine) {
 
     auto fallbackAppend = [&]() {
         if (_appendCsvLine(newLine)) {
-            _lineCount++;
+            if (_lineCount < 0xFFFFU) _lineCount++;
             LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_OPEN_FAIL);
         } else {
             LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
@@ -1004,7 +1004,6 @@ void History::flushDeferredBeforeReboot() {
             _rotPendingInFile = true;
         }
     }
-    if (_defHead == _defTail) return;
     while (_defHead != _defTail && _rotState == RotState::IDLE && _exportState == ExportState::IDLE) {
         _drainOneDeferred();
     }
@@ -1018,6 +1017,17 @@ void History::flushDeferredBeforeReboot() {
         char line[LINE_BUF];
         _entryToLine(e, line, sizeof(line));
         _appendPendingLine(line);
+    }
+    // Close any open LittleFS streams only after all deferred entries are safely journaled
+    if (_rotSrc) _rotSrc.close();
+    if (_rotDst) _rotDst.close();
+    if (_rotState != RotState::IDLE) {
+        _rotState = RotState::IDLE;
+    }
+    if (_exportFile) _exportFile.close();
+    if (_exportState != ExportState::IDLE) {
+        _exportState = ExportState::IDLE;
+        _log_suspended = false;
     }
 }
 
@@ -1140,8 +1150,8 @@ void History::update() {
                     }, &pendReadErr);
                     pf.close();
                     if (pendReadErr || (_rotPendingInFile && pendingWritten == 0)) {
-                        if (_rotHadPriorPending) {
-                            _rotWriteErr = true; // Preserve original file and prior pending journal
+                        if (_rotHadPriorPending || pendingWritten > 0) {
+                            _rotWriteErr = true; // Preserve original file and avoid duplicating written pending entries
                         } else {
                             _rotPendingInFile = false; // Fall back to in-RAM _rotPendingLine
                         }

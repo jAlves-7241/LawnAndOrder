@@ -24,21 +24,25 @@ public:
     bool* writeFailPtr = nullptr;
     bool* partialWritePtr = nullptr;
     bool* readFailPtr = nullptr;
+    int*  readFailAfterPtr = nullptr;
     bool* bufferedSizePtr = nullptr;
 
     File() : filesMapPtr(nullptr), fsGenPtr(nullptr), openGen(0),
              readPos(0), committedSize(0), isOpen(false),
              writeFailPtr(nullptr), partialWritePtr(nullptr),
-             readFailPtr(nullptr), bufferedSizePtr(nullptr) {}
+             readFailPtr(nullptr), readFailAfterPtr(nullptr),
+             bufferedSizePtr(nullptr) {}
     File(const std::string& p, const std::string& m,
          std::map<std::string, std::string>* mapPtr,
          const uint64_t* genPtr, uint64_t gen,
          bool* wfPtr = nullptr, bool* rfPtr = nullptr,
-         bool* bufSizePtr = nullptr, bool* pwPtr = nullptr)
+         bool* bufSizePtr = nullptr, bool* pwPtr = nullptr,
+         int* rfAfterPtr = nullptr)
         : path(p), mode(m), filesMapPtr(mapPtr), fsGenPtr(genPtr), openGen(gen),
           readPos(0), committedSize(0), isOpen(true),
           writeFailPtr(wfPtr), partialWritePtr(pwPtr),
-          readFailPtr(rfPtr), bufferedSizePtr(bufSizePtr) {
+          readFailPtr(rfPtr), readFailAfterPtr(rfAfterPtr),
+          bufferedSizePtr(bufSizePtr) {
         if (std::string* c = _content()) {
             committedSize = c->size();
         }
@@ -118,6 +122,10 @@ public:
         std::string* c = _content();
         if (!c || !buf || size == 0 || readPos >= c->size()) return 0;
         if (readFailPtr && *readFailPtr) return 0;
+        if (readFailAfterPtr && *readFailAfterPtr >= 0) {
+            if (*readFailAfterPtr == 0) return -1;
+            (*readFailAfterPtr)--;
+        }
         size_t avail = c->size() - readPos;
         size_t toRead = avail < size ? avail : size;
         if (toRead > 0) {

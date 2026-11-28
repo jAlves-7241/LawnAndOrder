@@ -13,6 +13,7 @@ public:
     bool writeFail = false;
     bool partialWriteFail = false;
     bool readFail = false;
+    int  readFailAfter = -1;
     bool formatFail = false;
     bool removeFail = false;
     bool renameFail = false;
@@ -23,6 +24,7 @@ public:
         writeFail = false;
         partialWriteFail = false;
         readFail = false;
+        readFailAfter = -1;
         formatFail = false;
         removeFail = false;
         renameFail = false;
@@ -81,7 +83,7 @@ public:
             // Read mode
             auto it = files.find(p);
             if (it == files.end()) return File();
-            return File(p, m, &files, &generation, generation, nullptr, &readFail, &bufferedSize, nullptr);
+            return File(p, m, &files, &generation, generation, nullptr, &readFail, &bufferedSize, nullptr, &readFailAfter);
         }
     }
 

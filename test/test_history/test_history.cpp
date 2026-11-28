@@ -11,6 +11,8 @@
 void setUp(void) {
     resetAllTestMocks();
     gState.rtc_valid = true;
+    storage = Storage();
+    storage.begin();
     history = History();
     history.begin();
 }
@@ -1192,6 +1194,82 @@ static void test_history_export_backpressure_fallback_revision_and_reboot_pendin
     TEST_ASSERT_TRUE(LittleFS.files["/hist_pend.txt"].find("2026-06-11T08:00,M,6,0,0,0") != std::string::npos);
 }
 
+static void test_history_finishing_partial_pend_read_err_reboot_close_and_count_clamp(void) {
+    // 1. Mid-read error in /hist_pend.txt after >=1 line was written must NOT duplicate _rotPendingLine
+    gState.rtc_valid = true;
+    history.clear();
+    std::string seed;
+    for (int i = 0; i < 5; i++) {
+        seed.append("2026-06-01T08:00,A,5,0,0,0\r\n");
+    }
+    LittleFS.files[HISTORY_FILE] = seed;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+
+    HistoryEntry e1 = { 2026, 6, 12, 7, 30, { 4, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e1);
+    TEST_ASSERT_TRUE(history.isRotating());
+    TEST_ASSERT_FALSE(history._rotHadPriorPending);
+    TEST_ASSERT_TRUE(history._rotPendingInFile);
+
+    // Advance through COPYING into FINISHING
+    int guard = 20;
+    while (history._rotState == History::RotState::COPYING && guard-- > 0) {
+        history.update();
+    }
+    TEST_ASSERT_EQUAL((int)History::RotState::FINISHING, (int)history._rotState);
+
+    // Pad /hist_pend.txt past 256 bytes so chunk 1 writes e1 (pendingWritten==1) and chunk 2 returns -1
+    LittleFS.files["/hist_pend.txt"].append(300, ' ');
+    LittleFS.readFailAfter = 1;
+    history.update();
+    LittleFS.readFailAfter = -1;
+    TEST_ASSERT_FALSE(history.isRotating());
+    // Rotation aborted safely and fell back to appending e1 once (never duplicated)
+    const std::string& content = LittleFS.files[HISTORY_FILE];
+    size_t firstPos = content.find("2026-06-12T07:30,M,4,0,0,0");
+    TEST_ASSERT_TRUE(firstPos != std::string::npos);
+    TEST_ASSERT_TRUE(content.find("2026-06-12T07:30,M,4,0,0,0", firstPos + 1) == std::string::npos);
+
+    // 2. flushDeferredBeforeReboot() journals _rotPendingLine before deferred entries and closes open streams
+    history.clear();
+    history.record(e1);
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    HistoryEntry e2 = { 2026, 6, 13, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    HistoryEntry e3 = { 2026, 6, 14, 9, 0, { 6, 0, 0, 0 }, WaterTrigger::CUSTOM, 0 };
+    history.record(e2);
+    TEST_ASSERT_TRUE(history.isRotating());
+    TEST_ASSERT_TRUE((bool)history._rotSrc);
+    TEST_ASSERT_TRUE((bool)history._rotDst);
+    history.record(e3); // queued in _deferredQueue
+    history.flushDeferredBeforeReboot();
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_FALSE((bool)history._rotSrc);
+    TEST_ASSERT_FALSE((bool)history._rotDst);
+    const std::string& pend = LittleFS.files["/hist_pend.txt"];
+    size_t p2 = pend.find("2026-06-13T08:00,A,5,0,0,0");
+    size_t p3 = pend.find("2026-06-14T09:00,C,6,0,0,0");
+    TEST_ASSERT_TRUE(p2 != std::string::npos && p3 != std::string::npos && p2 < p3);
+
+    // Also closes export stream and unsuspends logging on reboot during export
+    history = History();
+    TEST_ASSERT_TRUE(history.begin());
+    TEST_ASSERT_TRUE(history.startExport());
+    TEST_ASSERT_TRUE(history.isExporting());
+    TEST_ASSERT_TRUE((bool)history._exportFile);
+    TEST_ASSERT_TRUE(_log_suspended);
+    history.flushDeferredBeforeReboot();
+    TEST_ASSERT_FALSE(history.isExporting());
+    TEST_ASSERT_FALSE((bool)history._exportFile);
+    TEST_ASSERT_FALSE(_log_suspended);
+
+    // 3. fallbackAppend saturates _lineCount at 0xFFFF instead of wrapping to 0
+    history.clear();
+    history._lineCount = 0xFFFFU;
+    LittleFS.remove(HISTORY_FILE); // force _rotSrc open failure -> fallbackAppend
+    history.record(e1);
+    TEST_ASSERT_EQUAL_UINT16(0xFFFFU, history.entryCount());
+}
+
 };
 
 int main(void) {
@@ -1222,5 +1300,6 @@ int main(void) {
     RUN_UT(test_history_rotation_finishing_pending_read_failure_preserves_entries);
     RUN_UT(test_history_corrupt_rotation_preserves_valid_and_multi_pending_dedup);
     RUN_UT(test_history_export_backpressure_fallback_revision_and_reboot_pending_flush);
+    RUN_UT(test_history_finishing_partial_pend_read_err_reboot_close_and_count_clamp);
     return UNITY_END();
 }
