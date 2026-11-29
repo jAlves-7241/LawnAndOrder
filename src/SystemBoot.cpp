@@ -80,6 +80,8 @@ void recoverI2CWith(Display& disp, RTClock& clk, I2CRecoveryState& state) {
     }
     state.hasRecovered = true;
     state.lastRecoverMs = now;
+    if (state.recoverCount < 0xFFFFFFFFUL) state.recoverCount++;
+    recordI2cRecovery();
     esp_task_wdt_reset();
     LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_REC_START);
     Wire.end();
@@ -127,6 +129,7 @@ void evaluateBootSuspension() {
 }
 
 void bootSystem(const SystemBootContext& ctx) {
+    resetI2cRecoveryCount();
     initRelayPinsSafe();
 
     initAppState();       // load firmware defaults into RAM

@@ -22,10 +22,12 @@ static bool _ui_went_idle = false;
 static bool _ui_in_setup = false;
 static bool _ui_synced_setup = false;
 static bool _ui_refreshed_clock = false;
+static bool _ui_disp_fault = false;
 class UI {
 public:
     void goIdle() { _ui_went_idle = true; }
     bool inSetup() const { return _ui_in_setup; }
+    bool hasDisplayBusFault() const { return _ui_disp_fault; }
     void syncSetupState() {
         _ui_synced_setup = true;
         if (gState.setup_done) {
@@ -47,6 +49,7 @@ void setUp(void) {
     _ui_in_setup = false;
     _ui_synced_setup = false;
     _ui_refreshed_clock = false;
+    _ui_disp_fault = false;
     rtclock = RTClock();
     storage = Storage();
     history = History();
@@ -1170,6 +1173,54 @@ static void test_terminal_overlong_ansi_swallowed_and_reboot_flushes_deferred_hi
     _ui_in_setup = false;
 }
 
+static void test_terminal_enhanced_status_diagnostics_and_wrap_safe_uptime(void) {
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO;
+    gState.auto_dst = true;
+    gState.zones[0] = { "Entrada", true, 5 };
+    gState.zones[1] = { "Portao", true, 3 };
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+    rtclock.set(2026, 6, 15, 10, 0, 0);
+
+    // Advance uptime past 49.7-day 32-bit millis() wraparound (> 50 days)
+    setMockMillis(0x00001000UL);
+    for (int i = 0; i < 6; i++) {
+        advanceMockMillis(10UL * 86400UL * 1000UL); // 10 days per step -> 60 days total
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64(60ULL * 86400ULL, getUptimeSeconds());
+
+    HistoryEntry he = { 2026, 6, 15, 8, 0, { 5, 3, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(he);
+    _ui_disp_fault = true;
+    recordI2cRecovery();
+    recordI2cRecovery();
+    Preferences::writeFail = true;
+    storage.save();
+    advanceMockMillis(5000UL);
+    storage.update(); // fails retry -> hasPersistentSaveError() == true
+
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 5);
+    wateringCtrl.update();
+
+    Serial.reset();
+    Serial.feedInput("status\n");
+    terminal.update();
+
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(FW_VERSION) != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("60d ") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("08:00, 20:00") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_NVS_PEND) != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_LCD_ERR) != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("2026-06-15 08:00") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("Entrada") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("1/2") != std::string::npos);
+
+    Preferences::writeFail = false;
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -1210,5 +1261,6 @@ int main(void) {
     RUN_UT(test_terminal_status_reports_config_lost_and_skipped_slot);
     RUN_UT(test_terminal_truncated_csi_timeout_and_reboot_flushes_pending_save);
     RUN_UT(test_terminal_overlong_ansi_swallowed_and_reboot_flushes_deferred_history);
+    RUN_UT(test_terminal_enhanced_status_diagnostics_and_wrap_safe_uptime);
     return UNITY_END();
 }

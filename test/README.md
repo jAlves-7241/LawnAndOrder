@@ -58,7 +58,7 @@ test/
 | `Print.h` | <ul><li>Minimal Arduino `Print` base class mock (`write(uint8_t)`, `write(const uint8_t*, size_t)` with Arduino-ESP32 short-circuit break on `0`, `print()`) enabling native compilation of `lib/LiquidCrystal_I2C`</li></ul> | Stateless |
 | `LiquidCrystal_I2C.h` | <ul><li>20×4 character grid buffer (`screen[4][21]`, `getRow()`) with cursor tracking</li><li>Fault injection (`mockI2cError`, `lastError()`, `clearError()` across prints, `clear()`, `backlight()`, `noBacklight()`, `display()`, `noDisplay()`) and wire-init tracking (`init(bool)`, `initWireCalls`)</li><li>Call counters (`printCalls`, `clearCalls`) and state flags (`backlightState`, `displayState`)</li></ul> | `Display()` / `clear()` |
 | `esp_task_wdt.h` | <ul><li>No-op stubs: `esp_task_wdt_reset()`, `esp_task_wdt_add()`, `esp_task_wdt_delete()`</li></ul> | Stateless |
-| `esp_timer.h` | <ul><li>High-resolution microsecond timer stub: `esp_timer_get_time()` backed by mock `micros()`</li></ul> | Tied to `_mock_micros` |
+| `esp_timer.h` | <ul><li>64-bit monotonic microsecond timer stub: `esp_timer_get_time()` backed by `_mock_esp_timer_us` (advanced in lockstep by `delay()`, `delayMicroseconds()`, `advanceMockMillis()`, and `advanceMockMicros()`, surviving 32-bit `millis()` wraparound)</li></ul> | `_mock_esp_timer_us = 1000000LL` (via `resetAllTestMocks()`) |
 | `driver/gpio.h`, `hal/gpio_ll.h`, `soc/gpio_struct.h` | <ul><li>ESP-IDF GPIO shims: `gpio_get_level()`, `gpio_set_level()` (pre-loads output latch directly before `pinMode()`), and IRAM-safe `gpio_ll_get_level(&GPIO, pin)` backed by `_mock_gpio`</li></ul> | Tied to `_mock_gpio` |
 
 ---
@@ -104,6 +104,7 @@ test/
 * `test_rtclock_adjust_verify_bcd_12h_0xff_and_no_sw_fallback`: Exercises real DS3231 raw Wire/BCD decoding (12-hour AM/PM conversion, `0xFF` floating-bus fault rejection vs genuine OSF), `_adjustAndVerify()` write-value verification (`<= 2 s`), `allowSwFallback = false` non-mutation on hardware failure, immediate post-`set()` poll suppression, and `suspended_until` `4102444799UL` clamping.
 * `test_rtclock_osf_recovery_advances_sw_clock_before_restore`: Verifies mid-run DS3231 OSF recovery in `begin()`, hotplug `update()`, and periodic `update()` advances the software clock first so elapsed time is not lost when restoring hardware time, and verifies cold-boot `!rtc_valid -> valid` transitions increment `revision()`.
 * `test_rtclock_failed_set_aligns_hotplug_retry_interval`: Verifies a failed hardware `set()` aligns `_lastReadMs` with `_lastRtcRetryMs` so hotplug recovery fires cleanly after 30 s without slipping to ~60 s.
+* `test_rtclock_software_clock_clamps_at_2099_max_valid`: Verifies `_incrementSoftwareClock()` advances normally up to `UNIX_MAX_VALID` (2099-12-31 23:59:59 UTC) and clamps cleanly without overflowing past 2099.
 
 ### `test_scheduler`
 * `test_scheduler_medio_next_slot`: Slot selection for 2-slot daily schedule across morning, midday, and night rollovers.
@@ -155,6 +156,7 @@ test/
 * `test_storage_begin_idempotent_oversized_blobs_write_rollback_and_range_clamp`: Verifies idempotent `Storage::begin()`, `Preferences::beginFail` handling, oversized NVS blob (`> sizeof(struct)`) mismatch detection via `getBytesLength()`, atomic RAM rollback on `writeFail` during `importConfigHex()`, and defensive `load()` clamping for `suspended_until`/`custom_ref_day`.
 * `test_storage_dual_slot_ping_pong_backup_and_legacy_compat`: Verifies dual-slot `cfg`/`cfg_b` ping-pong sequencing, automatic fallback when the newer slot is corrupted, legacy 36-byte `cfg` backwards compatibility, `ConfigLoadResult` classification (`EMPTY`, `CORRUPT`, `VERSION_MISMATCH`, `OK`), and `configLoadFailed()` signaling.
 * `test_storage_dedup_checks_slot_crc_and_max_seq_on_backup_fallback`: Verifies `save()` checks `slot_crc16` before skipping unchanged writes, and `load()` adopts the maximum valid-envelope sequence across both slots when falling back to backup.
+* `test_storage_retry_exponential_backoff_and_recovery_log`: Verifies failed NVS config saves escalate through exponential backoff (`5 s -> 30 s -> 5 min`), signal `hasPersistentSaveError()`, avoid repeated `LOG_E` spam, and log `TXT_LOG_NVS_RECOVERED` upon succeeding.
 
 ### `test_history`
 * `test_history_entry_to_line_format`: Validates ISO 8601 formatting (`YYYY-MM-DDTHH:MM,<trigger>,d0,d1,d2,d3`) across `AUTO` ('A'), `MANUAL` ('M'), and `CUSTOM` ('C') triggers.
@@ -181,6 +183,7 @@ test/
 * `test_history_partial_write_isolation_pending_dedup_corrupt_settle_export_overflow_and_tail_fallback`: Verifies newline isolation after unterminated partial writes, post-rename `/hist_pend.txt` deduplication on reboot, corrupt-only file NVS rebuild-loop settlement (`_lineCount == 0`), overlong (`>= LINE_BUF`) line discard during serial CSV export, `_populateCache()` full-file fallback past >512 bytes of tail corruption, and rename-only failure recovery (`LittleFS.renameFail`).
 * `test_history_clear_failure_preserves_pending_and_calendar_validation`: Verifies failed non-forced `clear(false)` preserves `/hist_pend.txt` when `/history.csv` removal fails (and restores RAM cache when aborting mid-rotation), validates strict calendar dates in `record()` (rejecting Feb 30), and allows `requireLiveRtc = false` pre-validated blackout partial records when `!gState.rtc_valid`.
 * `test_history_rotation_finishing_pending_read_failure_preserves_entries`: Verifies `/hist_pend.txt` read failures during rotation `FINISHING` fall back to RAM `_rotPendingLine` for single entries, preserve `/history.csv` + `/hist_pend.txt` when prior pending entries exist, and never delete `/hist_pend.txt` on boot replay read errors.
+* `test_history_export_stall_timeout_recovers_logs_and_deferred_queue`: Verifies a Serial TX buffer stall lasting `EXPORT_STALL_TIMEOUT_MS` (15 s) cleanly aborts CSV export, clears `_log_suspended`, logs `TXT_LOG_HIST_EXPORT_TIMEOUT`, and drains deferred history records.
 
 ### `test_terminal`
 * `test_terminal_help_command`: Help menu formatting and command presence.
@@ -217,6 +220,7 @@ test/
 * `test_terminal_ansi_control_abort_and_zero_zones_status`: Verifies ANSI escape parser aborts cleanly on C0 control chars (`Ctrl+C`, `\r`, `\n`), absorbs ECMA-48 CSI final bytes (`0x40..0x7E`, e.g. `F1`–`F4`/backtab), and `status` reports `TXT_TERM_STAT_NO_ZONES` when all zones are disabled.
 * `test_terminal_lone_esc_preserves_next_char`: Verifies a lone `ESC` followed by a normal character (e.g. `ESC` + `h`) or delayed `[`/`O` (>50 ms) does not swallow the subsequent character, while real `ESC O H` still executes cursor Home.
 * `test_terminal_status_reports_config_lost_and_skipped_slot`: Verifies `status` reports both `TXT_TERM_STAT_CFG_LOST` after total NVS config load failure and `TXT_TERM_STAT_SKIPPED` after a `MANUAL` collision skips a scheduled slot.
+* `test_terminal_enhanced_status_diagnostics_and_wrap_safe_uptime`: Verifies `status` reports firmware version, 64-bit wrap-safe uptime past 49.7 days (`60d+`), active schedule slots, persistent NVS save fault, LCD bus fault, I2C recovery count, RAM-cached history count/timestamp, and detailed active watering step/countdown.
 
 ### `test_ui`
 * `test_display_delta_rows_and_nullptr_preservation_across_refresh`: Verifies shadow-buffer delta writes, `nullptr` row preservation across `recover()` and 60s full refreshes, and absence of `0xFF` corruption bytes.
@@ -242,6 +246,7 @@ test/
 * `test_ui_blocks_manual_and_test_while_watering_active`: Verifies early menu gates (`go:manual`, `go:testes`) and late confirmation gates (`general`, `custom`, `test_all`, `test_0`) refuse to preempt an active cycle and show `TXT_WATERING_ACTIVE` / `TXT_STOP_FIRST`.
 * `test_ui_idle_displays_skipped_slot_notice`: Verifies `ScreenIdle` Row 1 displays `TXT_IDLE_SKIPPED_FMT` after a `MANUAL` collision skips an `AUTO` slot.
 * `test_ui_shows_config_lost_alert_only_on_load_failure`: Verifies `UI::begin()` shows a persistent `TXT_ERR_CFG_LOST_TITLE` screen before `ScreenSetupWelcome` only on genuine NVS config corruption/version-mismatch (never on fresh empty NVS).
+* `test_ui_post_watering_emi_recover_and_disable_clears_suspend`: Verifies switching mode to `DESATIVADO` clears stale suspension state and finishing a watering cycle triggers a quiet post-watering LCD re-init after `POST_WATERING_LCD_RECOVER_MS` (2 s) while awake on Idle.
 
 ### `test_watering`
 * `test_watering_general_builds_queue_and_skips_disabled`: Queue compilation validating that disabled zones and zones with `duration_min == 0` are excluded.
@@ -266,7 +271,8 @@ test/
 * `test_watering_begin_core3_periman_glitch_free_relay_off`: Simulates ESP32 Arduino Core 3.x `periman` behavior (unconfigured GPIO writes dropped by `digitalWrite()`, reset-default LOW output latches) and verifies `WateringController::begin()` pre-loads `RELAY_OFF` via `gpio_set_level()` before `pinMode(..., OUTPUT)` with zero spurious active-LOW relay energization glitches.
 * `test_watering_manual_recovery_under_suspension_and_dead_rtc_partial_history`: Verifies `MANUAL` blackout recovery resumes near suspended automatic slots without false safety-gap abort, and valid pre-blackout partial minutes are preserved in history even when reboot has `!gState.rtc_valid`.
 * `test_watering_refuses_preemption_while_active`: Verifies `startGeneral()`, `startCustom()`, and `startTest()` all return `false` and leave the active cycle and relays untouched when watering is already active.
-* `test_watering_retries_failed_recovery_clear_even_after_test_run`: Verifies failed NVS `RecoveryState` clear writes (at `_finishCycle()` or `begin()` abort) arm 5 s throttled retries in `WateringController::update()` that survive intervening `TEST` runs.
+* `test_watering_retries_failed_recovery_clear_even_after_test_run`: Verifies failed NVS `RecoveryState` clear writes (at `_finishCycle()` or `begin()` abort) arm exponential-backoff retries in `WateringController::update()` that survive intervening `TEST` runs.
+* `test_watering_live_countdown_queue_step_and_clear_backoff`: Verifies live `remaining_sec`, `queue_step`, and `queue_total` telemetry across dead-time, active watering, inter-zone wait, and stop, plus exponential backoff (`5 s -> 30 s`) without repeated `LOG_E` spam on failed recovery-clear writes.
 
 ### `test_system`
 * `test_init_relay_pins_safe_core3_periman`: Exercises real `SystemBoot::initRelayPinsSafe()` under simulated ESP32 Core 3.x `periman` reset state with zero active-LOW boot glitches.
@@ -296,7 +302,7 @@ test/
 ## 4. Usage & Execution Commands
 
 ```bash
-# Execute fast unit suites (238 test cases across 11 suites; skips test_soak)
+# Execute fast unit suites (260 test cases across 11 suites; skips test_soak)
 pio test -e native
 
 # Execute soak & wraparound suite last, only if the 11 unit suites pass (-O2, 13 test cases)

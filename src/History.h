@@ -82,6 +82,7 @@ private:
     ExportState _exportState = ExportState::IDLE;
     File        _exportFile;
     uint16_t    _exportSent = 0;
+    uint32_t    _exportLastProgressMs = 0;
     char        _exportLineBuf[LINE_BUF] = {};
     size_t      _exportLinePos = 0;
     bool        _exportReadErr = false;

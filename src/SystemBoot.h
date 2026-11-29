@@ -9,6 +9,7 @@ class UI;
 struct I2CRecoveryState {
     uint32_t lastRecoverMs = 0;
     bool     hasRecovered  = false;
+    uint32_t recoverCount  = 0;
 };
 
 struct SystemBootContext {

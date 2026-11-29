@@ -1194,6 +1194,67 @@ static void test_watering_recovery_blocked_on_config_failure_incomplete_setup_an
     TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
 }
 
+static void test_watering_live_countdown_queue_step_and_clear_backoff(void) {
+    gState.rtc_valid = true;
+    gState.now = { 2026, 6, 15, 8, 0, 0, 1, 1781510400UL };
+    gState.zones[0] = { "Z1", true, 2 };
+    gState.zones[1] = { "Z2", true, 1 };
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    TEST_ASSERT_EQUAL_UINT8(1, gState.watering.queue_step);
+    TEST_ASSERT_EQUAL_UINT8(2, gState.watering.queue_total);
+    TEST_ASSERT_EQUAL_UINT16(120, gState.watering.remaining_sec);
+
+    // After relay dead-time and 30 s elapsed -> 90 s remaining
+    advanceMockMillis(RELAY_DEADTIME_MS + 5);
+    wateringCtrl.update();
+    advanceMockMillis(30000UL);
+    wateringCtrl.update();
+    TEST_ASSERT_EQUAL_UINT16(90, gState.watering.remaining_sec);
+
+    // Finish Zone 1 -> inter-zone wait shows step 2/2 and 5 s -> 3 s countdown
+    advanceMockMillis(90000UL);
+    wateringCtrl.update();
+    TEST_ASSERT_TRUE(gState.watering.is_waiting);
+    TEST_ASSERT_EQUAL_UINT8(2, gState.watering.queue_step);
+    TEST_ASSERT_EQUAL_UINT8(2, gState.watering.queue_total);
+    TEST_ASSERT_EQUAL_UINT16(5, gState.watering.remaining_sec);
+    advanceMockMillis(2000UL);
+    wateringCtrl.update();
+    TEST_ASSERT_EQUAL_UINT16(3, gState.watering.remaining_sec);
+
+    // Simulate persistent NVS writeFail during stop() -> exponential backoff (5 s -> 30 s) without log spam
+    Preferences::writeFail = true;
+    Serial.reset();
+    wateringCtrl.stop();
+    TEST_ASSERT_EQUAL_UINT8(0, gState.watering.queue_step);
+    TEST_ASSERT_EQUAL_UINT8(0, gState.watering.queue_total);
+    TEST_ASSERT_EQUAL_UINT16(0, gState.watering.remaining_sec);
+    TEST_ASSERT_TRUE(wateringCtrl._recoveryClearPending);
+    TEST_ASSERT_EQUAL_UINT8(0, wateringCtrl._recoveryClearRetries);
+
+    advanceMockMillis(5000UL);
+    wateringCtrl.update();
+    TEST_ASSERT_EQUAL_UINT8(1, wateringCtrl._recoveryClearRetries);
+    advanceMockMillis(15000UL); // inside 30 s backoff
+    wateringCtrl.update();
+    TEST_ASSERT_EQUAL_UINT8(1, wateringCtrl._recoveryClearRetries);
+#if LOG_LEVEL >= LVL_ERROR
+    char errMsg[96];
+    snprintf(errMsg, sizeof(errMsg), TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_RECV);
+    size_t firstPos = Serial.outputBuffer.find(errMsg);
+    TEST_ASSERT_TRUE(firstPos != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(errMsg, firstPos + 1) == std::string::npos);
+#endif
+    Preferences::writeFail = false;
+    advanceMockMillis(15000UL); // reaches 30 s -> clears cleanly
+    wateringCtrl.update();
+    TEST_ASSERT_FALSE(wateringCtrl._recoveryClearPending);
+    TEST_ASSERT_EQUAL_UINT8(0, wateringCtrl._recoveryClearRetries);
+}
+
 };
 
 int main(void) {
@@ -1222,5 +1283,6 @@ int main(void) {
     RUN_UT(test_watering_refuses_preemption_while_active);
     RUN_UT(test_watering_retries_failed_recovery_clear_even_after_test_run);
     RUN_UT(test_watering_recovery_blocked_on_config_failure_incomplete_setup_and_disabled_auto);
+    RUN_UT(test_watering_live_countdown_queue_step_and_clear_backoff);
     return UNITY_END();
 }

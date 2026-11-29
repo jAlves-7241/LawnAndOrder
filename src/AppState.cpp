@@ -1,5 +1,7 @@
 #include "i18n.h"
 #include "AppState.h"
+#include <Arduino.h>
+#include <esp_timer.h>
 #include <string.h>
 #include "log.h"
 
@@ -215,7 +217,8 @@ void initAppState() {
     gState.now = { 2026, 1, 1, 0, 0, 0, 4, UNIX_DEFAULT_FALLBACK };  // placeholder until RTC is read
 
     // ── Watering ─────────────────────────────────────────
-    gState.watering = { false, false, 0, 0 };
+    gState.watering = { false, false, 0, 0, 0, 0, 0 };
+    resetI2cRecoveryCount();
 
     // ── Custom run defaults ──────────────────────────────
     for (int i = 0; i < NUM_ZONES; i++) gState.custom_sel[i] = false;
@@ -236,3 +239,18 @@ void initAppState() {
     LOG_D(TXT_LOG_TAG_SYS, TXT_LOG_DEFAULTS_LOADED,
           serialModeName(gState.mode), NUM_ZONES);
 }
+
+uint64_t getUptimeMs() {
+    int64_t us = esp_timer_get_time();
+    return (us > 0) ? ((uint64_t)us / 1000ULL) : 0ULL;
+}
+
+uint64_t getUptimeSeconds() {
+    return getUptimeMs() / 1000ULL;
+}
+
+static uint32_t sTotalI2cRecoveries = 0;
+
+uint32_t getI2cRecoveryCount() { return sTotalI2cRecoveries; }
+void     recordI2cRecovery()   { if (sTotalI2cRecoveries < 0xFFFFFFFFUL) sTotalI2cRecoveries++; }
+void     resetI2cRecoveryCount() { sTotalI2cRecoveries = 0; }

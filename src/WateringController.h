@@ -41,6 +41,7 @@ private:
     bool     _isRelayDeadTimeWaiting;
     bool     _cycleStartValid;
     bool     _recoveryClearPending;
+    uint8_t  _recoveryClearRetries;
     uint8_t  _recoveryRetryCount;
     uint8_t  _zoneIdx;
     uint32_t _zoneStartMs;
@@ -56,6 +57,7 @@ private:
     uint8_t      _zoneDurMin[NUM_ZONES];  // actual minutes per zone (0 = not run)
     uint8_t      _checkpointedMin;        // minutes persisted mid-zone on current segment
 
+    static uint32_t _clearRetryBackoffMs(uint8_t attempts);
     bool _buildQueue(const bool zones[NUM_ZONES], uint32_t dur_ms,
                      WaterTrigger trigger);
     uint32_t _maxZoneMs() const;
@@ -66,7 +68,7 @@ private:
     void _deactivateAll();
     void _syncState();
     void _saveRecoveryState(bool active);
-    bool _clearRecoveryState();
+    bool _clearRecoveryState(bool isRetry = false);
 
     static const uint8_t _relayPins[NUM_ZONES];
 };

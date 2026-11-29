@@ -1759,6 +1759,37 @@ static void test_ui_freq_days_rejects_midnight_wrap_overlap(void) {
     TEST_ASSERT_EQUAL_UINT8(2, MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO].interval_days);
 }
 
+static void test_ui_post_watering_emi_recover_and_disable_clears_suspend(void) {
+    initUiIdleFixture();
+    rtclock.set(2026, 6, 15, 8, 5, 0);
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Z1", true, 1 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+
+    // 1. Switching mode to DESATIVADO clears stale suspension state
+    gState.suspended = true;
+    gState.suspended_until = gState.now.unix + 86400UL;
+    testUi.dispatchAction("sel:3"); // DESATIVADO
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_EQUAL_UINT32(0UL, gState.suspended_until);
+
+    // 2. Post-watering quiet LCD re-init fires 2 s after watering finishes while awake on Idle
+    gState.mode = AppMode::MEDIO;
+    testUi.goIdle();
+    testUi.update();
+    uint32_t recBefore = testDisp._recoverExecSeq;
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+    wateringCtrl.stop();
+    testUi.update(); // schedules post-watering recover
+    TEST_ASSERT_EQUAL_UINT32(recBefore, testDisp._recoverExecSeq);
+    advanceMockMillis(POST_WATERING_LCD_RECOVER_MS);
+    testUi.update();
+    TEST_ASSERT_EQUAL_UINT32(recBefore + 1UL, testDisp._recoverExecSeq);
+}
+
 };
 
 void setUp(void) {
@@ -1849,5 +1880,6 @@ int main(void) {
     RUN_UT(test_ui_confirm_done_back_menu_config_lost_no_flash_and_custom_setup_single_save);
     RUN_UT(test_ui_sync_setup_resets_activity_and_history_menu_live_refreshes);
     RUN_UT(test_ui_freq_days_rejects_midnight_wrap_overlap);
+    RUN_UT(test_ui_post_watering_emi_recover_and_disable_clears_suspend);
     return UNITY_END();
 }

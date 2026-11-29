@@ -22,10 +22,13 @@ struct Zone {
 };
 
 struct WateringStatus {
-    bool    active;
-    bool    is_waiting;
-    uint8_t zone_idx;
-    uint8_t progress_pct;   // 0–100
+    bool     active;
+    bool     is_waiting;
+    uint8_t  zone_idx;
+    uint8_t  progress_pct;   // 0–100
+    uint16_t remaining_sec;  // remaining seconds in current zone or inter-zone pause
+    uint8_t  queue_step;     // 1-based current step in queue (0 when inactive)
+    uint8_t  queue_total;    // total zones in current queue (0 when inactive)
 };
 
 // Current date/time - updated every second by RTClock::update()
@@ -145,3 +148,12 @@ void     respaceCustomSlots(ModeSchedule& sched);
 const char* serialModeName(AppMode m);
 const char* serialTriggerName(WaterTrigger t);
 const char* i2cDeviceName(uint8_t addr);
+
+// Wrap-safe 64-bit monotonic uptime tracking (immune to 49.7-day millis() wraparound)
+uint64_t getUptimeMs();
+uint64_t getUptimeSeconds();
+
+// Total I2C bus recoveries executed since boot (diagnostic metric for Terminal status)
+uint32_t getI2cRecoveryCount();
+void     recordI2cRecovery();
+void     resetI2cRecoveryCount();

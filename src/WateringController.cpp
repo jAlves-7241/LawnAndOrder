@@ -21,7 +21,8 @@ WateringController wateringCtrl;
 WateringController::WateringController()
     : _queueLen(0), _queuePos(0),
       _active(false), _isWaiting(false), _isRelayDeadTimeWaiting(false),
-      _cycleStartValid(false), _recoveryClearPending(false), _recoveryRetryCount(0), _zoneIdx(0),
+      _cycleStartValid(false), _recoveryClearPending(false), _recoveryClearRetries(0),
+      _recoveryRetryCount(0), _zoneIdx(0),
       _zoneStartMs(0), _zoneDurationMs(0), _waitStartMs(0), _relayWaitStartMs(0),
       _lastPinRefreshMs(0), _lastRecoveryClearRetryMs(0),
       _runTrigger(WaterTrigger::MANUAL),
@@ -29,6 +30,13 @@ WateringController::WateringController()
 {
     memset(_zoneDurMin, 0, sizeof(_zoneDurMin));
     _cycleStart = {};
+}
+
+uint32_t WateringController::_clearRetryBackoffMs(uint8_t attempts) {
+    if (attempts == 0) return 5000UL;    // 5 s
+    if (attempts == 1) return 30000UL;   // 30 s
+    if (attempts == 2) return 300000UL;  // 5 min
+    return 1800000UL;                    // 30 min cap
 }
 
 void WateringController::begin() {
@@ -45,6 +53,7 @@ void WateringController::begin() {
     _isRelayDeadTimeWaiting = false;
     _cycleStartValid = false;
     _recoveryClearPending = false;
+    _recoveryClearRetries = 0;
     _recoveryRetryCount = 0;
     _checkpointedMin = 0;
     _zoneIdx = 0;
@@ -390,21 +399,29 @@ void WateringController::update() {
             _lastPinRefreshMs = nowMs;
             _deactivateAll();
         }
-        // Retry clearing persisted recovery state if a previous NVS write failed
-        if (_recoveryClearPending && (nowMs - _lastRecoveryClearRetryMs) >= 5000UL) {
+        // Retry clearing persisted recovery state with exponential backoff if a previous NVS write failed
+        if (_recoveryClearPending &&
+            (nowMs - _lastRecoveryClearRetryMs) >= _clearRetryBackoffMs(_recoveryClearRetries)) {
             _lastRecoveryClearRetryMs = nowMs;
-            _clearRecoveryState();
+            if (!_clearRecoveryState(true) && _recoveryClearRetries < 255) {
+                _recoveryClearRetries++;
+            }
         }
         return;
     }
 
     if (_isWaiting) {
-        if (nowMs - _waitStartMs >= ZONE_WAIT_DELAY_MS) {
+        uint32_t waitElapsed = nowMs - _waitStartMs;
+        if (waitElapsed >= ZONE_WAIT_DELAY_MS) {
             _isWaiting = false;
             _startNextZone();
-        } else if (nowMs - _lastPinRefreshMs >= 1000UL) {
-            _lastPinRefreshMs = nowMs;
-            _deactivateAll();
+        } else {
+            uint32_t remMs = ZONE_WAIT_DELAY_MS - waitElapsed;
+            gState.watering.remaining_sec = (uint16_t)((remMs + 999UL) / 1000UL);
+            if (nowMs - _lastPinRefreshMs >= 1000UL) {
+                _lastPinRefreshMs = nowMs;
+                _deactivateAll();
+            }
         }
         return;
     }
@@ -465,6 +482,8 @@ void WateringController::update() {
     if (effectiveDurationMs > 0) {
         uint8_t pct = (uint8_t)min(100ULL, (elapsed * 100ULL) / effectiveDurationMs);
         gState.watering.progress_pct = pct;
+        uint32_t remMs = (elapsed < effectiveDurationMs) ? (effectiveDurationMs - elapsed) : 0UL;
+        gState.watering.remaining_sec = (uint16_t)((remMs + 999UL) / 1000UL);
     }
 
     const bool capExceeded = (_zoneDurationMs > maxZoneMs) && (elapsed >= maxZoneMs);
@@ -624,13 +643,17 @@ void WateringController::_finishCycle() {
     _saveRecoveryState(false);
 }
 
-bool WateringController::_clearRecoveryState() {
+bool WateringController::_clearRecoveryState(bool isRetry) {
     RecoveryState rs = {};
     rs.active = false;
     rs.retry_count = 0;
-    if (storage.saveRecoveryState(rs)) {
+    if (storage.saveRecoveryState(rs, isRetry)) {
         _recoveryClearPending = false;
+        _recoveryClearRetries = 0;
         return true;
+    }
+    if (!isRetry) {
+        _recoveryClearRetries = 0;
     }
     _recoveryClearPending = true;
     _lastRecoveryClearRetryMs = millis();
@@ -662,6 +685,7 @@ void WateringController::_saveRecoveryState(bool active) {
     }
     if (storage.saveRecoveryState(rs)) {
         _recoveryClearPending = false;
+        _recoveryClearRetries = 0;
     }
 }
 
@@ -679,8 +703,18 @@ void WateringController::_deactivateAll() {
 }
 
 void WateringController::_syncState() {
-    gState.watering.active     = _active;
-    gState.watering.is_waiting = _isWaiting;
-    gState.watering.zone_idx   = _active ? _zoneIdx : 0;
-    if (!_active) gState.watering.progress_pct = 0;
+    gState.watering.active      = _active;
+    gState.watering.is_waiting  = _isWaiting;
+    gState.watering.zone_idx    = _active ? _zoneIdx : 0;
+    gState.watering.queue_total = _active ? _queueLen : 0;
+    gState.watering.queue_step  = (_active && _queueLen > 0) ? (uint8_t)(_queuePos + 1U) : 0;
+    if (!_active) {
+        gState.watering.progress_pct  = 0;
+        gState.watering.remaining_sec = 0;
+    } else if (_isWaiting) {
+        gState.watering.remaining_sec = (uint16_t)((ZONE_WAIT_DELAY_MS + 999UL) / 1000UL);
+    } else if (_isRelayDeadTimeWaiting || gState.watering.progress_pct == 0) {
+        uint32_t effMs = _effectiveZoneDurationMs();
+        gState.watering.remaining_sec = (uint16_t)((effMs + 999UL) / 1000UL);
+    }
 }

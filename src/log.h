@@ -68,10 +68,10 @@ inline void _logWrite(bool isWarnOrErr, const char* level, const char* tag,
              (unsigned)gState.now.day, (unsigned)gState.now.hour,
              (unsigned)gState.now.min, (unsigned)gState.now.sec);
   } else {
-    unsigned long upSec = millis() / 1000UL;
-    unsigned long h = upSec / 3600UL;
-    unsigned long m = (upSec % 3600UL) / 60UL;
-    unsigned long s = upSec % 60UL;
+    uint64_t upSec = getUptimeSeconds();
+    unsigned long h = (unsigned long)(upSec / 3600ULL);
+    unsigned long m = (unsigned long)((upSec % 3600ULL) / 60ULL);
+    unsigned long s = (unsigned long)(upSec % 60ULL);
     snprintf(ts, sizeof(ts), "%s %02lu:%02lu:%02lu",
              TXT_LOG_UPTIME_PREFIX, h, m, s);
   }

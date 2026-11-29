@@ -1270,6 +1270,42 @@ static void test_history_finishing_partial_pend_read_err_reboot_close_and_count_
     TEST_ASSERT_EQUAL_UINT16(0xFFFFU, history.entryCount());
 }
 
+static void test_history_export_stall_timeout_recovers_logs_and_deferred_queue(void) {
+    gState.rtc_valid = true;
+    history.clear();
+    HistoryEntry e1 = { 2026, 6, 15, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    HistoryEntry e2 = { 2026, 6, 15, 20, 0, { 6, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e1);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+
+    TEST_ASSERT_TRUE(history.startExport(false));
+    TEST_ASSERT_TRUE(history.isExporting());
+    TEST_ASSERT_TRUE(_log_suspended);
+
+    // Queue a new watering record while export is active, then stall Serial TX buffer
+    history.record(e2);
+    Serial.mockAvailableForWrite = 0;
+
+    // Before timeout (10 s < 15 s) export remains active
+    advanceMockMillis(10000UL);
+    history.update();
+    TEST_ASSERT_TRUE(history.isExporting());
+    TEST_ASSERT_TRUE(_log_suspended);
+
+    // Past EXPORT_STALL_TIMEOUT_MS -> export cleanly aborts, logs resume, and deferred entry drains
+    Serial.reset();
+    Serial.mockAvailableForWrite = 0;
+    advanceMockMillis(EXPORT_STALL_TIMEOUT_MS);
+    history.update();
+    TEST_ASSERT_FALSE(history.isExporting());
+    TEST_ASSERT_FALSE(_log_suspended);
+    TEST_ASSERT_EQUAL_UINT16(2, history.entryCount());
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_HIST_EXPORT_TIMEOUT) != std::string::npos);
+#endif
+    Serial.mockAvailableForWrite = 128;
+}
+
 };
 
 int main(void) {
@@ -1301,5 +1337,6 @@ int main(void) {
     RUN_UT(test_history_corrupt_rotation_preserves_valid_and_multi_pending_dedup);
     RUN_UT(test_history_export_backpressure_fallback_revision_and_reboot_pending_flush);
     RUN_UT(test_history_finishing_partial_pend_read_err_reboot_close_and_count_clamp);
+    RUN_UT(test_history_export_stall_timeout_recovers_logs_and_deferred_queue);
     return UNITY_END();
 }

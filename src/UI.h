@@ -21,6 +21,7 @@ public:
 
     // Accessors
     Display& getDisplay() { return _d; }
+    bool     hasDisplayBusFault() const { return _d.hasBusFault(); }
     
     // Navigation
     void changeScreen(UIScreen* screen);
@@ -78,7 +79,10 @@ private:
     bool _inSetup;
     SetupStep _setupStep;
     bool _configChanged;
+    bool _prevWateringActive;
+    bool _postWaterRecoverPending;
     uint32_t _lastActivity;
+    uint32_t _wateringEndedMs;
 
     uint16_t _dateYear;
     uint8_t _dateMonth;

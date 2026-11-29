@@ -57,6 +57,6 @@ O RTC de hardware é consultado com intervalo nominal de 30 s; entre leituras, o
 
 ## Interface
 
-A UI do LCD 20×4 usa classes de ecrã com ciclo de vida (`onEnter`, `render`, `update`, `handleRotation`, `handleClick`). `ScreenCommon` fornece informação, confirmação e conclusão; `ScreenEditors` contém editores numéricos/data/hora; `ScreenSetup` gere o assistente inicial. A configuração sem RTC exige confirmação explícita antes de avançar para seleção de modo e zonas.
+A UI do LCD 20×4 usa classes de ecrã com ciclo de vida (`onEnter`, `render`, `update`, `handleRotation`, `handleClick`). `ScreenCommon` fornece informação, confirmação e conclusão; `ScreenEditors` contém editores numéricos/data/hora; `ScreenSetup` gere o assistente inicial. A configuração sem RTC exige confirmação explícita antes de avançar para seleção de modo e zonas. Após terminar cada ciclo de rega com o ecrã acordado no ecrã inicial, a UI agenda uma re-inicialização silenciosa do LCD (`POST_WATERING_LCD_RECOVER_MS`) para corrigir eventuais dessincronizações de 4 bits causadas por ruído EMI dos relés.
 
 Para instruções de utilização, comandos Serial e opções de configuração, consulte o [README principal](../README.md).

@@ -2,6 +2,6 @@
 #include <stdint.h>
 #include "Arduino.h"
 
-inline uint64_t esp_timer_get_time() {
-    return (uint64_t)micros();
+inline int64_t esp_timer_get_time() {
+    return _mock_esp_timer_us;
 }
