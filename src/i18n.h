@@ -477,6 +477,7 @@
 #define TXT_TERM_STAT_WATER_PROG "Watering Zone %d - Progress: %d%%\r\n"
 #define TXT_LOG_HIST_EXPORT_TIMEOUT "History export stalled - cancelled to protect clock and logs"
 #define TXT_LOG_NVS_RECOVERED "Settings saved after retry"
+#define TXT_LOG_LCD_EMI_RECOVER "Refreshed display after watering cycle"
 #define TXT_SETUP_DONE_LOG "Initial setup completed"
 #define TXT_LOG_DEFAULTS_LOADED "Default settings loaded (Mode: %s, Zones: %d)"
 #define TXT_LOG_MEM_CLEARED "Saved settings cleared (factory reset)"
@@ -834,6 +835,7 @@
 #define TXT_TERM_STAT_WATER_PROG "A regar Zona %d - Progresso: %d%%\r\n"
 #define TXT_LOG_HIST_EXPORT_TIMEOUT "Exportacao do historico bloqueada - cancelada por seguranca"
 #define TXT_LOG_NVS_RECOVERED "Definicoes guardadas apos nova tentativa"
+#define TXT_LOG_LCD_EMI_RECOVER "Ecra atualizado apos ciclo de rega"
 #define TXT_SETUP_DONE_LOG "Configuracao inicial concluida"
 #define TXT_LOG_DEFAULTS_LOADED                                                \
   "Predefinicoes carregadas (Modo: %s, Zonas: %d)"

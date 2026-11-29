@@ -45,13 +45,18 @@ UI::UI(Display& disp, Encoder& enc)
     : _d(disp), _enc(enc),
       _currentScreen(nullptr),
       _inSetup(false), _setupStep(SetupStep::WELCOME),
-      _configChanged(false), _lastActivity(0),
+      _configChanged(false), _prevWateringActive(false),
+      _postWaterRecoverPending(false), _lastActivity(0),
+      _wateringEndedMs(0),
       _dateYear(2026), _dateMonth(1), _dateDay(1)
 {
 }
 
 void UI::begin() {
     _lastActivity = millis();
+    _prevWateringActive = gState.watering.active;
+    _postWaterRecoverPending = false;
+    _wateringEndedMs = 0;
     if (!gState.setup_done) {
         if (storage.configLoadFailed()) {
             _inSetup   = true;
@@ -146,9 +151,26 @@ void UI::update() {
         }
     }
 
-    if (_currentScreen == &_screenIdle && !_inSetup && !gState.watering.active &&
-        _d.needsPeriodicRecover()) {
-        _d.recover(true);
+    // Detect watering completion to schedule a quiet LCD re-init against relay-off EMI glitches
+    if (_prevWateringActive && !gState.watering.active) {
+        _postWaterRecoverPending = true;
+        _wateringEndedMs = millis();
+    } else if (gState.watering.active) {
+        _postWaterRecoverPending = false;
+    }
+    _prevWateringActive = gState.watering.active;
+
+    if (_currentScreen == &_screenIdle && !_inSetup && !gState.watering.active) {
+        if (_postWaterRecoverPending &&
+            (millis() - _wateringEndedMs) >= POST_WATERING_LCD_RECOVER_MS) {
+            _postWaterRecoverPending = false;
+            if (_d.isDisplayOn() && !_d.hasBusFault()) {
+                _d.recover(true);
+                LOG_D(TXT_LOG_TAG_LCD, TXT_LOG_LCD_EMI_RECOVER);
+            }
+        } else if (_d.needsPeriodicRecover()) {
+            _d.recover(true);
+        }
     }
 
     if (_currentScreen) {
@@ -361,6 +383,10 @@ void UI::dispatchAction(const char* action) {
             return;
         }
         gState.mode = (AppMode)m;
+        if (gState.mode == AppMode::DESATIVADO && gState.suspended) {
+            gState.suspended = false;
+            gState.suspended_until = 0;
+        }
         if (gState.mode == AppMode::PERSONALIZADO) {
             ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
             if (hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
