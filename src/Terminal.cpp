@@ -672,6 +672,15 @@ void Terminal::_cmdHelp(char* /*args*/) {
 void Terminal::_cmdStatus(char* /*args*/) {
     Serial.println(TXT_SYS_STATUS_HDR);
 
+    // 0. Firmware & Uptime
+    Serial.printf(TXT_TERM_STAT_FW, FW_VERSION, FW_BUILD_DATE);
+    uint64_t upSec = getUptimeSeconds();
+    unsigned long upDays = (unsigned long)(upSec / 86400ULL);
+    unsigned long upHrs  = (unsigned long)((upSec % 86400ULL) / 3600ULL);
+    unsigned long upMins = (unsigned long)((upSec % 3600ULL) / 60ULL);
+    unsigned long upSecs = (unsigned long)(upSec % 60ULL);
+    Serial.printf(TXT_TERM_STAT_UPTIME, upDays, upHrs, upMins, upSecs);
+
     // 1. Relógio / RTC
     if (gState.rtc_valid && rtclock.isPresent()) {
         Serial.printf(TXT_TERM_STAT_LOCAL,
@@ -689,13 +698,34 @@ void Terminal::_cmdStatus(char* /*args*/) {
                       gState.now.hour, gState.now.min, gState.now.sec);
         Serial.println(TXT_TERM_STAT_RTC_ERR);
     }
+    Serial.printf(TXT_TERM_STAT_DST, gState.auto_dst ? TXT_SER_ON : TXT_SER_OFF);
     if (rtclock.isBatteryLow()) {
         Serial.println(TXT_TERM_STAT_RTC_BAT);
     }
     Serial.println();
 
-    // 2. Estado Geral
+    // 2. Estado Geral & Horarios
     Serial.printf(TXT_TERM_STAT_MODE, serialModeName(gState.mode));
+    if ((uint8_t)gState.mode < (uint8_t)AppMode::_COUNT) {
+        const ModeSchedule& ms = MODE_SCHEDULES[(uint8_t)gState.mode];
+        if (ms.slot_count > 0) {
+            char slotsBuf[32] = "";
+            size_t spos = 0;
+            uint8_t cnt = (ms.slot_count <= MAX_SLOTS_PER_MODE) ? ms.slot_count : MAX_SLOTS_PER_MODE;
+            for (uint8_t i = 0; i < cnt; i++) {
+                int n = snprintf(slotsBuf + spos, sizeof(slotsBuf) - spos, "%s%02u:%02u",
+                                 (i > 0) ? ", " : "",
+                                 (unsigned)(ms.slots[i].hour % 24U),
+                                 (unsigned)(ms.slots[i].minute % 60U));
+                if (n > 0 && spos + (size_t)n < sizeof(slotsBuf)) spos += (size_t)n;
+            }
+            if (ms.day_pattern == DayPattern::EVERY_X_DAYS && ms.interval_days > 1) {
+                Serial.printf(TXT_TERM_STAT_SCHED_EVERY, slotsBuf, (unsigned)ms.interval_days);
+            } else {
+                Serial.printf(TXT_TERM_STAT_SCHED_DAILY, slotsBuf);
+            }
+        }
+    }
 
     if (gState.suspended) {
         if (gState.rtc_valid) {
@@ -733,9 +763,33 @@ void Terminal::_cmdStatus(char* /*args*/) {
     if (storage.configLoadFailed()) {
         Serial.println(TXT_TERM_STAT_CFG_LOST);
     }
+    if (storage.hasPersistentSaveError()) {
+        Serial.println(TXT_TERM_STAT_NVS_PEND);
+    }
+    if (ui.hasDisplayBusFault()) {
+        Serial.println(TXT_TERM_STAT_LCD_ERR);
+    }
+    uint32_t i2cRec = getI2cRecoveryCount();
+    if (i2cRec > 0) {
+        Serial.printf(TXT_TERM_STAT_I2C_REC, (unsigned long)i2cRec);
+    }
     if (scheduler.hasSkippedSlot()) {
         Serial.printf(TXT_TERM_STAT_SKIPPED,
                       (int)scheduler.skippedHour(), (int)scheduler.skippedMin());
+    }
+    if (history.isReady()) {
+        Serial.printf(TXT_TERM_STAT_HIST_OK,
+                      (unsigned)history.entryCount(), (unsigned)HISTORY_MAX_ENTRIES);
+        HistoryEntry last = {};
+        if (history.readLast(1, &last) == 1) {
+            Serial.printf(TXT_TERM_STAT_HIST_LAST,
+                          (unsigned)last.year, (unsigned)last.month, (unsigned)last.day,
+                          (unsigned)last.hour, (unsigned)last.min);
+        } else {
+            Serial.println();
+        }
+    } else {
+        Serial.println(TXT_TERM_STAT_HIST_ERR);
     }
     Serial.println();
 
@@ -751,12 +805,31 @@ void Terminal::_cmdStatus(char* /*args*/) {
     // 4. Rega em execução
     Serial.print(TXT_TERM_STAT_ACT);
     if (gState.watering.active) {
+        uint8_t zi = gState.watering.zone_idx;
+        const char* zname = (zi < NUM_ZONES) ? gState.zones[zi].name : "-";
         if (gState.watering.is_waiting) {
-            Serial.printf(TXT_TERM_STAT_WAIT_ZONE,
-                          (int)gState.watering.zone_idx + 1);
+            if (gState.watering.queue_total > 0) {
+                Serial.printf(TXT_TERM_STAT_WAIT_DET,
+                              (int)zi + 1, zname,
+                              (unsigned)gState.watering.queue_step,
+                              (unsigned)gState.watering.queue_total,
+                              (unsigned)gState.watering.remaining_sec);
+            } else {
+                Serial.printf(TXT_TERM_STAT_WAIT_ZONE, (int)zi + 1);
+            }
+        } else if (gState.watering.queue_total > 0) {
+            uint16_t rm = gState.watering.remaining_sec / 60U;
+            uint16_t rs = gState.watering.remaining_sec % 60U;
+            Serial.printf(TXT_TERM_STAT_WATER_DET,
+                          (int)zi + 1, zname,
+                          serialTriggerName(wateringCtrl.activeTrigger()),
+                          (unsigned)gState.watering.queue_step,
+                          (unsigned)gState.watering.queue_total,
+                          (unsigned)gState.watering.progress_pct,
+                          (unsigned)rm, (unsigned)rs);
         } else {
             Serial.printf(TXT_TERM_STAT_WATER_PROG,
-                          (int)gState.watering.zone_idx + 1,
+                          (int)zi + 1,
                           (int)gState.watering.progress_pct);
         }
     } else {
