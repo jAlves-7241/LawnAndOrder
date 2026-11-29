@@ -810,6 +810,59 @@ static void test_storage_rejects_and_sanitizes_pre_2020_suspended_until(void) {
     TEST_ASSERT_EQUAL_UINT32(0UL, gState.suspended_until);
 }
 
+static void test_storage_retry_exponential_backoff_and_recovery_log(void) {
+    gState.mode = AppMode::MEDIO;
+    gState.setup_done = true;
+
+    Preferences::writeFail = true;
+    Serial.reset();
+    TEST_ASSERT_FALSE(storage.save());
+    TEST_ASSERT_TRUE(storage.hasPendingSave());
+    TEST_ASSERT_FALSE(storage.hasPersistentSaveError()); // not yet failed a background retry
+    TEST_ASSERT_EQUAL_UINT8(0, storage._saveRetryAttempts);
+
+    // Attempt 0 -> 5 s backoff; fails and escalates to attempt 1 (30 s) without spamming LOG_E
+    advanceMockMillis(4999UL);
+    storage.update();
+    TEST_ASSERT_EQUAL_UINT8(0, storage._saveRetryAttempts);
+    advanceMockMillis(1UL);
+    storage.update();
+    TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
+    TEST_ASSERT_TRUE(storage.hasPersistentSaveError());
+
+    // Attempt 1 -> 30 s backoff; must not retry at 20 s
+    advanceMockMillis(20000UL);
+    storage.update();
+    TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
+    advanceMockMillis(10000UL);
+    storage.update();
+    TEST_ASSERT_EQUAL_UINT8(2, storage._saveRetryAttempts);
+
+#if LOG_LEVEL >= LVL_ERROR
+    // Error was logged only once across initial failure + retries
+    char errMsg[96];
+    snprintf(errMsg, sizeof(errMsg), TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
+    size_t firstPos = Serial.outputBuffer.find(errMsg);
+    TEST_ASSERT_TRUE(firstPos != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(errMsg, firstPos + 1) == std::string::npos);
+#endif
+
+    // Attempt 2 -> 300 s backoff; recover on success and emit TXT_LOG_NVS_RECOVERED
+    Preferences::writeFail = false;
+    Serial.reset();
+    advanceMockMillis(299000UL);
+    storage.update();
+    TEST_ASSERT_TRUE(storage.hasPendingSave());
+    advanceMockMillis(1000UL);
+    storage.update();
+    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    TEST_ASSERT_FALSE(storage.hasPersistentSaveError());
+    TEST_ASSERT_EQUAL_UINT8(0, storage._saveRetryAttempts);
+#if LOG_LEVEL >= LVL_INFO
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_NVS_RECOVERED) != std::string::npos);
+#endif
+}
+
 };
 
 void setUp(void) {
@@ -844,5 +897,6 @@ int main(void) {
     RUN_UT(test_storage_begin_idempotent_oversized_blobs_write_rollback_and_range_clamp);
     RUN_UT(test_storage_dedup_checks_slot_crc_and_max_seq_on_backup_fallback);
     RUN_UT(test_storage_rejects_and_sanitizes_pre_2020_suspended_until);
+    RUN_UT(test_storage_retry_exponential_backoff_and_recovery_log);
     return UNITY_END();
 }

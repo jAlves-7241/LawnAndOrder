@@ -117,9 +117,10 @@ public:
     // Returns false if NVS is unavailable or the write fails (arms periodic retry).
     bool save();
 
-    // Retry a previously failed config save on a 5 s throttle. Call from loop().
+    // Retry a previously failed config save with exponential backoff (5s -> 30s -> 5m -> 30m). Call from loop().
     void update();
     bool hasPendingSave() const { return _savePending; }
+    bool hasPersistentSaveError() const { return _savePending && _saveRetryAttempts > 0; }
 
     // Erase the entire NVS namespace (factory reset).
     // Returns false if NVS is unavailable or the erase fails.
@@ -136,7 +137,7 @@ public:
 
     // Persist recovery state to NVS. Returns true if persisted or already up to date.
     bool loadRecoveryState(RecoveryState& rs);
-    bool saveRecoveryState(const RecoveryState& rs);
+    bool saveRecoveryState(const RecoveryState& rs, bool quietError = false);
 
     // Export current state as a 72-character hexadecimal string (v5 CRC-protected)
     void exportConfigHex(char* hexOut, size_t maxLen);
@@ -148,12 +149,16 @@ private:
     UNIT_TEST_FRIEND
     bool _ready = false;  // true after begin() succeeds
     bool _savePending = false;
+    bool _saveErrorLogged = false;
+    uint8_t _saveRetryAttempts = 0;
     uint32_t _lastSaveRetryMs = 0;
     ConfigLoadResult _lastLoadResult = ConfigLoadResult::EMPTY;
     uint32_t _configSeq = 0;
     uint8_t  _activeSlot = 0;
     bool     _backupSeeded = false;
 
+    static uint32_t _retryBackoffMs(uint8_t attempts);
+    bool _saveInternal(bool isRetry);
     static uint16_t _crc16(const uint8_t* data, size_t len);
     bool _readConfigSlot(const char* key, AppConfigBlob& outBlob,
                          uint32_t& outSeq, bool& outEnveloped,

@@ -38,6 +38,8 @@ Storage storage;
 void Storage::begin() {
     if (_ready) return;
     _savePending = false;
+    _saveErrorLogged = false;
+    _saveRetryAttempts = 0;
     _lastSaveRetryMs = 0;
     _lastLoadResult = ConfigLoadResult::EMPTY;
     _configSeq = 0;
@@ -393,6 +395,8 @@ bool Storage::load() {
     _lastLoadResult = ConfigLoadResult::OK;
 
     _savePending = usedBackup;
+    _saveErrorLogged = false;
+    _saveRetryAttempts = 0;
     if (usedBackup) {
         // Schedule delayed self-healing of the damaged slot via Storage::update()
         _lastSaveRetryMs = millis();
@@ -405,12 +409,28 @@ bool Storage::load() {
     return true;
 }
 
+uint32_t Storage::_retryBackoffMs(uint8_t attempts) {
+    if (attempts == 0) return 5000UL;    // 5 s
+    if (attempts == 1) return 30000UL;   // 30 s
+    if (attempts == 2) return 300000UL;  // 5 min
+    return 1800000UL;                    // 30 min cap
+}
+
 // ─────────────────────────────────────────────────────────
 bool Storage::save() {
+    _saveRetryAttempts = 0;
+    _saveErrorLogged = false;
+    return _saveInternal(false);
+}
+
+bool Storage::_saveInternal(bool isRetry) {
     if (!_ready) {
         _savePending = true;
         _lastSaveRetryMs = millis();
-        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
+        if (!_saveErrorLogged) {
+            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
+            _saveErrorLogged = true;
+        }
         return false;
     }
 
@@ -430,7 +450,12 @@ bool Storage::save() {
             current.slot_crc16 == _crc16(reinterpret_cast<const uint8_t*>(&current),
                                          offsetof(AppConfigSlot, slot_crc16)) &&
             memcmp(&blob, &current.blob, sizeof(blob)) == 0) {
+            if (isRetry && _saveErrorLogged) {
+                LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_RECOVERED);
+            }
             _savePending = false;
+            _saveErrorLogged = false;
+            _saveRetryAttempts = 0;
             _lastLoadResult = ConfigLoadResult::OK;
             return true;
         }
@@ -460,13 +485,19 @@ bool Storage::save() {
     if (prefs.putBytes(slotKeys[target], &slot, sizeof(slot)) != sizeof(slot)) {
         _savePending = true;
         _lastSaveRetryMs = millis();
-        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
+        if (!_saveErrorLogged) {
+            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
+            _saveErrorLogged = true;
+        }
         return false;
     }
 
+    const bool wasErrorLogged = _saveErrorLogged;
     _configSeq = nextSeq;
     _activeSlot = target;
     _savePending = false;
+    _saveErrorLogged = false;
+    _saveRetryAttempts = 0;
     _lastLoadResult = ConfigLoadResult::OK;
 
     // Seed the alternate slot on first save (or after recovering from a damaged slot)
@@ -478,16 +509,22 @@ bool Storage::save() {
         }
     }
 
-    LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_UPDATED, serialModeName(gState.mode));
+    if (isRetry && wasErrorLogged) {
+        LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_RECOVERED);
+    } else {
+        LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_UPDATED, serialModeName(gState.mode));
+    }
     return true;
 }
 
 void Storage::update() {
     if (!_savePending || !_ready) return;
     uint32_t nowMs = millis();
-    if ((nowMs - _lastSaveRetryMs) >= 5000UL) {
+    if ((nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
         _lastSaveRetryMs = nowMs;
-        save();
+        if (!_saveInternal(true)) {
+            if (_saveRetryAttempts < 255) _saveRetryAttempts++;
+        }
     }
 }
 
@@ -502,6 +539,8 @@ bool Storage::clear() {
         return false;
     }
     _savePending = false;
+    _saveErrorLogged = false;
+    _saveRetryAttempts = 0;
     _configSeq = 0;
     _activeSlot = 0;
     _backupSeeded = false;
@@ -693,7 +732,7 @@ bool Storage::loadRecoveryState(RecoveryState& rs) {
     return true;
 }
 
-bool Storage::saveRecoveryState(const RecoveryState& rs) {
+bool Storage::saveRecoveryState(const RecoveryState& rs, bool quietError) {
     if (!_ready) return false;
     RecoveryState copy;
     memset(&copy, 0, sizeof(RecoveryState));
@@ -706,7 +745,9 @@ bool Storage::saveRecoveryState(const RecoveryState& rs) {
     if (prefs.getBytes(KEY_RECV, &current, sizeof(current)) != sizeof(current) ||
         memcmp(&copy, &current, sizeof(copy)) != 0) {
         if (prefs.putBytes(KEY_RECV, &copy, sizeof(copy)) != sizeof(copy)) {
-            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_RECV);
+            if (!quietError) {
+                LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_RECV);
+            }
             return false;
         }
     }
@@ -800,10 +841,14 @@ bool Storage::importConfigHex(const char* hexIn) {
     }
 
     const bool prevSavePending = _savePending;
+    const bool prevSaveErrLogged = _saveErrorLogged;
+    const uint8_t prevSaveRetries = _saveRetryAttempts;
     if (!save()) {
         gState = previousState;
         MODE_SCHEDULES[customMode] = previousCustomSchedule;
         _savePending = prevSavePending;
+        _saveErrorLogged = prevSaveErrLogged;
+        _saveRetryAttempts = prevSaveRetries;
         return false;
     }
 
