@@ -112,7 +112,6 @@ static void simulateReboot(uint32_t rtcUtcAtBoot, bool rtcPresent = true, bool r
 
 static void stepLoopOnce(uint32_t stepMs) {
     advanceMockMillis(stepMs);
-    advanceMockMicros(stepMs * 1000UL);
     // Advance mock DS3231 hardware clock in sync with simulated time
     // (handled by caller updating rtclock._rtc when needed or via _rtcUnix tracking)
     tickSystem(ui);

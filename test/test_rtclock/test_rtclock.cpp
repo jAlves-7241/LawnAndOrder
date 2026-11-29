@@ -793,6 +793,32 @@ static void test_rtclock_set_clears_consec_errors_and_update_osf_bounds(void) {
     TEST_ASSERT_LESS_OR_EQUAL_UINT32(UNIX_MAX_VALID, gState.now.unix);
 }
 
+static void test_rtclock_software_clock_clamps_at_2099_max_valid(void) {
+    gState.rtc_valid = true;
+    gState.now.unix = UNIX_MAX_VALID - 4UL;
+    rtclock._anchorUnix = 0;
+    rtclock._lastKnownUnix = 0;
+
+    // Initial anchor sync at UNIX_MAX_VALID - 4
+    rtclock._incrementSoftwareClock();
+    TEST_ASSERT_EQUAL_UINT32(UNIX_MAX_VALID - 4UL, gState.now.unix);
+
+    // Normal 2 s advance within bounds
+    advanceMockMillis(2000UL);
+    rtclock._incrementSoftwareClock();
+    TEST_ASSERT_EQUAL_UINT32(UNIX_MAX_VALID - 2UL, gState.now.unix);
+
+    // Overshoot past 2099-12-31 23:59:59 UTC clamps cleanly at UNIX_MAX_VALID
+    advanceMockMillis(10000UL);
+    rtclock._incrementSoftwareClock();
+    TEST_ASSERT_EQUAL_UINT32(UNIX_MAX_VALID, gState.now.unix);
+
+    // Further time elapsing stays saturated at UNIX_MAX_VALID without wrapping
+    advanceMockMillis(60000UL);
+    rtclock._incrementSoftwareClock();
+    TEST_ASSERT_EQUAL_UINT32(UNIX_MAX_VALID, gState.now.unix);
+}
+
 };
 
 int main(void) {
@@ -819,5 +845,6 @@ int main(void) {
     RUN_UT(test_rtclock_hotplug_osf_restore_reanchors_sw_clock);
     RUN_UT(test_rtclock_begin_osf_restore_accepts_valid_utc_across_year_2100_local);
     RUN_UT(test_rtclock_set_clears_consec_errors_and_update_osf_bounds);
+    RUN_UT(test_rtclock_software_clock_clamps_at_2099_max_valid);
     return UNITY_END();
 }

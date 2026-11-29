@@ -174,7 +174,6 @@ void bootSystem(const SystemBootContext& ctx) {
 
 void tickSystem(UI& ui) {
     esp_task_wdt_reset();   // Alimentar o Watchdog em cada ciclo do loop
-    (void)getUptimeMs();    // Maintain wrap-safe 64-bit monotonic uptime
     rtclock.update();       // advances software clock once/sec and polls DS3231 every 30 s
     scheduler.update();     // checks trigger, advances next_*, fires watering
     ui.update();            // handles encoder, redraws LCD

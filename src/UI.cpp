@@ -166,7 +166,9 @@ void UI::update() {
             _postWaterRecoverPending = false;
             if (_d.isDisplayOn() && !_d.hasBusFault()) {
                 _d.recover(true);
-                LOG_D(TXT_LOG_TAG_LCD, TXT_LOG_LCD_EMI_RECOVER);
+                if (!_d.hasBusFault()) {
+                    LOG_D(TXT_LOG_TAG_LCD, TXT_LOG_LCD_EMI_RECOVER);
+                }
             }
         } else if (_d.needsPeriodicRecover()) {
             _d.recover(true);

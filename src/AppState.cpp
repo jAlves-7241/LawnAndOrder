@@ -1,11 +1,9 @@
 #include "i18n.h"
 #include "AppState.h"
 #include <Arduino.h>
+#include <esp_timer.h>
 #include <string.h>
 #include "log.h"
-#if !defined(UNIT_TEST)
-#include <esp_timer.h>
-#endif
 
 // Compile-time invariants for user-customizable config.h parameters
 static_assert(NUM_ZONES == 4, "NUM_ZONES must remain 4 (NVS v5 schema, CSV, and 20x4 UI)");
@@ -220,7 +218,7 @@ void initAppState() {
 
     // ── Watering ─────────────────────────────────────────
     gState.watering = { false, false, 0, 0, 0, 0, 0 };
-    resetUptimeTracking();
+    resetI2cRecoveryCount();
 
     // ── Custom run defaults ──────────────────────────────
     for (int i = 0; i < NUM_ZONES; i++) gState.custom_sel[i] = false;
@@ -242,37 +240,9 @@ void initAppState() {
           serialModeName(gState.mode), NUM_ZONES);
 }
 
-#if defined(UNIT_TEST)
-static uint32_t sUptimeLastMs = 0;
-static uint64_t sUptimeAccumMs = 0;
-static bool     sUptimeInit = false;
-#endif
-
-void resetUptimeTracking() {
-#if defined(UNIT_TEST)
-    sUptimeLastMs = millis();
-    sUptimeAccumMs = (uint64_t)sUptimeLastMs;
-    sUptimeInit = true;
-#endif
-}
-
 uint64_t getUptimeMs() {
-#if !defined(UNIT_TEST)
     int64_t us = esp_timer_get_time();
     return (us > 0) ? ((uint64_t)us / 1000ULL) : 0ULL;
-#else
-    uint32_t now = millis();
-    if (!sUptimeInit) {
-        sUptimeLastMs = now;
-        sUptimeAccumMs = (uint64_t)now;
-        sUptimeInit = true;
-        return sUptimeAccumMs;
-    }
-    uint32_t delta = now - sUptimeLastMs;
-    sUptimeAccumMs += (uint64_t)delta;
-    sUptimeLastMs = now;
-    return sUptimeAccumMs;
-#endif
 }
 
 uint64_t getUptimeSeconds() {

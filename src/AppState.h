@@ -152,7 +152,6 @@ const char* i2cDeviceName(uint8_t addr);
 // Wrap-safe 64-bit monotonic uptime tracking (immune to 49.7-day millis() wraparound)
 uint64_t getUptimeMs();
 uint64_t getUptimeSeconds();
-void     resetUptimeTracking();
 
 // Total I2C bus recoveries executed since boot (diagnostic metric for Terminal status)
 uint32_t getI2cRecoveryCount();

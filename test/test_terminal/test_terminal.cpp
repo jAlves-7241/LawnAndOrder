@@ -45,7 +45,6 @@ UI ui;
 
 void setUp(void) {
     resetAllTestMocks();
-    resetI2cRecoveryCount();
     _ui_went_idle = false;
     _ui_in_setup = false;
     _ui_synced_setup = false;
@@ -1186,10 +1185,8 @@ static void test_terminal_enhanced_status_diagnostics_and_wrap_safe_uptime(void)
 
     // Advance uptime past 49.7-day 32-bit millis() wraparound (> 50 days)
     setMockMillis(0x00001000UL);
-    resetUptimeTracking();
     for (int i = 0; i < 6; i++) {
         advanceMockMillis(10UL * 86400UL * 1000UL); // 10 days per step -> 60 days total
-        (void)getUptimeMs();
     }
     TEST_ASSERT_GREATER_OR_EQUAL_UINT64(60ULL * 86400ULL, getUptimeSeconds());
 
