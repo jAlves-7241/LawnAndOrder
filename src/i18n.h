@@ -475,6 +475,7 @@
 #define TXT_SYS_STATUS_HDR "==================== SYSTEM STATUS ===================="
 #define TXT_TERM_STAT_WAIT_ZONE "Waiting between zones (next is Zone %d)\r\n"
 #define TXT_TERM_STAT_WATER_PROG "Watering Zone %d - Progress: %d%%\r\n"
+#define TXT_LOG_HIST_EXPORT_TIMEOUT "History export stalled - cancelled to protect clock and logs"
 #define TXT_SETUP_DONE_LOG "Initial setup completed"
 #define TXT_LOG_DEFAULTS_LOADED "Default settings loaded (Mode: %s, Zones: %d)"
 #define TXT_LOG_MEM_CLEARED "Saved settings cleared (factory reset)"
@@ -830,6 +831,7 @@
 #define TXT_TERM_STAT_WAIT_ZONE                                                \
   "A aguardar entre zonas (proxima e a Zona %d)\r\n"
 #define TXT_TERM_STAT_WATER_PROG "A regar Zona %d - Progresso: %d%%\r\n"
+#define TXT_LOG_HIST_EXPORT_TIMEOUT "Exportacao do historico bloqueada - cancelada por seguranca"
 #define TXT_SETUP_DONE_LOG "Configuracao inicial concluida"
 #define TXT_LOG_DEFAULTS_LOADED                                                \
   "Predefinicoes carregadas (Modo: %s, Zonas: %d)"

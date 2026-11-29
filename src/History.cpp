@@ -1245,7 +1245,21 @@ void History::update() {
 
     // ── Export via Serial (async) ──
     if (_exportState == ExportState::SENDING) {
-        if (Serial.availableForWrite() < 64) return;
+        if (Serial.availableForWrite() < 64) {
+            if ((uint32_t)(millis() - _exportLastProgressMs) >= EXPORT_STALL_TIMEOUT_MS) {
+                if (_exportFile) _exportFile.close();
+                _exportState = ExportState::IDLE;
+                _exportReadErr = false;
+                _exportLineOverflow = false;
+                _log_suspended = false;
+                _log_suppressed_total = 0;
+                _log_suppressed_warn_err = 0;
+                LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_EXPORT_TIMEOUT);
+                _drainOneDeferred();
+            }
+            return;
+        }
+        _exportLastProgressMs = millis();
         char chunk[64];
         int bytesRead = _exportFile.read((uint8_t*)chunk, sizeof(chunk));
 
@@ -1351,6 +1365,7 @@ bool History::startExport(bool announce) {
     }
 
     _exportSent = 0;
+    _exportLastProgressMs = millis();
     _exportLinePos = 0;
     _exportReadErr = false;
     _exportLineOverflow = false;

@@ -151,6 +151,7 @@
 #define MAX_RECOVERY_RETRIES 3    // Máximo de retentativas por zona após reboot
 #define RECOVERY_CHECKPOINT_MIN 2 // Intervalo (min) para guardar progresso da zona em NVS
 #define RECOVERY_MAX_AGE_S 7200UL // Idade máxima (2 h) para retomar ciclo interrompido
+#define EXPORT_STALL_TIMEOUT_MS 15000UL // Timeout (15 s) para cancelar exportacao serie bloqueada
 #define DATE_YEAR_SPAN                                                         \
   (DATE_YEAR_MAX - DATE_YEAR_MIN +                                             \
    1) // Faixa de anos (DATE_YEAR_MAX - DATE_YEAR_MIN + 1)
