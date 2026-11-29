@@ -80,6 +80,8 @@ void recoverI2CWith(Display& disp, RTClock& clk, I2CRecoveryState& state) {
     }
     state.hasRecovered = true;
     state.lastRecoverMs = now;
+    if (state.recoverCount < 0xFFFFFFFFUL) state.recoverCount++;
+    recordI2cRecovery();
     esp_task_wdt_reset();
     LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_REC_START);
     Wire.end();
@@ -127,6 +129,7 @@ void evaluateBootSuspension() {
 }
 
 void bootSystem(const SystemBootContext& ctx) {
+    resetI2cRecoveryCount();
     initRelayPinsSafe();
 
     initAppState();       // load firmware defaults into RAM
@@ -171,6 +174,7 @@ void bootSystem(const SystemBootContext& ctx) {
 
 void tickSystem(UI& ui) {
     esp_task_wdt_reset();   // Alimentar o Watchdog em cada ciclo do loop
+    (void)getUptimeMs();    // Maintain wrap-safe 64-bit monotonic uptime
     rtclock.update();       // advances software clock once/sec and polls DS3231 every 30 s
     scheduler.update();     // checks trigger, advances next_*, fires watering
     ui.update();            // handles encoder, redraws LCD

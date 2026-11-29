@@ -1,7 +1,11 @@
 #include "i18n.h"
 #include "AppState.h"
+#include <Arduino.h>
 #include <string.h>
 #include "log.h"
+#if !defined(UNIT_TEST)
+#include <esp_timer.h>
+#endif
 
 // Compile-time invariants for user-customizable config.h parameters
 static_assert(NUM_ZONES == 4, "NUM_ZONES must remain 4 (NVS v5 schema, CSV, and 20x4 UI)");
@@ -215,7 +219,8 @@ void initAppState() {
     gState.now = { 2026, 1, 1, 0, 0, 0, 4, UNIX_DEFAULT_FALLBACK };  // placeholder until RTC is read
 
     // ── Watering ─────────────────────────────────────────
-    gState.watering = { false, false, 0, 0 };
+    gState.watering = { false, false, 0, 0, 0, 0, 0 };
+    resetUptimeTracking();
 
     // ── Custom run defaults ──────────────────────────────
     for (int i = 0; i < NUM_ZONES; i++) gState.custom_sel[i] = false;
@@ -236,3 +241,46 @@ void initAppState() {
     LOG_D(TXT_LOG_TAG_SYS, TXT_LOG_DEFAULTS_LOADED,
           serialModeName(gState.mode), NUM_ZONES);
 }
+
+#if defined(UNIT_TEST)
+static uint32_t sUptimeLastMs = 0;
+static uint64_t sUptimeAccumMs = 0;
+static bool     sUptimeInit = false;
+#endif
+
+void resetUptimeTracking() {
+#if defined(UNIT_TEST)
+    sUptimeLastMs = millis();
+    sUptimeAccumMs = (uint64_t)sUptimeLastMs;
+    sUptimeInit = true;
+#endif
+}
+
+uint64_t getUptimeMs() {
+#if !defined(UNIT_TEST)
+    int64_t us = esp_timer_get_time();
+    return (us > 0) ? ((uint64_t)us / 1000ULL) : 0ULL;
+#else
+    uint32_t now = millis();
+    if (!sUptimeInit) {
+        sUptimeLastMs = now;
+        sUptimeAccumMs = (uint64_t)now;
+        sUptimeInit = true;
+        return sUptimeAccumMs;
+    }
+    uint32_t delta = now - sUptimeLastMs;
+    sUptimeAccumMs += (uint64_t)delta;
+    sUptimeLastMs = now;
+    return sUptimeAccumMs;
+#endif
+}
+
+uint64_t getUptimeSeconds() {
+    return getUptimeMs() / 1000ULL;
+}
+
+static uint32_t sTotalI2cRecoveries = 0;
+
+uint32_t getI2cRecoveryCount() { return sTotalI2cRecoveries; }
+void     recordI2cRecovery()   { if (sTotalI2cRecoveries < 0xFFFFFFFFUL) sTotalI2cRecoveries++; }
+void     resetI2cRecoveryCount() { sTotalI2cRecoveries = 0; }

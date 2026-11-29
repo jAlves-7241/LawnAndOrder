@@ -558,8 +558,11 @@ void RTClock::_incrementSoftwareClock() {
     uint32_t elapsedMs = millis() - _anchorMs;
     if (elapsedMs >= 1000) {
         uint32_t elapsedSec = elapsedMs / 1000;
-        _anchorUnix += elapsedSec;
-        _anchorMs   += elapsedSec * 1000;
+        if (_anchorUnix <= UNIX_MAX_VALID) {
+            uint32_t headroom = UNIX_MAX_VALID - _anchorUnix;
+            _anchorUnix += (elapsedSec <= headroom) ? elapsedSec : headroom;
+        }
+        _anchorMs += elapsedSec * 1000;
     }
     
     currentUnix = _anchorUnix;

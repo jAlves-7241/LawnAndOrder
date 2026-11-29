@@ -572,6 +572,7 @@ static void test_soak_520_days_regular_usage_all_modes_dst_leap_and_rotations(vo
     TEST_ASSERT_EQUAL_UINT32(3, mar2028DstCycles); // INTENSO on spring-forward day -> all 3
     TEST_ASSERT_EQUAL_UINT32(4, oct2028DstCycles); // PERSONALIZADO with 01:30 slot on Oct 2028 fall-back -> 4, NOT 5!
     TEST_ASSERT_GREATER_THAN_UINT32(1500UL, totalCycles);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64(520ULL * 86400ULL, getUptimeSeconds());
 
     // Verify LittleFS history rotated cleanly and survives reboot reload intact
     uint16_t preRebootCount = history.entryCount();
