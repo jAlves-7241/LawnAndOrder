@@ -687,6 +687,7 @@
   "Error: History storage is unavailable. Run 'clear_history force' to format."
 #define TXT_TERM_HIST_EXPORT_END "--- END: %d records ---\r\n"
 #define TXT_LOG_I2C_SDA_STUCK "Device data line (SDA) still stuck - check wiring"
+#define TXT_LOG_I2C_SCL_STUCK "Device clock line (SCL) still stuck - check wiring"
 #define TXT_LOG_I2C_SCAN_NONE "No connected devices found - check wiring and power"
 #define TXT_LOG_I2C_SCAN_ACTIVE "I2C scan rejected while watering is active"
 #define TXT_LOG_I2C_SCAN_SUMMARY "Found %u connected device(s): %s"
@@ -1081,6 +1082,8 @@
 #define TXT_TERM_HIST_EXPORT_END "--- FIM: %d registos ---\r\n"
 #define TXT_LOG_I2C_SDA_STUCK                                                  \
   "Linha de dados (SDA) ainda bloqueada - verifique a cablagem"
+#define TXT_LOG_I2C_SCL_STUCK                                                  \
+  "Linha de relogio (SCL) ainda bloqueada - verifique a cablagem"
 #define TXT_LOG_I2C_SCAN_NONE                                                  \
   "Nenhum dispositivo encontrado - verifique cabos e alimentacao"
 #define TXT_LOG_I2C_SCAN_ACTIVE "Analise I2C rejeitada com rega ativa"

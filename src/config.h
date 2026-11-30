@@ -43,11 +43,10 @@
 #endif
 
 // ── Relay pins (active-LOW - relay board pulls IN to GND to close) ───────────
-// Adjust to your wiring. GPIO 26-27-18-13 are free on a standard DevKit
-// (GPIO 18 avoids GPIO 14's ROM-boot PWM burst and stays safe on PSRAM/WROVER boards;
-// note that GPIO 13 / MTCK enables an internal weak pull-down ~45k during hardware reset
-// before setup() runs, so external 10k pull-ups on active-LOW relay inputs are recommended,
-// or reassign PIN_RELAY_4 to e.g. GPIO 19/23 if omitting external pull-ups).
+// Adjust to your wiring. GPIO 26, 27, 18, 19 are High-Z at hardware reset with
+// no internal pull-downs, no strapping function, no ROM-boot PWM bursts, and full
+// WROOM/WROVER (PSRAM) compatibility — safe for active-LOW relay modules without
+// requiring external pull-up resistors.
 #ifndef PIN_RELAY_1
 #define PIN_RELAY_1 26
 #endif
@@ -58,7 +57,7 @@
 #define PIN_RELAY_3 18
 #endif
 #ifndef PIN_RELAY_4
-#define PIN_RELAY_4 13
+#define PIN_RELAY_4 19
 #endif
 #ifndef RELAY_ON
 #define RELAY_ON LOW // change to HIGH if your board is active-HIGH

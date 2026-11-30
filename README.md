@@ -51,11 +51,11 @@ A simulação Wokwi usa o modelo RTC disponível no simulador e não reproduz to
 |---|---|
 | I2C SDA / SCL (LCD + RTC) | GPIO 21 / GPIO 22 |
 | Encoder CLK / DT / SW | GPIO 32 / GPIO 33 / GPIO 25 |
-| Relé Zona 1 / 2 / 3 / 4 | GPIO 26 / 27 / 18 / 13 |
+| Relé Zona 1 / 2 / 3 / 4 | GPIO 26 / 27 / 18 / 19 |
 
 > O ficheiro `diagram.json` contém o esquema de ligações pronto a usar no simulador Wokwi (incluindo 4 LEDs indicadores ativos em LOW para as zonas Z1–Z4).
 >
-> **Atenção (hardware real):** Os GPIOs do ESP32 operam a **3,3 V** e não são tolerantes a 5 V. Ao ligar um LCD 2004 ou módulo RTC alimentado a 5 V com resistências de pull-up a 5 V no barramento I2C (`SDA`/`SCL`), utilize um conversor bidirecional de níveis lógicos (3,3 V ↔ 5 V) ou alimente o DS3231 a 3,3 V com pull-ups ligados a 3,3 V. Para placas de relés ativas em LOW, recomendam-se resistências de pull-up externas de 10 kΩ nas entradas (em particular no GPIO 13 / `MTCK`, que ativa um pull-down interno fraco durante o reset/ROM boot antes de `setup()` correr; em alternativa, reatribuir `PIN_RELAY_4` em `src/config.h`, p. ex. GPIO 19 ou 23).
+> **Atenção (hardware real):** Os GPIOs do ESP32 operam a **3,3 V** e não são tolerantes a 5 V. Ao ligar um LCD 2004 ou módulo RTC alimentado a 5 V com resistências de pull-up a 5 V no barramento I2C (`SDA`/`SCL`), utilize um conversor bidirecional de níveis lógicos (3,3 V ↔ 5 V) ou alimente o DS3231 a 3,3 V com pull-ups ligados a 3,3 V. Os pinos predefinidos dos relés (GPIO 26, 27, 18 e 19) permanecem em alta impedância no reset de hardware (sem pull-downs internos, sem funções de *strapping* e sem pulsos de boot ROM), evitando ativações espúrias no arranque mesmo sem resistências de pull-up externas.
 
 ---
 

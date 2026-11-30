@@ -62,10 +62,14 @@ bool clearI2CBus() {
     pinMode(PIN_SDA, INPUT_PULLUP);
     delayMicroseconds(2000);
     bool sdaHigh = (digitalRead(PIN_SDA) == HIGH);
+    bool sclHigh = (digitalRead(PIN_SCL) == HIGH);
     if (!sdaHigh) {
         LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_SDA_STUCK);
     }
-    return sdaHigh;
+    if (!sclHigh) {
+        LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_SCL_STUCK);
+    }
+    return sdaHigh && sclHigh;
 }
 
 void configureI2CTimeout() {

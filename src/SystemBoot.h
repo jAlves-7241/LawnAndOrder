@@ -25,7 +25,7 @@ struct SystemBootContext {
 void initRelayPinsSafe();
 
 // Attempt I2C bus unstick via up to 9 open-drain SCL clocks + STOP condition.
-// Returns true if SDA is HIGH after recovery.
+// Returns true if both SDA and SCL are HIGH after recovery.
 bool clearI2CBus();
 
 // Configure Wire transaction timeout (50 ms).

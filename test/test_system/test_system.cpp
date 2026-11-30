@@ -75,6 +75,8 @@ static void test_init_relay_pins_safe_core3_periman(void) {
     initRelayPinsSafe();
 
     const uint8_t pins[NUM_ZONES] = { PIN_RELAY_1, PIN_RELAY_2, PIN_RELAY_3, PIN_RELAY_4 };
+    // Verify default relay pins avoid ESP32 strapping / ROM-boot pull-down pins (e.g. GPIO 13 MTCK)
+    TEST_ASSERT_EQUAL_UINT8(19, PIN_RELAY_4);
     for (uint8_t i = 0; i < NUM_ZONES; i++) {
         TEST_ASSERT_TRUE(_mock_gpio_configured[pins[i]]);
         TEST_ASSERT_EQUAL_UINT8(OUTPUT, _mock_gpio_mode[pins[i]]);
