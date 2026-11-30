@@ -1306,6 +1306,54 @@ static void test_history_export_stall_timeout_recovers_logs_and_deferred_queue(v
     Serial.mockAvailableForWrite = 128;
 }
 
+static void test_history_clear_force_guard_during_watering_wdt_balance_and_chunk_yield(void) {
+    // 1. History::clear(true) refuses blocking format while watering is active (zero WDT pauses)
+    LittleFS.mountFail = true;
+    TEST_ASSERT_FALSE(history.begin(false));
+    TEST_ASSERT_FALSE(history.isReady());
+
+    _mock_wdt_delete_calls = 0;
+    _mock_wdt_add_calls = 0;
+    gState.watering.active = true;
+    TEST_ASSERT_FALSE(history.clear(true));
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_delete_calls);
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_add_calls);
+    TEST_ASSERT_FALSE(_mock_wdt_paused);
+
+    // 2. Once watering stops, clear(true) formats cleanly and balances ScopedWdtPause
+    gState.watering.active = false;
+    TEST_ASSERT_TRUE(history.clear(true));
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT32(1, _mock_wdt_delete_calls);
+    TEST_ASSERT_EQUAL_UINT32(1, _mock_wdt_add_calls);
+    TEST_ASSERT_FALSE(_mock_wdt_paused);
+
+    // 3. Multi-line export within a single 64-byte chunk preserves all lines cleanly across ticks
+    gState.rtc_valid = true;
+    HistoryEntry e1 = { 2026, 6, 1, 7, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    HistoryEntry e2 = { 2026, 6, 2, 7, 0, { 6, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    HistoryEntry e3 = { 2026, 6, 3, 7, 0, { 7, 0, 0, 0 }, WaterTrigger::CUSTOM, 0 };
+    history.record(e1);
+    history.record(e2);
+    history.record(e3);
+    TEST_ASSERT_EQUAL_UINT16(3, history.entryCount());
+
+    Serial.reset();
+    Serial.mockAvailableForWrite = 64;
+    TEST_ASSERT_TRUE(history.startExport(false));
+    int guard = 0;
+    while (history.isExporting() && guard++ < 20) {
+        history.update();
+    }
+    TEST_ASSERT_FALSE(history.isExporting());
+    TEST_ASSERT_EQUAL_UINT16(3, history.exportSent());
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("2026-06-01T07:00,A,5,0,0,0") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("2026-06-02T07:00,M,6,0,0,0") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("2026-06-03T07:00,C,7,0,0,0") != std::string::npos);
+    Serial.mockAvailableForWrite = 512;
+}
+
 };
 
 int main(void) {
@@ -1338,5 +1386,6 @@ int main(void) {
     RUN_UT(test_history_export_backpressure_fallback_revision_and_reboot_pending_flush);
     RUN_UT(test_history_finishing_partial_pend_read_err_reboot_close_and_count_clamp);
     RUN_UT(test_history_export_stall_timeout_recovers_logs_and_deferred_queue);
+    RUN_UT(test_history_clear_force_guard_during_watering_wdt_balance_and_chunk_yield);
     return UNITY_END();
 }

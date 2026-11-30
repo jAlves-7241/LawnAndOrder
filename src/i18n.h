@@ -604,6 +604,8 @@
 #define TXT_TERM_WIPE_FAIL "Error: Failed to clear watering history."
 #define TXT_TERM_ERR_CLEAR_HIST_ARGS                                           \
   "Error: Invalid argument. Usage: clear_history [force]"
+#define TXT_TERM_ERR_CLEAR_ACTIVE                                              \
+  "Error: Cannot clear history while watering is active. Stop watering first."
 #define TXT_TERM_REBOOT "Restarting Lawn & Order controller..."
 #define TXT_TERM_STOP_OK "Watering stopped successfully."
 #define TXT_TERM_STOP_IDLE "No watering currently active."
@@ -676,6 +678,7 @@
 #define TXT_LOG_HIST_SKIP_NO_RTC "Watering not saved to history: clock time is not set"
 #define TXT_LOG_HIST_LOGGED "Saved %s watering (%04u-%02u-%02u %02u:%02u): %s"
 #define TXT_LOG_HIST_WIPED "All history records deleted"
+#define TXT_LOG_HIST_CLEAR_ACTIVE "Clear history rejected while watering is running"
 #define TXT_LOG_HIST_ROT_CORRUPT_SUM "Removed %u damaged line(s) during history cleanup"
 #define TXT_LOG_HIST_ROT_DONE "History cleanup complete (%d records kept)"
 #define TXT_LOG_HIST_RENAME_FAIL "Could not replace history file after cleanup - kept old file"
@@ -982,6 +985,8 @@
 #define TXT_TERM_WIPE_FAIL "Erro: Falha ao apagar o historico de regas."
 #define TXT_TERM_ERR_CLEAR_HIST_ARGS                                           \
   "Erro: Argumento invalido. Use: clear_history [force]"
+#define TXT_TERM_ERR_CLEAR_ACTIVE                                              \
+  "Erro: Nao e possivel apagar historico enquanto a rega esta ativa. Pare a rega primeiro."
 #define TXT_TERM_REBOOT "A reiniciar o controlador Lawn & Order..."
 #define TXT_TERM_STOP_OK "Rega parada com sucesso."
 #define TXT_TERM_STOP_IDLE "Nenhuma rega ativa de momento."
@@ -1066,6 +1071,7 @@
   "Rega nao guardada no historico: hora do relogio nao definida"
 #define TXT_LOG_HIST_LOGGED "Registo %s guardado (%04u-%02u-%02u %02u:%02u): %s"
 #define TXT_LOG_HIST_WIPED "Todos os registos do historico apagados"
+#define TXT_LOG_HIST_CLEAR_ACTIVE "Limpeza do historico rejeitada com rega ativa"
 #define TXT_LOG_HIST_ROT_CORRUPT_SUM                                           \
   "Removida(s) %u linha(s) danificada(s) na limpeza do historico"
 #define TXT_LOG_HIST_ROT_DONE                                                  \

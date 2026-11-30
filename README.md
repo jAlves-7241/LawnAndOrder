@@ -163,7 +163,7 @@ Disponível através de `pio device monitor` ou qualquer terminal série:
 | `export_config` | Exporta a configuração atual como string hexadecimal |
 | `import_config <hex>` | Importa configuração v5 a partir de string hexadecimal de 72 carateres com CRC-16 (rejeitada durante rega ativa) |
 | `export_history` | Exporta todo o histórico de regas em CSV via Serial |
-| `clear_history [force]` | Apaga permanentemente o histórico de regas (pede confirmação; `force`/`--force` formata LittleFS em erro persistente) |
+| `clear_history [force]` | Apaga permanentemente o histórico de regas (pede confirmação; `force`/`--force` formata LittleFS em erro persistente; rejeitado durante rega ativa) |
 | `stop` | Aborta imediatamente a rega ativa |
 | `reboot` | Reinicia o controlador (desenergiza relés preservando o estado de retoma; use `stop` primeiro para cancelar uma rega ativa) |
 | `i2c_scan` | Executa um scan ao barramento I2C (rejeitado durante rega ativa) |

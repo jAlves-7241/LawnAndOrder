@@ -85,6 +85,9 @@ private:
     uint32_t    _exportLastProgressMs = 0;
     char        _exportLineBuf[LINE_BUF] = {};
     size_t      _exportLinePos = 0;
+    char        _exportChunk[64] = {};
+    uint8_t     _exportChunkLen = 0;
+    uint8_t     _exportChunkPos = 0;
     bool        _exportReadErr = false;
     bool        _exportLineOverflow = false;
 

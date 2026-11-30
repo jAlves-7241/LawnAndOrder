@@ -124,6 +124,8 @@ bool History::begin(bool formatOnFail) {
     if (_exportFile) _exportFile.close();
     _rotState = RotState::IDLE;
     _exportState = ExportState::IDLE;
+    _exportChunkLen = 0;
+    _exportChunkPos = 0;
     _exportReadErr = false;
     _exportLineOverflow = false;
     _rotWriteErr = false;
@@ -448,6 +450,11 @@ uint8_t History::readLast(uint8_t count, HistoryEntry out[]) const {
 }
 
 bool History::clear(bool forceFormat) {
+    if (forceFormat && gState.watering.active) {
+        LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_CLEAR_ACTIVE);
+        return false;
+    }
+
     // Close active rotation/export streams before unlinking or formatting FS
     const bool wasRotating = (_rotState != RotState::IDLE);
     if (wasRotating) {
@@ -461,6 +468,8 @@ bool History::clear(bool forceFormat) {
     if (_exportState != ExportState::IDLE) {
         if (_exportFile) _exportFile.close();
         _exportState = ExportState::IDLE;
+        _exportChunkLen = 0;
+        _exportChunkPos = 0;
         _exportReadErr = false;
         _exportLineOverflow = false;
         _log_suspended = false;
@@ -1027,6 +1036,8 @@ void History::flushDeferredBeforeReboot() {
     if (_exportFile) _exportFile.close();
     if (_exportState != ExportState::IDLE) {
         _exportState = ExportState::IDLE;
+        _exportChunkLen = 0;
+        _exportChunkPos = 0;
         _log_suspended = false;
     }
 }
@@ -1249,6 +1260,8 @@ void History::update() {
             if ((uint32_t)(millis() - _exportLastProgressMs) >= EXPORT_STALL_TIMEOUT_MS) {
                 if (_exportFile) _exportFile.close();
                 _exportState = ExportState::IDLE;
+                _exportChunkLen = 0;
+                _exportChunkPos = 0;
                 _exportReadErr = false;
                 _exportLineOverflow = false;
                 _log_suspended = false;
@@ -1260,14 +1273,22 @@ void History::update() {
             return;
         }
         _exportLastProgressMs = millis();
-        char chunk[64];
-        int bytesRead = _exportFile.read((uint8_t*)chunk, sizeof(chunk));
 
-        if (bytesRead > 0) {
-            for (int i = 0; i < bytesRead; i++) {
-                char c = chunk[i];
-                if (c == '\n') {
+        if (_exportChunkPos >= _exportChunkLen) {
+            int bytesRead = _exportFile.read((uint8_t*)_exportChunk, sizeof(_exportChunk));
+            if (bytesRead > 0) {
+                _exportChunkLen = (uint8_t)bytesRead;
+                _exportChunkPos = 0;
+            } else {
+                _exportChunkLen = 0;
+                _exportChunkPos = 0;
+                if (bytesRead < 0 || _exportFile.available() > 0) {
+                    _exportReadErr = true;
+                    _exportLinePos = 0; // discard incomplete partial line
+                    _exportLineOverflow = false;
+                } else if (_exportLinePos > 0) {
                     if (!_exportLineOverflow) {
+                        // EOF — process last line if no trailing newline
                         char* p = _trimLineBuffer(_exportLineBuf, _exportLinePos);
                         HistoryEntry tmp = {};
                         if (p[0] != '\0' && _lineToEntry(p, tmp)) {
@@ -1278,34 +1299,38 @@ void History::update() {
                         _exportLinePos = 0;
                     }
                     _exportLineOverflow = false;
-                } else if (c != '\r') {
-                    if (_exportLinePos < sizeof(_exportLineBuf) - 1) {
-                        _exportLineBuf[_exportLinePos++] = c;
-                    } else {
-                        _exportLineOverflow = true;
-                    }
                 }
+                _exportState = ExportState::FOOTER;
+                return;
             }
-        } else {
-            if (bytesRead < 0 || _exportFile.available() > 0) {
-                _exportReadErr = true;
-                _exportLinePos = 0; // discard incomplete partial line
-                _exportLineOverflow = false;
-            } else if (_exportLinePos > 0) {
+        }
+
+        while (_exportChunkPos < _exportChunkLen) {
+            char c = _exportChunk[_exportChunkPos++];
+            if (c == '\n') {
+                bool emitted = false;
                 if (!_exportLineOverflow) {
-                    // EOF — process last line if no trailing newline
                     char* p = _trimLineBuffer(_exportLineBuf, _exportLinePos);
                     HistoryEntry tmp = {};
                     if (p[0] != '\0' && _lineToEntry(p, tmp)) {
                         Serial.println(p);
                         _exportSent++;
+                        emitted = true;
                     }
                 } else {
                     _exportLinePos = 0;
                 }
                 _exportLineOverflow = false;
+                if (emitted && Serial.availableForWrite() < 64) {
+                    return; // yield immediately without losing unread bytes in _exportChunk
+                }
+            } else if (c != '\r') {
+                if (_exportLinePos < sizeof(_exportLineBuf) - 1) {
+                    _exportLineBuf[_exportLinePos++] = c;
+                } else {
+                    _exportLineOverflow = true;
+                }
             }
-            _exportState = ExportState::FOOTER;
         }
         return; // yield
     }
@@ -1367,6 +1392,8 @@ bool History::startExport(bool announce) {
     _exportSent = 0;
     _exportLastProgressMs = millis();
     _exportLinePos = 0;
+    _exportChunkLen = 0;
+    _exportChunkPos = 0;
     _exportReadErr = false;
     _exportLineOverflow = false;
 

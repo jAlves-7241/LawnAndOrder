@@ -598,6 +598,12 @@ void Terminal::_processCommand(char *cmd) {
         }
         if (trimmed && (strcasecmp(trimmed, "y") == 0 || strcasecmp(trimmed, "yes") == 0 ||
             strcasecmp(trimmed, "s") == 0 || strcasecmp(trimmed, "sim") == 0)) {
+            if (gState.watering.active) {
+                LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_CLEAR_ACTIVE);
+                Serial.println(TXT_TERM_ERR_CLEAR_ACTIVE);
+                Serial.println();
+                return;
+            }
             Serial.println(TXT_TERM_WIPING);
             if (history.clear(force)) {
                 // Reposicionar ecrã físico para Idle para refletir o histórico limpo
@@ -956,6 +962,11 @@ void Terminal::_cmdExportHistory(char* /*args*/) {
 }
 
 void Terminal::_cmdClearHistory(char* args) {
+    if (gState.watering.active) {
+        LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_CLEAR_ACTIVE);
+        Serial.println(TXT_TERM_ERR_CLEAR_ACTIVE);
+        return;
+    }
     bool force = false;
     if (args && *args != '\0') {
         if (strcasecmp(args, "force") == 0 || strcasecmp(args, "--force") == 0) {

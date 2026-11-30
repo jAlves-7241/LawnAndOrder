@@ -1221,6 +1221,39 @@ static void test_terminal_enhanced_status_diagnostics_and_wrap_safe_uptime(void)
     wateringCtrl.stop();
 }
 
+static void test_terminal_clear_history_rejected_while_watering_active(void) {
+    gState.setup_done = true;
+    gState.zones[0] = { "Entrada", true, 5 };
+    rtclock.set(2026, 6, 15, 10, 0, 0);
+    HistoryEntry he = { 2026, 6, 15, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(he);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+
+    // 1. Reject clear_history and clear_history force immediately while watering is active
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    Serial.reset();
+    Serial.feedInput("clear_history force\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_CLEAR_ACTIVE) != std::string::npos);
+    TEST_ASSERT_FALSE(terminal._pendingClearHistory);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    wateringCtrl.stop();
+
+    // 2. Reject at confirmation ('y') if watering starts during the 30 s confirmation window
+    Serial.reset();
+    Serial.feedInput("clear_history force\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(terminal._pendingClearHistory);
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    Serial.reset();
+    Serial.feedInput("y\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_CLEAR_ACTIVE) != std::string::npos);
+    TEST_ASSERT_FALSE(terminal._pendingClearHistory);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -1262,5 +1295,6 @@ int main(void) {
     RUN_UT(test_terminal_truncated_csi_timeout_and_reboot_flushes_pending_save);
     RUN_UT(test_terminal_overlong_ansi_swallowed_and_reboot_flushes_deferred_history);
     RUN_UT(test_terminal_enhanced_status_diagnostics_and_wrap_safe_uptime);
+    RUN_UT(test_terminal_clear_history_rejected_while_watering_active);
     return UNITY_END();
 }
