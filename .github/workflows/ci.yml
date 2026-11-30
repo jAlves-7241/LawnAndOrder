@@ -77,6 +77,13 @@ jobs:
       - name: Run soak & wraparound tests (default TZ)
         run: pio test -e native_soak
 
+      - name: Run soak & wraparound tests with AddressSanitizer + UndefinedBehaviorSanitizer
+        env:
+          PLATFORMIO_BUILD_FLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer -g -Werror"
+          ASAN_OPTIONS: "detect_leaks=1:halt_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: pio test -e native_soak
+
       - name: Run soak & wraparound tests (TIMEZONE_OFFSET=+1)
         env:
           PLATFORMIO_BUILD_FLAGS: "-DTIMEZONE_OFFSET=1"

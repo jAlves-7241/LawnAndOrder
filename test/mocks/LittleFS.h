@@ -89,8 +89,7 @@ public:
 
     bool remove(const char* path) {
         if (!path || removeFail) return false;
-        files.erase(path);
-        return true;
+        return files.erase(path) > 0;
     }
 
     bool rename(const char* from, const char* to) {
