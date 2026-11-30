@@ -42,6 +42,22 @@ void Scheduler::begin() {
         loadTriggers();
     }
     if (!gState.rtc_valid) return;
+    // Preserve deferred catch-up if we just resumed an interrupted CUSTOM cycle
+    // while an automatic slot sits un-triggered within SCHED_CATCHUP_WINDOW_S.
+    if (gState.setup_done && !gState.suspended &&
+        wateringCtrl.isActive() && wateringCtrl.activeTrigger() == WaterTrigger::CUSTOM &&
+        hasEnabledZones()) {
+        uint8_t cIdx = 0, cHour = 0, cMin = 0;
+        if (_findCatchUpSlot(gState.now, true, cIdx, cHour, cMin) &&
+            !(_lastTriggerUnix[cIdx] > 0 && gState.now.unix >= _lastTriggerUnix[cIdx] &&
+              (gState.now.unix - _lastTriggerUnix[cIdx]) < DST_DUP_WINDOW_S)) {
+            _collisionCatchUpPending = true;
+            _collisionHour = cHour;
+            _collisionMin  = cMin;
+            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_DEFER,
+                  (int)_collisionHour, (int)_collisionMin);
+        }
+    }
     uint32_t old_ref = gState.custom_ref_day;
     bool hasNext = computeNext(gState.mode, gState.now,
                                gState.next_hour, gState.next_min);

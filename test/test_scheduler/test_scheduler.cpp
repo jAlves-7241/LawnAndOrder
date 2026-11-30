@@ -1442,6 +1442,48 @@ static void test_scheduler_compute_next_october_dst_fallback_second_pass(void) {
     TEST_ASSERT_EQUAL_UINT32(today1970 + 1UL, nextDay);
 }
 
+static void test_scheduler_begin_preserves_custom_collision_catchup_after_blackout(void) {
+    // User starts a CUSTOM run at 08:00:05 while the 08:00 auto slot (MEDIO) has not fired;
+    // blackout happens at 08:05 and power returns at 08:06 -> wateringCtrl resumes CUSTOM
+    // (next slot from 08:00:05 is 20:00), and scheduler.begin() must re-arm
+    // _collisionCatchUpPending so 08:00 catches up once CUSTOM finishes.
+    gState.setup_done = true;
+    gState.suspended = false;
+    gState.mode = AppMode::MEDIO; // slots 08:00, 20:00
+    gState.zones[0] = { "Entrada", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 5);
+    scheduler.clearLastTriggers();
+    bool customSel[NUM_ZONES] = { true, false, false, false };
+    TEST_ASSERT_TRUE(wateringCtrl.startCustom(customSel, 10));
+
+    // Simulate reboot at 08:06 (within 30-min catch-up window, CUSTOM resumes from NVS)
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 6, 0);
+    wateringCtrl = WateringController();
+    scheduler = Scheduler();
+    scheduler.loadTriggers();
+    wateringCtrl.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL(WaterTrigger::CUSTOM, wateringCtrl.activeTrigger());
+
+    scheduler.begin();
+    TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
+    TEST_ASSERT_EQUAL_UINT8(8, scheduler._collisionHour);
+    TEST_ASSERT_EQUAL_UINT8(0, scheduler._collisionMin);
+
+    // Once CUSTOM finishes at 08:08, the deferred 08:00 AUTO slot immediately catches up
+    wateringCtrl.stop();
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 8, 1);
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL(WaterTrigger::AUTO, wateringCtrl.activeTrigger());
+    TEST_ASSERT_FALSE(scheduler._collisionCatchUpPending);
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -1488,5 +1530,6 @@ int main(void) {
     RUN_UT(test_scheduler_collision_manual_sets_skipped_indicator_no_double_water);
     RUN_UT(test_scheduler_dst_catchup_collision_and_superseded_defer_logging);
     RUN_UT(test_scheduler_compute_next_october_dst_fallback_second_pass);
+    RUN_UT(test_scheduler_begin_preserves_custom_collision_catchup_after_blackout);
     return UNITY_END();
 }

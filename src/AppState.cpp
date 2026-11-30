@@ -235,6 +235,9 @@ void initAppState() {
         MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO].slots[i].hour = 0;
         MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO].slots[i].minute = 0;
     }
+    if (SCHED_CUSTOM_SLOTS > 1) {
+        respaceCustomSlots(MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO]);
+    }
 
     LOG_D(TXT_LOG_TAG_SYS, TXT_LOG_DEFAULTS_LOADED,
           serialModeName(gState.mode), NUM_ZONES);
