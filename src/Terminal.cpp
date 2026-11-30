@@ -1003,6 +1003,7 @@ void Terminal::_cmdReboot(char* /*args*/) {
     if (storage.hasPendingSave()) {
         storage.save();
     }
+    storage.flushPendingTriggers();
     Serial.println(TXT_TERM_REBOOT);
     Serial.println();
     Serial.flush();

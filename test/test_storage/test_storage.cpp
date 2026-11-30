@@ -863,6 +863,54 @@ static void test_storage_retry_exponential_backoff_and_recovery_log(void) {
 #endif
 }
 
+static void test_storage_triggers_retry_exponential_backoff_and_flush(void) {
+    uint32_t tr[MAX_SLOTS_PER_MODE] = { 1781500000UL, 1781520000UL, 0, 0 };
+    Preferences::writeFail = true;
+    Serial.reset();
+    storage.saveLastTriggers(tr, MAX_SLOTS_PER_MODE);
+    TEST_ASSERT_TRUE(storage.hasPendingTriggersSave());
+    TEST_ASSERT_FALSE(storage.hasPersistentSaveError()); // first background retry hasn't failed yet
+
+    // Attempt 0 -> 5 s backoff
+    advanceMockMillis(4999UL);
+    storage.update();
+    TEST_ASSERT_EQUAL_UINT8(0, storage._triggersRetryAttempts);
+    advanceMockMillis(1UL);
+    storage.update();
+    TEST_ASSERT_EQUAL_UINT8(1, storage._triggersRetryAttempts);
+    TEST_ASSERT_TRUE(storage.hasPersistentSaveError());
+
+    // Attempt 1 -> 30 s backoff; recover on success
+    Preferences::writeFail = false;
+    Serial.reset();
+    advanceMockMillis(29000UL);
+    storage.update();
+    TEST_ASSERT_TRUE(storage.hasPendingTriggersSave());
+    advanceMockMillis(1000UL);
+    storage.update();
+    TEST_ASSERT_FALSE(storage.hasPendingTriggersSave());
+    TEST_ASSERT_FALSE(storage.hasPersistentSaveError());
+#if LOG_LEVEL >= LVL_INFO
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_NVS_RECOVERED) != std::string::npos);
+#endif
+
+    uint32_t loaded[MAX_SLOTS_PER_MODE] = {};
+    TEST_ASSERT_TRUE(storage.loadLastTriggers(loaded, MAX_SLOTS_PER_MODE));
+    TEST_ASSERT_EQUAL_UINT32(1781500000UL, loaded[0]);
+    TEST_ASSERT_EQUAL_UINT32(1781520000UL, loaded[1]);
+
+    // flushPendingTriggers() immediately persists without waiting for backoff
+    tr[2] = 1781540000UL;
+    Preferences::writeFail = true;
+    storage.saveLastTriggers(tr, MAX_SLOTS_PER_MODE);
+    TEST_ASSERT_TRUE(storage.hasPendingTriggersSave());
+    Preferences::writeFail = false;
+    storage.flushPendingTriggers();
+    TEST_ASSERT_FALSE(storage.hasPendingTriggersSave());
+    TEST_ASSERT_TRUE(storage.loadLastTriggers(loaded, MAX_SLOTS_PER_MODE));
+    TEST_ASSERT_EQUAL_UINT32(1781540000UL, loaded[2]);
+}
+
 };
 
 void setUp(void) {
@@ -898,5 +946,6 @@ int main(void) {
     RUN_UT(test_storage_dedup_checks_slot_crc_and_max_seq_on_backup_fallback);
     RUN_UT(test_storage_rejects_and_sanitizes_pre_2020_suspended_until);
     RUN_UT(test_storage_retry_exponential_backoff_and_recovery_log);
+    RUN_UT(test_storage_triggers_retry_exponential_backoff_and_flush);
     return UNITY_END();
 }

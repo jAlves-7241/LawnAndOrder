@@ -41,6 +41,11 @@ void Storage::begin() {
     _saveErrorLogged = false;
     _saveRetryAttempts = 0;
     _lastSaveRetryMs = 0;
+    _triggersSavePending = false;
+    _triggersSaveErrorLogged = false;
+    _triggersRetryAttempts = 0;
+    _lastTriggersRetryMs = 0;
+    memset(_pendingTriggers, 0, sizeof(_pendingTriggers));
     _lastLoadResult = ConfigLoadResult::EMPTY;
     _configSeq = 0;
     _activeSlot = 0;
@@ -518,13 +523,26 @@ bool Storage::_saveInternal(bool isRetry) {
 }
 
 void Storage::update() {
-    if (!_savePending || !_ready) return;
+    if (!_ready) return;
     uint32_t nowMs = millis();
-    if ((nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
+    if (_savePending && (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
         _lastSaveRetryMs = nowMs;
         if (!_saveInternal(true)) {
             if (_saveRetryAttempts < 255) _saveRetryAttempts++;
         }
+    }
+    if (_triggersSavePending &&
+        (nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
+        _lastTriggersRetryMs = nowMs;
+        if (!_saveLastTriggersInternal(true)) {
+            if (_triggersRetryAttempts < 255) _triggersRetryAttempts++;
+        }
+    }
+}
+
+void Storage::flushPendingTriggers() {
+    if (_triggersSavePending) {
+        _saveLastTriggersInternal(true);
     }
 }
 
@@ -541,6 +559,10 @@ bool Storage::clear() {
     _savePending = false;
     _saveErrorLogged = false;
     _saveRetryAttempts = 0;
+    _triggersSavePending = false;
+    _triggersSaveErrorLogged = false;
+    _triggersRetryAttempts = 0;
+    memset(_pendingTriggers, 0, sizeof(_pendingTriggers));
     _configSeq = 0;
     _activeSlot = 0;
     _backupSeeded = false;
@@ -674,13 +696,31 @@ bool Storage::loadLastTriggers(uint32_t* out, size_t count) {
 }
 
 void Storage::saveLastTriggers(const uint32_t* in, size_t count) {
-    if (!_ready || !in || count != MAX_SLOTS_PER_MODE) return;
+    if (!in || count != MAX_SLOTS_PER_MODE) return;
+    for (size_t i = 0; i < count; i++) {
+        _pendingTriggers[i] = in[i];
+    }
+    _triggersRetryAttempts = 0;
+    _triggersSaveErrorLogged = false;
+    _saveLastTriggersInternal(false);
+}
+
+bool Storage::_saveLastTriggersInternal(bool isRetry) {
+    if (!_ready) {
+        _triggersSavePending = true;
+        _lastTriggersRetryMs = millis();
+        if (!_triggersSaveErrorLogged) {
+            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_TRIG);
+            _triggersSaveErrorLogged = true;
+        }
+        return false;
+    }
 
     SchedTriggersBlob blob = {};
     blob.version = NVS_VERSION;
     blob.count   = MAX_SLOTS_PER_MODE;
-    for (size_t i = 0; i < count; i++) {
-        blob.ts[i] = in[i];
+    for (size_t i = 0; i < MAX_SLOTS_PER_MODE; i++) {
+        blob.ts[i] = _pendingTriggers[i];
     }
     blob.crc16 = _crc16(reinterpret_cast<const uint8_t*>(&blob),
                         offsetof(SchedTriggersBlob, crc16));
@@ -688,12 +728,32 @@ void Storage::saveLastTriggers(const uint32_t* in, size_t count) {
     SchedTriggersBlob current = {};
     if (prefs.getBytes(KEY_SCHED_TR, &current, sizeof(current)) == sizeof(current) &&
         memcmp(&blob, &current, sizeof(blob)) == 0) {
-        return;
+        if (isRetry && _triggersSaveErrorLogged) {
+            LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_RECOVERED);
+        }
+        _triggersSavePending = false;
+        _triggersSaveErrorLogged = false;
+        _triggersRetryAttempts = 0;
+        return true;
     }
 
     if (prefs.putBytes(KEY_SCHED_TR, &blob, sizeof(blob)) != sizeof(blob)) {
-        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_TRIG);
+        _triggersSavePending = true;
+        _lastTriggersRetryMs = millis();
+        if (!_triggersSaveErrorLogged) {
+            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_TRIG);
+            _triggersSaveErrorLogged = true;
+        }
+        return false;
     }
+
+    if (isRetry && _triggersSaveErrorLogged) {
+        LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_RECOVERED);
+    }
+    _triggersSavePending = false;
+    _triggersSaveErrorLogged = false;
+    _triggersRetryAttempts = 0;
+    return true;
 }
 
 // ─────────────────────────────────────────────────────────

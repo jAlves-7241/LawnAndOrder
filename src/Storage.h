@@ -117,10 +117,15 @@ public:
     // Returns false if NVS is unavailable or the write fails (arms periodic retry).
     bool save();
 
-    // Retry a previously failed config save with exponential backoff (5s -> 30s -> 5m -> 30m). Call from loop().
+    // Retry previously failed NVS config/trigger writes with exponential backoff (5s -> 30s -> 5m -> 30m). Call from loop().
     void update();
     bool hasPendingSave() const { return _savePending; }
-    bool hasPersistentSaveError() const { return _savePending && _saveRetryAttempts > 0; }
+    bool hasPendingTriggersSave() const { return _triggersSavePending; }
+    bool hasPersistentSaveError() const {
+        return (_savePending && _saveRetryAttempts > 0) ||
+               (_triggersSavePending && _triggersRetryAttempts > 0);
+    }
+    void flushPendingTriggers();
 
     // Erase the entire NVS namespace (factory reset).
     // Returns false if NVS is unavailable or the erase fails.
@@ -152,6 +157,11 @@ private:
     bool _saveErrorLogged = false;
     uint8_t _saveRetryAttempts = 0;
     uint32_t _lastSaveRetryMs = 0;
+    bool _triggersSavePending = false;
+    bool _triggersSaveErrorLogged = false;
+    uint8_t _triggersRetryAttempts = 0;
+    uint32_t _lastTriggersRetryMs = 0;
+    uint32_t _pendingTriggers[MAX_SLOTS_PER_MODE] = {};
     ConfigLoadResult _lastLoadResult = ConfigLoadResult::EMPTY;
     uint32_t _configSeq = 0;
     uint8_t  _activeSlot = 0;
@@ -159,6 +169,7 @@ private:
 
     static uint32_t _retryBackoffMs(uint8_t attempts);
     bool _saveInternal(bool isRetry);
+    bool _saveLastTriggersInternal(bool isRetry);
     static uint16_t _crc16(const uint8_t* data, size_t len);
     bool _readConfigSlot(const char* key, AppConfigBlob& outBlob,
                          uint32_t& outSeq, bool& outEnveloped,

@@ -1254,6 +1254,25 @@ static void test_terminal_clear_history_rejected_while_watering_active(void) {
     wateringCtrl.stop();
 }
 
+static void test_terminal_reboot_flushes_pending_triggers(void) {
+    gState.setup_done = true;
+    uint32_t tr[MAX_SLOTS_PER_MODE] = { 1781510400UL, 0, 0, 0 };
+    Preferences::writeFail = true;
+    storage.saveLastTriggers(tr, MAX_SLOTS_PER_MODE);
+    TEST_ASSERT_TRUE(storage.hasPendingTriggersSave());
+    Preferences::writeFail = false;
+
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_FALSE(storage.hasPendingTriggersSave());
+    uint32_t loaded[MAX_SLOTS_PER_MODE] = {};
+    TEST_ASSERT_TRUE(storage.loadLastTriggers(loaded, MAX_SLOTS_PER_MODE));
+    TEST_ASSERT_EQUAL_UINT32(1781510400UL, loaded[0]);
+}
+
 };
 
 int main(void) {
@@ -1296,5 +1315,6 @@ int main(void) {
     RUN_UT(test_terminal_overlong_ansi_swallowed_and_reboot_flushes_deferred_history);
     RUN_UT(test_terminal_enhanced_status_diagnostics_and_wrap_safe_uptime);
     RUN_UT(test_terminal_clear_history_rejected_while_watering_active);
+    RUN_UT(test_terminal_reboot_flushes_pending_triggers);
     return UNITY_END();
 }
