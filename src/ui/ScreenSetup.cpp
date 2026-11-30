@@ -23,8 +23,10 @@ void ScreenSetupWelcome::handleClick(UI& ui) {
         LOG_I(TXT_LOG_TAG_UI, TXT_SETUP_DONE_LOG);
         ui.setInSetup(false);
         gState.setup_done = true;
+        const uint32_t refBefore = gState.custom_ref_day;
         scheduler.onModeChanged();
-        if (!storage.hasPendingSave()) {
+        // Only skip flagConfigChanged() if onModeChanged() already persisted setup_done via custom_ref_day
+        if (gState.custom_ref_day == refBefore) {
             ui.flagConfigChanged();
         }
         ui.goIdle();

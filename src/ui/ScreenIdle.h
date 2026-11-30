@@ -13,7 +13,8 @@ public:
                    _lastBatteryLow(false), _lastHistReady(false), _lastHistCount(0xFFFF),
                    _lastHistRev(0),
                    _lastHasEnabledZones(false), _lastSkippedSlot(false),
-                   _lastSkippedHour(0xFF), _lastSkippedMin(0xFF) {}
+                   _lastSkippedHour(0xFF), _lastSkippedMin(0xFF),
+                   _lastNvsSaveErr(false) {}
 
     void onEnter(UI& ui) override;
     void handleRotation(UI& ui, int8_t dir) override;
@@ -46,6 +47,7 @@ private:
     bool _lastSkippedSlot;
     uint8_t _lastSkippedHour;
     uint8_t _lastSkippedMin;
+    bool _lastNvsSaveErr;
     
     // Renders the entire screen
     void fullRender(UI& ui);

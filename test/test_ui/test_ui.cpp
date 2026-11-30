@@ -1790,6 +1790,52 @@ static void test_ui_post_watering_emi_recover_and_disable_clears_suspend(void) {
     TEST_ASSERT_EQUAL_UINT32(recBefore + 1UL, testDisp._recoverExecSeq);
 }
 
+static void test_ui_setup_completion_saves_immediately_despite_pending_backup_and_idle_nvs_err(void) {
+    initUiIdleFixture();
+
+    // 1. Even if storage.hasPendingSave() was already armed on boot (e.g. backup slot recovery
+    //    with setup_done == false), completing the Setup Wizard must save immediately.
+    gState.setup_done = false;
+    gState.mode = AppMode::MEDIO;
+    Preferences::writeFail = true;
+    TEST_ASSERT_FALSE(storage.save());
+    TEST_ASSERT_TRUE(storage.hasPendingSave());
+    Preferences::writeFail = false;
+
+    testUi.setInSetup(true);
+    testUi.getScreenSetupWelcome().setup(true);
+    testUi.changeScreen(&testUi.getScreenSetupWelcome());
+    simulateClick(testUi); // must commit setup_done=true immediately, not wait 5 s
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_EQUAL(AppMode::MEDIO, gState.mode);
+
+    // 2. ScreenIdle Row 1 surfaces TXT_IDLE_NVS_ERR when persistent save error latches and clears on recovery
+    initUiIdleFixture();
+    testUi.goIdle();
+    testUi.update();
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) == nullptr);
+
+    Preferences::writeFail = true;
+    gState.mode = AppMode::FRACO;
+    TEST_ASSERT_FALSE(storage.save());
+    advanceMockMillis(5000UL);
+    storage.update(); // fails retry -> hasPersistentSaveError() == true
+    TEST_ASSERT_TRUE(storage.hasPersistentSaveError());
+    testUi.update();
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) != nullptr);
+
+    Preferences::writeFail = false;
+    advanceMockMillis(30000UL);
+    storage.update();
+    TEST_ASSERT_FALSE(storage.hasPersistentSaveError());
+    testUi.update();
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) == nullptr);
+}
+
 };
 
 void setUp(void) {
@@ -1881,5 +1927,6 @@ int main(void) {
     RUN_UT(test_ui_sync_setup_resets_activity_and_history_menu_live_refreshes);
     RUN_UT(test_ui_freq_days_rejects_midnight_wrap_overlap);
     RUN_UT(test_ui_post_watering_emi_recover_and_disable_clears_suspend);
+    RUN_UT(test_ui_setup_completion_saves_immediately_despite_pending_backup_and_idle_nvs_err);
     return UNITY_END();
 }
