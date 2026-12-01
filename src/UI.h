@@ -37,6 +37,7 @@ public:
     void refreshClockEditors();
 
     void flagConfigChanged();
+    void clearConfigChanged() { _configChanged = false; }
     bool executeConfirmed(const char* tag);
     void dispatchAction(const char* action);
 

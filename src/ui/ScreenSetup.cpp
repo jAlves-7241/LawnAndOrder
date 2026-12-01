@@ -28,6 +28,8 @@ void ScreenSetupWelcome::handleClick(UI& ui) {
         // Only skip flagConfigChanged() if onModeChanged() already persisted setup_done via custom_ref_day
         if (gState.custom_ref_day == refBefore) {
             ui.flagConfigChanged();
+        } else {
+            ui.clearConfigChanged();
         }
         ui.goIdle();
     } else {

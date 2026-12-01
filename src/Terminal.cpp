@@ -1000,9 +1000,9 @@ void Terminal::_cmdReboot(char* /*args*/) {
     history.flushDeferredBeforeReboot();
     if (!ui.inSetup()) {
         ui.goIdle();
-    }
-    if (storage.hasPendingSave()) {
-        storage.save();
+        if (storage.hasPendingSave()) {
+            storage.save();
+        }
     }
     storage.flushPendingTriggers();
     Serial.println(TXT_TERM_REBOOT);

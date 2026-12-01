@@ -1142,7 +1142,7 @@ static void test_terminal_overlong_ansi_swallowed_and_reboot_flushes_deferred_hi
     TEST_ASSERT_FALSE(terminal._ansi_overflow);
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_WELCOME_HDR) != std::string::npos);
 
-    // 2. reboot persists deferred RAM history entries and flushes pending NVS saves even while inSetup()
+    // 2. reboot persists deferred RAM history entries while inSetup() WITHOUT flushing uncommitted wizard NVS state
     gState.rtc_valid = true;
     HistoryEntry seed = { 2026, 6, 10, 7, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
     history.record(seed);
@@ -1153,8 +1153,10 @@ static void test_terminal_overlong_ansi_swallowed_and_reboot_flushes_deferred_hi
     HistoryEntry deferred = { 2026, 6, 12, 8, 30, { 9, 0, 0, 0 }, WaterTrigger::CUSTOM, 0 };
     history.record(deferred); // queued in RAM while rotating
 
+    storage.clear();
     _ui_in_setup = true;
     _ui_went_idle = false;
+    gState.setup_done = false;
     gState.mode = AppMode::FRACO;
     Preferences::writeFail = true;
     TEST_ASSERT_FALSE(storage.save());
@@ -1167,7 +1169,8 @@ static void test_terminal_overlong_ansi_swallowed_and_reboot_flushes_deferred_hi
     terminal.update();
     TEST_ASSERT_TRUE(ESP.rebooted);
     TEST_ASSERT_FALSE(_ui_went_idle);
-    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    TEST_ASSERT_TRUE(storage.hasPendingSave()); // must NOT flush partial setup state to NVS
+    TEST_ASSERT_FALSE(storage.load());          // NVS remains empty (no half-configured setup persisted)
     TEST_ASSERT_TRUE(LittleFS.exists("/hist_pend.txt"));
     TEST_ASSERT_TRUE(LittleFS.files["/hist_pend.txt"].find("2026-06-12T08:30,C,9,0,0,0") != std::string::npos);
     _ui_in_setup = false;

@@ -1881,6 +1881,47 @@ static void test_ui_custom_backlight_label_and_date_edit_zero_month_guard(void) 
     TEST_ASSERT_EQUAL_UINT8(31, de._deDay);
 }
 
+static void test_ui_confirm_same_tick_rotate_click_and_reset_nvs_fail(void) {
+    initUiIdleFixture();
+    testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, "reset");
+    testUi.changeScreen(&testUi.getScreenConfirm());
+    advanceMockMillis(400UL); // past 350 ms post-enter bounce guard
+
+    // 1. Simultaneous rotation + click in one update() tick toggles selection without confirming
+    ESP.reset();
+    digitalWrite(PIN_SW, LOW);
+    advanceMockMillis(DEBOUNCE_MS + 10);
+    testEnc._delta = 1; // shaft bump while pressing
+    testUi.update();
+    TEST_ASSERT_TRUE(testUi.getScreenConfirm()._selectionOk);
+    TEST_ASSERT_FALSE(ESP.rebooted);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
+
+    // Release button cleanly
+    digitalWrite(PIN_SW, HIGH);
+    advanceMockMillis(DEBOUNCE_MS + 10);
+    testUi.update();
+
+    // 2. Confirming reset when storage.clear() fails surfaces error instead of silently rebooting
+    Preferences::writeFail = true;
+    simulateClick(testUi);
+    TEST_ASSERT_FALSE(ESP.rebooted);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(0), TXT_ERR_TITLE) != nullptr);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) != nullptr);
+    Preferences::writeFail = false;
+
+    // 3. Successful reset skips redundant hblob NVS write and triggers restart
+    testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, "reset");
+    testUi.changeScreen(&testUi.getScreenConfirm());
+    advanceMockMillis(400UL);
+    simulateRotate(testUi, 1);
+    TEST_ASSERT_TRUE(testUi.getScreenConfirm()._selectionOk);
+    simulateClick(testUi);
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+}
+
 };
 
 void setUp(void) {
@@ -1974,5 +2015,6 @@ int main(void) {
     RUN_UT(test_ui_post_watering_emi_recover_and_disable_clears_suspend);
     RUN_UT(test_ui_setup_completion_saves_immediately_despite_pending_backup_and_idle_nvs_err);
     RUN_UT(test_ui_custom_backlight_label_and_date_edit_zero_month_guard);
+    RUN_UT(test_ui_confirm_same_tick_rotate_click_and_reset_nvs_fail);
     return UNITY_END();
 }

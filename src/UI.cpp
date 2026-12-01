@@ -125,9 +125,13 @@ void UI::update() {
     if (hadInput) {
         _lastActivity = millis();
         if (_currentScreen) {
-            UIScreen* oldScreen = _currentScreen;
-            if (rot != 0) _currentScreen->handleRotation(*this, rot);
-            if (click && _currentScreen == oldScreen) _currentScreen->handleClick(*this);
+            // Prioritize rotation over click on the same tick so a shaft-bump while pressing
+            // cannot toggle a confirmation/menu item and immediately execute it before rendering.
+            if (rot != 0) {
+                _currentScreen->handleRotation(*this, rot);
+            } else if (click) {
+                _currentScreen->handleClick(*this);
+            }
         }
     }
 
@@ -272,8 +276,12 @@ bool UI::executeConfirmed(const char* tag) {
     if (!strcmp(tag, "reset")) {
         LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_RESET);
         wateringCtrl.stop();
-        history.clear(true);
-        storage.clear();
+        history.clear(true, false);
+        if (!storage.clear()) {
+            _screenInfo.setup(TXT_ERR_TITLE, TXT_IDLE_NVS_ERR, "", "", MenuID::DEF_AVANCADO);
+            changeScreen(&_screenInfo);
+            return true;
+        }
         Serial.flush();   // Garantir que logs pendentes no buffer UART são transmitidos
         delay(50);
         ESP.restart();
