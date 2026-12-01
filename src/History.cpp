@@ -396,7 +396,7 @@ uint8_t History::readLast(uint8_t count, HistoryEntry out[]) const {
     return n;
 }
 
-bool History::clear(bool forceFormat) {
+bool History::clear(bool forceFormat, bool persistNvs) {
     if (forceFormat && gState.watering.active) {
         LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_CLEAR_ACTIVE);
         return false;
@@ -456,13 +456,15 @@ bool History::clear(bool forceFormat) {
         }
         if (unlinkFailed) {
             if (!forceFormat) {
-                if (wasRotating) {
-                    _lineCount = _countLines();
-                    _populateCache();
-                    if (_cacheCount == 0 && _lineCount > 0) {
-                        _lineCount = 0;
-                    }
-                    _revision++;
+                // Resync RAM and NVS cache with actual on-disk state whenever any unlink failed
+                // (e.g. HISTORY_FILE was removed before a secondary file removal failed).
+                _lineCount = _countLines();
+                _populateCache();
+                if (_cacheCount == 0 && _lineCount > 0) {
+                    _lineCount = 0;
+                }
+                _revision++;
+                if (persistNvs) {
                     storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
                 }
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
@@ -490,7 +492,9 @@ bool History::clear(bool forceFormat) {
     _defTail = 0;
     _revision++;
     for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
-    storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, 0);
+    if (persistNvs) {
+        storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, 0);
+    }
     LOG_I(TXT_LOG_TAG_HIST, TXT_LOG_HIST_WIPED);
     return true;
 }

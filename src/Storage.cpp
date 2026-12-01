@@ -974,7 +974,12 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
                             ? 0xFFFFFFFFUL : blob.custom_ref_day;
     gState.auto_dst = !!blob.auto_dst;
     gState.setup_done = !!blob.setup_done;
-    gState.suspended = (gState.suspended_until > 0);
+    if (gState.mode == AppMode::DESATIVADO) {
+        gState.suspended = false;
+        gState.suspended_until = 0;
+    } else {
+        gState.suspended = (gState.suspended_until > 0);
+    }
 
     for (int i = 0; i < NUM_ZONES; i++) {
         gState.zones[i].enabled = !!blob.zones[i].enabled;

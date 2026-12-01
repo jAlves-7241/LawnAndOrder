@@ -26,7 +26,7 @@ public:
     bool    begin(bool formatOnFail = true);
     void    record(const HistoryEntry& entry, bool requireLiveRtc = true);
     uint8_t readLast(uint8_t count, HistoryEntry out[]) const;
-    bool     clear(bool forceFormat = false);
+    bool     clear(bool forceFormat = false, bool persistNvs = true);
     bool     isReady() const;
     bool     hasFileData() const;
     uint16_t entryCount() const;

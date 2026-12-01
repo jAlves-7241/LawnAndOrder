@@ -1425,6 +1425,48 @@ static void test_history_rotation_dedups_prior_pending_and_footer_backpressure(v
     Serial.mockAvailableForWrite = 512;
 }
 
+static void test_history_clear_partial_unlink_resyncs_cache_and_persist_nvs_opt(void) {
+    gState.rtc_valid = true;
+
+    // 1. Non-forced clear() where /history.csv is deleted but /hist_pend.txt fails to unlink
+    //    must still resync RAM cache, entryCount, and NVS hblob with actual disk state.
+    HistoryEntry e1 = { 2026, 6, 1, 7, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    HistoryEntry e2 = { 2026, 6, 2, 7, 0, { 6, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e1);
+    history.record(e2);
+    TEST_ASSERT_EQUAL_UINT16(2, history.entryCount());
+    LittleFS.files["/hist_pend.txt"] = "2026-06-03T08:00,C,7,0,0,0\r\n";
+
+    const uint32_t revBefore = history.revision();
+    LittleFS.removeFailPath = "/hist_pend.txt";
+    TEST_ASSERT_FALSE(history.clear(false));
+    LittleFS.removeFailPath.clear();
+
+    TEST_ASSERT_FALSE(LittleFS.exists(HISTORY_FILE));
+    TEST_ASSERT_TRUE(LittleFS.exists("/hist_pend.txt"));
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_TRUE(history.revision() != revBefore);
+    HistoryEntry out[HISTORY_DISPLAY] = {};
+    TEST_ASSERT_EQUAL_UINT8(0, history.readLast(HISTORY_DISPLAY, out));
+
+    uint16_t nvsLines = 99;
+    uint32_t nvsSize = 99;
+    TEST_ASSERT_TRUE(storage.loadHistoryCache(out, sizeof(out), nvsLines, &nvsSize));
+    TEST_ASSERT_EQUAL_UINT16(0, nvsLines);
+    TEST_ASSERT_EQUAL_UINT32(0UL, nvsSize);
+
+    // 2. clear(true, /*persistNvs=*/false) wipes FS without writing an hblob entry into NVS
+    LittleFS.remove("/hist_pend.txt");
+    history.record(e1);
+    storage.clear();
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+    TEST_ASSERT_TRUE(history.clear(true, false));
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+    uint16_t afterLines = 0;
+    TEST_ASSERT_FALSE(storage.loadHistoryCache(out, sizeof(out), afterLines));
+}
+
 };
 
 int main(void) {
@@ -1459,5 +1501,6 @@ int main(void) {
     RUN_UT(test_history_export_stall_timeout_recovers_logs_and_deferred_queue);
     RUN_UT(test_history_clear_force_guard_during_watering_wdt_balance_and_chunk_yield);
     RUN_UT(test_history_rotation_dedups_prior_pending_and_footer_backpressure);
+    RUN_UT(test_history_clear_partial_unlink_resyncs_cache_and_persist_nvs_opt);
     return UNITY_END();
 }

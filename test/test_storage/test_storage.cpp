@@ -791,21 +791,53 @@ static void test_storage_rejects_and_sanitizes_pre_2020_suspended_until(void) {
     initAppState();
     TEST_ASSERT_FALSE(storage.importConfigHex(hexBuf));
 
-    // Accepts valid lower bound UNIX_MIN_VALID
+    // Accepts valid lower bound UNIX_MIN_VALID (with an active watering mode)
+    gState.mode = AppMode::MEDIO;
     gState.suspended = true;
     gState.suspended_until = UNIX_MIN_VALID;
     storage.exportConfigHex(hexBuf, sizeof(hexBuf));
     initAppState();
     TEST_ASSERT_TRUE(storage.importConfigHex(hexBuf));
+    TEST_ASSERT_EQUAL(AppMode::MEDIO, gState.mode);
     TEST_ASSERT_TRUE(gState.suspended);
     TEST_ASSERT_EQUAL_UINT32(UNIX_MIN_VALID, gState.suspended_until);
 
     // 2. NVS load() defensively sanitizes pre-2020 suspended_until to 0 (not suspended)
+    gState.mode = AppMode::MEDIO;
     gState.suspended = true;
     gState.suspended_until = 12345UL;
     TEST_ASSERT_TRUE(storage.save());
     initAppState();
     TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_EQUAL_UINT32(0UL, gState.suspended_until);
+}
+
+static void test_storage_disabled_mode_clears_suspension_on_load_and_import(void) {
+    char hexBuf[sizeof(AppConfigBlob) * 2 + 1];
+    const uint32_t futureUntil = DateTime(2026, 7, 1, 12, 0, 0).unixtime();
+
+    // 1. importConfigHex clears suspension invariant when mode == DESATIVADO
+    gState.mode = AppMode::DESATIVADO;
+    gState.suspended = true;
+    gState.suspended_until = futureUntil;
+    storage.exportConfigHex(hexBuf, sizeof(hexBuf));
+
+    initAppState();
+    TEST_ASSERT_TRUE(storage.importConfigHex(hexBuf));
+    TEST_ASSERT_EQUAL(AppMode::DESATIVADO, gState.mode);
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_EQUAL_UINT32(0UL, gState.suspended_until);
+
+    // 2. load() also sanitizes a persisted DESATIVADO + future suspended_until blob
+    gState.mode = AppMode::DESATIVADO;
+    gState.suspended = true;
+    gState.suspended_until = futureUntil;
+    TEST_ASSERT_TRUE(storage.save());
+
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_EQUAL(AppMode::DESATIVADO, gState.mode);
     TEST_ASSERT_FALSE(gState.suspended);
     TEST_ASSERT_EQUAL_UINT32(0UL, gState.suspended_until);
 }
@@ -945,6 +977,7 @@ int main(void) {
     RUN_UT(test_storage_begin_idempotent_oversized_blobs_write_rollback_and_range_clamp);
     RUN_UT(test_storage_dedup_checks_slot_crc_and_max_seq_on_backup_fallback);
     RUN_UT(test_storage_rejects_and_sanitizes_pre_2020_suspended_until);
+    RUN_UT(test_storage_disabled_mode_clears_suspension_on_load_and_import);
     RUN_UT(test_storage_retry_exponential_backoff_and_recovery_log);
     RUN_UT(test_storage_triggers_retry_exponential_backoff_and_flush);
     return UNITY_END();

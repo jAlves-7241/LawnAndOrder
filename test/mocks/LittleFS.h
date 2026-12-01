@@ -16,6 +16,7 @@ public:
     int  readFailAfter = -1;
     bool formatFail = false;
     bool removeFail = false;
+    std::string removeFailPath;
     bool renameFail = false;
     bool bufferedSize = false;
 
@@ -27,6 +28,7 @@ public:
         readFailAfter = -1;
         formatFail = false;
         removeFail = false;
+        removeFailPath.clear();
         renameFail = false;
         bufferedSize = false;
         files.clear();
@@ -43,6 +45,7 @@ public:
                 partialWriteFail = false;
                 readFail = false;
                 removeFail = false;
+                removeFailPath.clear();
                 renameFail = false;
                 return true;
             }
@@ -60,6 +63,7 @@ public:
         partialWriteFail = false;
         readFail = false;
         removeFail = false;
+        removeFailPath.clear();
         renameFail = false;
         return true;
     }
@@ -88,7 +92,7 @@ public:
     }
 
     bool remove(const char* path) {
-        if (!path || removeFail) return false;
+        if (!path || removeFail || (!removeFailPath.empty() && removeFailPath == path)) return false;
         return files.erase(path) > 0;
     }
 
