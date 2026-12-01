@@ -381,20 +381,32 @@ static void test_display_i2c_fault_abort_cooldown_and_recovery_callback(void) {
     TEST_ASSERT_TRUE(testDisp.hasBusFault());
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_LCD_COMM_ERR) == std::string::npos);
 
-    // Wake/sleep helpers must clear stale _lcd._i2cErr once bus recovers
+    // Wake/sleep helpers preserve _busFault while _initNeeded is still pending; setRows() runs 4-bit re-init and clears fault
     testDisp._lcd.mockI2cError = 0;
+    TEST_ASSERT_TRUE(testDisp._initNeeded);
     testDisp.displayOff();
     TEST_ASSERT_FALSE(testDisp.isDisplayOn());
-    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
     testDisp.displayOn();
     TEST_ASSERT_TRUE(testDisp.isDisplayOn());
     testDisp.backlightOff();
     TEST_ASSERT_FALSE(testDisp.isBacklightOn());
     testDisp.backlightOn();
     TEST_ASSERT_TRUE(testDisp.isBacklightOn());
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
 
+    // Immediate setRows() inside cooldown (<1s) is throttled to 1 Hz (stages shadow without I2C stall)
+    const uint32_t initsBefore = testDisp._lcd.initCalls;
     testDisp.setRows("Row0", "Row1", "Row2", "Row3");
+    TEST_ASSERT_EQUAL_UINT32(initsBefore, testDisp._lcd.initCalls);
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
+
+    // After 1 s retry window, setRows() runs 4-bit re-init and clears fault
+    advanceMockMillis(1000);
+    testDisp.setRows("Row0", "Row1", "Row2", "Row3");
+    TEST_ASSERT_EQUAL_UINT32(initsBefore + 1, testDisp._lcd.initCalls);
     TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testDisp._initNeeded);
     TEST_ASSERT_FALSE(testDisp._commErrWarned);
     TEST_ASSERT_EQUAL_STRING("Row0                ", testDisp._lcd.getRow(0));
 }
@@ -740,6 +752,7 @@ static void test_display_exponential_backoff_on_persistent_i2c_fault(void) {
     TEST_ASSERT_EQUAL_UINT8(3, _i2cRecoverCallbackCalls);
 
     testDisp._lcd.mockI2cError = 0;
+    advanceMockMillis(1000);
     testDisp.setRows("OK0", "OK1", "OK2", "OK3");
     TEST_ASSERT_FALSE(testDisp.hasBusFault());
     TEST_ASSERT_EQUAL_UINT32(10000UL, testDisp._recoverCooldownMs);
@@ -2053,6 +2066,21 @@ static void test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards(void)
     gState.suspended = false;
 }
 
+static void test_display_transient_fault_resyncs_4bit_init(void) {
+    // [H-3] Single transient frameError sets _initNeeded=true so next sync() re-runs 4-bit init()
+    testDisp._lcd.mockI2cError = 1;
+    testDisp.setRows("X0", "X1", "X2", "X3");
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
+    TEST_ASSERT_TRUE(testDisp._initNeeded);
+    testDisp._lcd.mockI2cError = 0;
+    const uint32_t initsBefore = testDisp._lcd.initCalls;
+    advanceMockMillis(1000UL);
+    testDisp.sync();
+    TEST_ASSERT_EQUAL_UINT32(initsBefore + 1, testDisp._lcd.initCalls);
+    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testDisp._initNeeded);
+}
+
 };
 
 void setUp(void) {
@@ -2149,5 +2177,6 @@ int main(void) {
     RUN_UT(test_ui_confirm_same_tick_rotate_click_and_reset_nvs_fail);
     RUN_UT(test_ui_date_edit_ymd_single_pass_leap_day_and_day_31);
     RUN_UT(test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards);
+    RUN_UT(test_display_transient_fault_resyncs_4bit_init);
     return UNITY_END();
 }

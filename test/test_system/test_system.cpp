@@ -150,6 +150,20 @@ static void test_recover_i2c_with_throttle_and_wraparound(void) {
     advanceMockMillis(5000); // elapsed == 10000 ms across wrap
     recoverI2CWith(sysDisp, rtclock, recState);
     TEST_ASSERT_EQUAL_UINT32(4, Wire.beginCalls);
+
+    // 5. Wire.begin() failure logs TXT_LOG_I2C_REC_FAIL instead of TXT_LOG_I2C_REC_DONE
+    advanceMockMillis(10000);
+    Wire.beginFail = true;
+    Serial.reset();
+    recoverI2CWith(sysDisp, rtclock, recState);
+    Wire.beginFail = false;
+    TEST_ASSERT_EQUAL_UINT32(5, Wire.beginCalls);
+#if LOG_LEVEL >= LVL_ERROR
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_I2C_REC_FAIL) != std::string::npos);
+#endif
+#if LOG_LEVEL >= LVL_INFO
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_I2C_REC_DONE) == std::string::npos);
+#endif
 }
 
 static void test_evaluate_boot_suspension_all_paths(void) {

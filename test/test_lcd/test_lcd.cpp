@@ -130,15 +130,16 @@ void test_lcd_init_4bit_sequence_commands_and_backlight_flag(void) {
     TEST_ASSERT_EQUAL_HEX8(0x30, initNibbles[2].second);
     TEST_ASSERT_EQUAL_HEX8(0x20, initNibbles[3].second);
 
-    // Subsequent 8-bit init commands: FunctionSet(0x28), DisplayOn(0x0C), Clear(0x01), EntryMode(0x06), Home(0x02)
+    // Subsequent 8-bit init commands (HD44780 Figure 24):
+    // FunctionSet(0x28), DisplayOff(0x08), Clear(0x01), EntryMode(0x06), DisplayOn(0x0C)
     auto initCmds = decodeBytesFrom(initNibbles, 4);
     TEST_ASSERT_EQUAL_UINT32(5, (uint32_t)initCmds.size());
     TEST_ASSERT_EQUAL_UINT8(0, initCmds[0].first);
     TEST_ASSERT_EQUAL_HEX8(LCD_FUNCTIONSET | LCD_4BITMODE | LCD_2LINE | LCD_5x8DOTS, initCmds[0].second);
-    TEST_ASSERT_EQUAL_HEX8(LCD_DISPLAYCONTROL | LCD_DISPLAYON | LCD_CURSOROFF | LCD_BLINKOFF, initCmds[1].second);
+    TEST_ASSERT_EQUAL_HEX8(LCD_DISPLAYCONTROL | LCD_DISPLAYOFF | LCD_CURSOROFF | LCD_BLINKOFF, initCmds[1].second);
     TEST_ASSERT_EQUAL_HEX8(LCD_CLEARDISPLAY, initCmds[2].second);
     TEST_ASSERT_EQUAL_HEX8(LCD_ENTRYMODESET | LCD_ENTRYLEFT | LCD_ENTRYSHIFTDECREMENT, initCmds[3].second);
-    TEST_ASSERT_EQUAL_HEX8(LCD_RETURNHOME, initCmds[4].second);
+    TEST_ASSERT_EQUAL_HEX8(LCD_DISPLAYCONTROL | LCD_DISPLAYON | LCD_CURSOROFF | LCD_BLINKOFF, initCmds[4].second);
 
     // Enable backlight and print text; verify LCD_BACKLIGHT bit is set on every single expander write
     gPcf.reset();
@@ -264,8 +265,18 @@ void test_lcd_set_cursor_bounds_uninitialized_guard_and_create_char(void) {
         TEST_ASSERT_TRUE((b & LCD_BACKLIGHT) == 0);
     }
     auto sleepCmds = decodeBytesFrom(decodeLatchedNibbles(gPcf.rawBytes), 4);
-    TEST_ASSERT_EQUAL_UINT32(5, (uint32_t)sleepCmds.size());
+    TEST_ASSERT_EQUAL_UINT32(4, (uint32_t)sleepCmds.size());
     TEST_ASSERT_EQUAL_HEX8(LCD_DISPLAYCONTROL | LCD_DISPLAYOFF | LCD_CURSOROFF | LCD_BLINKOFF, sleepCmds[1].second);
+
+    // 4b. Direct begin() resets stale _i2cErr and _displayfunction
+    gPcf.reset();
+    gPcf.failAfterTx = 1;
+    lcd.backlight();
+    TEST_ASSERT_NOT_EQUAL(0, lcd.lastError());
+    gPcf.reset();
+    lcd.begin(20, 4);
+    TEST_ASSERT_EQUAL_UINT8(0, lcd.lastError());
+    TEST_ASSERT_FALSE(gPcf.rawBytes.empty());
 
     // 5. setCursor() clamps out-of-range column to _cols - 1
     gPcf.reset();

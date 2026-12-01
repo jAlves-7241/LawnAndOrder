@@ -81,6 +81,8 @@ void LiquidCrystal_I2C::init_priv(bool initWire, bool displayOn, int8_t backligh
 }
 
 void LiquidCrystal_I2C::begin(uint8_t cols, uint8_t lines, uint8_t dotsize, bool displayOn, int8_t backlightOn) {
+	_i2cErr = 0;
+	_displayfunction = LCD_4BITMODE | LCD_1LINE | LCD_5x8DOTS;
 	if (cols > 0) {
 		_cols = cols;
 	}
@@ -151,12 +153,13 @@ void LiquidCrystal_I2C::begin(uint8_t cols, uint8_t lines, uint8_t dotsize, bool
 	command(LCD_FUNCTIONSET | _displayfunction);  
 	if (_i2cErr != 0) return;
 	
-	// configure display on/off state without flashing pixels on sleeping recoveries
-	_displaycontrol = (displayOn ? LCD_DISPLAYON : LCD_DISPLAYOFF) | LCD_CURSOROFF | LCD_BLINKOFF;
+	// HD44780 Figure 24: keep display OFF during clear and entry-mode setup to avoid
+	// flashing stale/EMI-corrupted DDRAM contents before applying final display state.
+	_displaycontrol = LCD_DISPLAYOFF | LCD_CURSOROFF | LCD_BLINKOFF;
 	command(LCD_DISPLAYCONTROL | _displaycontrol);
 	if (_i2cErr != 0) return;
 	
-	// clear it off
+	// clear it off (also resets DDRAM address to 0)
 	clear();
 	if (_i2cErr != 0) return;
 	
@@ -166,9 +169,11 @@ void LiquidCrystal_I2C::begin(uint8_t cols, uint8_t lines, uint8_t dotsize, bool
 	// set the entry mode
 	command(LCD_ENTRYMODESET | _displaymode);
 	if (_i2cErr != 0) return;
-	
-	home();
-  
+
+	if (displayOn) {
+		_displaycontrol = LCD_DISPLAYON | LCD_CURSOROFF | LCD_BLINKOFF;
+		command(LCD_DISPLAYCONTROL | _displaycontrol);
+	}
 }
 
 /********** high level commands, for the user! */

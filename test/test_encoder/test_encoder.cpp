@@ -149,6 +149,17 @@ static void test_encoder_quadrature_bounce_and_emi_immunity(void) {
     driveQuadState(0, 0);
     driveQuadState(1, 1);
     TEST_ASSERT_EQUAL_INT8(0, encoder.getRotation());
+
+    // 5. Missed edge leaving _qem_accum non-zero at rest detent (0x03) resyncs after 100 ms idle
+    driveQuadState(1, 0); // +1
+    driveQuadState(0, 0); // +2
+    driveQuadState(1, 1); // diagonal missed edge back to rest detent: _qem_accum stays +2
+    TEST_ASSERT_EQUAL_UINT8(0x03U, encoder._qem_state);
+    TEST_ASSERT_EQUAL_INT8(2, encoder._qem_accum);
+    TEST_ASSERT_EQUAL_INT8(0, encoder.getRotation()); // records _last_seq_seen
+    advanceMockMillis(100);
+    TEST_ASSERT_EQUAL_INT8(0, encoder.getRotation()); // idle >= 100 ms at detent -> resyncs to 0
+    TEST_ASSERT_EQUAL_INT8(0, encoder._qem_accum);
 }
 
 static void test_encoder_begin_resets_isr_and_accepts_early_boot_pulse(void) {

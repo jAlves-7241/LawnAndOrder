@@ -7,7 +7,7 @@ class RTClock;
 class UI;
 
 struct I2CRecoveryState {
-    uint32_t lastRecoverMs = 0;
+    uint64_t lastRecoverMs = 0;
     bool     hasRecovered  = false;
     uint32_t recoverCount  = 0;
 };

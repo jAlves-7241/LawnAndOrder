@@ -11,9 +11,10 @@ public:
 
     std::vector<uint8_t> detectedAddresses;
     uint32_t beginCalls = 0;
+    bool beginFail = false;
 
-    void begin() { beginCalls++; }
-    void begin(int sda, int scl) { (void)sda; (void)scl; beginCalls++; }
+    bool begin() { beginCalls++; return !beginFail; }
+    bool begin(int sda, int scl) { (void)sda; (void)scl; beginCalls++; return !beginFail; }
     void end() {}
     void setTimeOut(uint16_t ms) { (void)ms; }
 
@@ -71,6 +72,7 @@ public:
     void reset() {
         detectedAddresses.clear();
         beginCalls = 0;
+        beginFail = false;
         _txBuf.clear();
         _rxBuf.clear();
         _rxPos = 0;

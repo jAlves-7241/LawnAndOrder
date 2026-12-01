@@ -19,18 +19,7 @@
 // Formato padrao (precisao ao segundo):
 //   [YYYY-MM-DD HH:MM:SS] [LEVEL] [Component] Mensagem
 //   [Uptime HH:MM:SS] [LEVEL] [Component] Mensagem (quando hora nao validada)
-
-#ifndef LVL_NONE
-#define LVL_NONE   -1
-#define LVL_ERROR   0
-#define LVL_WARN    1
-#define LVL_INFO    2
-#define LVL_DEBUG   3
-#endif
-
-#ifndef LOG_LEVEL
-#define LOG_LEVEL LVL_INFO
-#endif
+// (LVL_* e LOG_LEVEL sao definidos em config.h, incluido via AppState.h)
 
 // ── Suspensao temporaria de logs (exportacao CSV) ────────
 inline bool _log_suspended = false;
@@ -80,9 +69,12 @@ inline void _logWrite(bool isWarnOrErr, const char* level, const char* tag,
   const char* safeTag   = tag   ? tag   : "";
   const char* safeFmt   = fmt   ? fmt   : "";
 
-  char line[LOG_FMT_BUF_SIZE];
+  char line[LOG_FMT_BUF_SIZE] = "";
   int prefixLen = snprintf(line, sizeof(line), "[%s] [%s] [%s] ", ts, safeLevel, safeTag);
-  if (prefixLen < 0) prefixLen = 0;
+  if (prefixLen < 0) {
+    prefixLen = 0;
+    line[0] = '\0';
+  }
 
   if ((size_t)prefixLen < sizeof(line) - 1U) {
     va_list args;
@@ -90,7 +82,9 @@ inline void _logWrite(bool isWarnOrErr, const char* level, const char* tag,
     int msgLen = vsnprintf(line + prefixLen, sizeof(line) - (size_t)prefixLen,
                            safeFmt, args);
     va_end(args);
-    if (msgLen >= (int)(sizeof(line) - (size_t)prefixLen)) {
+    if (msgLen < 0) {
+      line[prefixLen] = '\0';
+    } else if (msgLen >= (int)(sizeof(line) - (size_t)prefixLen)) {
       if (sizeof(line) >= 4U) {
         strcpy(line + sizeof(line) - 4U, "...");
       }

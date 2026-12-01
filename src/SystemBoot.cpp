@@ -91,8 +91,8 @@ void configureI2CTimeout() {
 }
 
 void recoverI2CWith(Display& disp, RTClock& clk, I2CRecoveryState& state) {
-    uint32_t now = millis();
-    if (state.hasRecovered && (now - state.lastRecoverMs) < 10000UL) {
+    uint64_t now = getUptimeMs();
+    if (state.hasRecovered && (now - state.lastRecoverMs) < 10000ULL) {
         disp.onRecoveryThrottled();
         return;
     }
@@ -106,11 +106,14 @@ void recoverI2CWith(Display& disp, RTClock& clk, I2CRecoveryState& state) {
 
     bool busOk = clearI2CBus();
 
-    Wire.begin(PIN_SDA, PIN_SCL);
-    configureI2CTimeout();
-    clk.begin();
-    esp_task_wdt_reset();
-    disp.recover();
+    bool wireOk = Wire.begin(PIN_SDA, PIN_SCL);
+    busOk = busOk && wireOk;
+    if (wireOk) {
+        configureI2CTimeout();
+        clk.begin();
+        esp_task_wdt_reset();
+        disp.recover();
+    }
     // Timeout ja configurado antes de clk.begin() e preservado por Display::_lcd.init(false)
     if (busOk) {
         LOG_I(TXT_LOG_TAG_I2C, TXT_LOG_I2C_REC_DONE);
@@ -161,7 +164,9 @@ void bootSystem(const SystemBootContext& ctx) {
     esp_task_wdt_reset();
 
     clearI2CBus();
-    Wire.begin(PIN_SDA, PIN_SCL);
+    if (!Wire.begin(PIN_SDA, PIN_SCL)) {
+        LOG_E(TXT_LOG_TAG_I2C, TXT_LOG_I2C_REC_FAIL);
+    }
     configureI2CTimeout();
     delay(200);           // Allow LCD to boot fully
 

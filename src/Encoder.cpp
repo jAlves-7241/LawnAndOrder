@@ -26,7 +26,8 @@ static const DRAM_ATTR int8_t QEM_TABLE[16] = {
 Encoder::Encoder(uint8_t pin_clk, uint8_t pin_dt, uint8_t pin_sw)
     : _clk(pin_clk), _dt(pin_dt), _sw(pin_sw), _delta(0),
       _btn_prev(false), _last_reading(false), _attached(false), _btn_last_ms(0),
-      _qem_state(0x03U), _qem_accum(0)
+      _qem_state(0x03U), _qem_accum(0), _isr_seq(0),
+      _last_seq_seen(0), _last_seq_ms(0)
 {
 }
 
@@ -70,7 +71,10 @@ void Encoder::begin() {
     _delta = 0;
     _qem_state = (uint8_t)((initClk << 1) | initDt);
     _qem_accum = 0;
+    _isr_seq = 0;
     portEXIT_CRITICAL(&mux);
+    _last_seq_seen = 0;
+    _last_seq_ms = millis();
 
     attachInterrupt(digitalPinToInterrupt(_clk), _isr, CHANGE);
     attachInterrupt(digitalPinToInterrupt(_dt),  _isr, CHANGE);
@@ -90,6 +94,7 @@ void IRAM_ATTR Encoder::_isr() {
     const uint8_t cur = (uint8_t)((clk << 1) | dt);
     const uint8_t idx = (uint8_t)(((inst->_qem_state & 0x03U) << 2) | cur);
     inst->_qem_state = cur;
+    inst->_isr_seq = inst->_isr_seq + 1UL;
 
     const int8_t step = QEM_TABLE[idx];
     if (step != 0) {
@@ -107,6 +112,7 @@ void IRAM_ATTR Encoder::_isr() {
 }
 
 int8_t Encoder::getRotation() {
+    uint32_t nowMs = millis();
     portENTER_CRITICAL(&mux);
     int16_t raw = _delta;
     if (raw > 127) {
@@ -117,6 +123,17 @@ int8_t Encoder::getRotation() {
         raw = -127;
     } else {
         _delta = 0;
+    }
+    const uint32_t seq = _isr_seq;
+    const uint8_t state = _qem_state;
+    const int8_t accum = _qem_accum;
+    if (seq == _last_seq_seen) {
+        if (state == 0x03U && accum != 0 && (nowMs - _last_seq_ms) >= 100UL) {
+            _qem_accum = 0;
+        }
+    } else {
+        _last_seq_seen = seq;
+        _last_seq_ms = nowMs;
     }
     portEXIT_CRITICAL(&mux);
 

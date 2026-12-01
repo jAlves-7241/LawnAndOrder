@@ -59,18 +59,14 @@ void Display::recover(bool quiet, bool flushShadow) {
     _lcd.clearError();
     _lcd.init(false, _displayOn, _backlightOn ? 1 : 0); // clears DDRAM and applies _displayOn/_backlightOn without flashing
     _initNeeded = (_lcd.lastError() != 0);
-    if (_backlightOn) {
-        _lcd.backlight();
-    } else {
-        _lcd.noBacklight();
-    }
     _invalidateShadow();
-    _busFault = (_lcd.lastError() != 0);
+    _busFault = _initNeeded;
     _consecErrors = 0;
     if (!_busFault && _displayOn && flushShadow) {
         for (uint8_t r = 0; r < LCD_ROWS; r++) {
             if (!_flushRow(r)) {
                 _invalidateShadow();
+                _initNeeded = true;
                 _busFault = true;
                 break;
             }
@@ -84,7 +80,9 @@ void Display::recover(bool quiet, bool flushShadow) {
     if (_busFault) {
         _backlightSyncNeeded = _backlightOn;
         _displaySyncNeeded = _displayOn;
-        LOG_E(TXT_LOG_TAG_LCD, TXT_LOG_LCD_REC_FAIL);
+        if (!quiet) {
+            LOG_E(TXT_LOG_TAG_LCD, TXT_LOG_LCD_REC_FAIL);
+        }
     } else {
         _commErrWarned = false;
         _recoverAttempts = 0;
@@ -119,8 +117,9 @@ void Display::backlightOn() {
     _backlightOffFailed = false;
     _lcd.clearError();
     _lcd.backlight();
-    _busFault = (_lcd.lastError() != 0);
-    _backlightSyncNeeded = _busFault;
+    const bool err = (_lcd.lastError() != 0);
+    _backlightSyncNeeded = err;
+    _busFault = err || _initNeeded || _displaySyncNeeded;
     _backlightOn = true;
     _invalidateShadow(); // Forçar redesenho completo ao acordar para corrigir glitches físicos
 }
@@ -130,8 +129,9 @@ void Display::backlightOff() {
     if (_backlightOffFailed && _busFault) return;
     _lcd.clearError();
     _lcd.noBacklight();
-    _busFault = (_lcd.lastError() != 0);
-    if (_busFault) {
+    const bool err = (_lcd.lastError() != 0);
+    if (err) {
+        _busFault = true;
         _backlightOffFailed = true;
         _invalidateShadow();
         return;
@@ -139,6 +139,7 @@ void Display::backlightOff() {
     _backlightOffFailed = false;
     _backlightSyncNeeded = false;
     _backlightOn = false;
+    _busFault = _initNeeded || _displaySyncNeeded;
 }
 
 void Display::displayOn() {
@@ -146,8 +147,12 @@ void Display::displayOn() {
     _displayOffFailed = false;
     _lcd.clearError();
     _lcd.display();
-    _busFault = (_lcd.lastError() != 0);
-    _displaySyncNeeded = _busFault;
+    const bool err = (_lcd.lastError() != 0);
+    if (err) {
+        _initNeeded = true;
+    }
+    _displaySyncNeeded = err;
+    _busFault = err || _initNeeded || _backlightSyncNeeded;
     _displayOn = true;
     // Force redraw because state might be stale
     _invalidateShadow();
@@ -156,10 +161,21 @@ void Display::displayOn() {
 void Display::displayOff() {
     if (!_displayOn) return;
     if (_displayOffFailed && _busFault) return;
+    if (_initNeeded) {
+        // Controller is not cleanly initialized in 4-bit mode; avoid sending 4-bit noDisplay().
+        // wake() will perform a full 4-bit re-init when the display wakes up.
+        _displayOffFailed = false;
+        _displaySyncNeeded = false;
+        _displayOn = false;
+        _busFault = true;
+        return;
+    }
     _lcd.clearError();
     _lcd.noDisplay();
-    _busFault = (_lcd.lastError() != 0);
-    if (_busFault) {
+    const bool err = (_lcd.lastError() != 0);
+    if (err) {
+        _initNeeded = true;
+        _busFault = true;
         _displayOffFailed = true;
         _invalidateShadow();
         return;
@@ -167,6 +183,7 @@ void Display::displayOff() {
     _displayOffFailed = false;
     _displaySyncNeeded = false;
     _displayOn = false;
+    _busFault = _backlightSyncNeeded;
 }
 
 void Display::_padRow(char (&out)[LCD_COLS + 1], const char* text) {
@@ -221,7 +238,17 @@ void Display::setRows(const char* r0, const char* r1,
         }
         return;
     }
-    _lastAttemptMs = millis();
+    const uint32_t attemptNow = millis();
+    if (_busFault && _hasRecoverAttempt &&
+        (attemptNow - _lastRecoverMs) < _recoverCooldownMs &&
+        (attemptNow - _lastAttemptMs) < 1000UL) {
+        // During post-recovery cooldown, throttle I2C retries to 1 Hz while keeping _shadow fresh
+        for (int r = 0; r < LCD_ROWS; r++) {
+            if (rows[r]) _stageRow((uint8_t)r, rows[r]);
+        }
+        return;
+    }
+    _lastAttemptMs = attemptNow;
     _lcd.clearError();
     bool frameError = false;
     bool wroteAny = false;
@@ -233,26 +260,9 @@ void Display::setRows(const char* r0, const char* r1,
         } else {
             _initNeeded = false;
             _displaySyncNeeded = false;
+            _backlightSyncNeeded = false;
             _invalidateShadow();
-            if (_backlightOn) {
-                _lcd.backlight();
-                if (_lcd.lastError() != 0) {
-                    frameError = true;
-                    _backlightSyncNeeded = true;
-                } else {
-                    _backlightSyncNeeded = false;
-                }
-            } else {
-                _lcd.noBacklight();
-                if (_lcd.lastError() != 0) {
-                    frameError = true;
-                } else {
-                    _backlightSyncNeeded = false;
-                }
-            }
-            if (!frameError) {
-                _lastPeriodicRecoverMs = millis();
-            }
+            _lastPeriodicRecoverMs = millis();
         }
     }
     if (!frameError && _displaySyncNeeded && _displayOn) {
@@ -324,6 +334,7 @@ void Display::setRows(const char* r0, const char* r1,
 
     if (frameError) {
         _invalidateShadow();
+        _initNeeded = true; // Re-run 4-bit init on next ACK to recover mid-byte nibble desync / brownout
         _busFault = true;
         uint32_t now = millis();
         bool inCooldown = (_hasRecoverAttempt && (now - _lastRecoverMs) < _recoverCooldownMs);

@@ -174,19 +174,19 @@ void setup() {
 // ─────────────────────────────────────────────────────────
 void loop() {
 #if LOG_LEVEL >= LVL_WARN
-    uint32_t loopStartMs = millis();
-    static uint32_t lastSlowLogMs = 0;
+    uint64_t loopStartMs = getUptimeMs();
+    static uint64_t lastSlowLogMs = 0;
     static bool hasSlowLogged = false;
 #endif
     tickSystem(ui);
 #if LOG_LEVEL >= LVL_WARN
-    uint32_t loopEndMs = millis();
-    uint32_t loopDurMs = loopEndMs - loopStartMs;
-    if (loopDurMs >= 2000UL &&
-        (!hasSlowLogged || (loopEndMs - lastSlowLogMs) >= 30000UL)) {
+    uint64_t loopEndMs = getUptimeMs();
+    uint64_t loopDurMs = loopEndMs - loopStartMs;
+    if (loopDurMs >= 2000ULL &&
+        (!hasSlowLogged || (loopEndMs - lastSlowLogMs) >= 30000ULL)) {
         hasSlowLogged = true;
         lastSlowLogMs = loopEndMs;
-        LOG_W(TXT_LOG_TAG_SYS, TXT_LOG_SLOW_LOOP, (unsigned long)(loopDurMs / 1000UL));
+        LOG_W(TXT_LOG_TAG_SYS, TXT_LOG_SLOW_LOOP, (unsigned long)(loopDurMs / 1000ULL));
     }
 #endif
     delay(1);
