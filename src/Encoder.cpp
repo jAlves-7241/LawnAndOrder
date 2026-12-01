@@ -1,24 +1,39 @@
 #include "Encoder.h"
 #include "log.h"
 #include "i18n.h"
-#include <esp_timer.h>
 #include <soc/gpio_struct.h>
 #include <hal/gpio_ll.h>
 
+#ifndef DRAM_ATTR
+#define DRAM_ATTR
+#endif
+
 Encoder* volatile Encoder::_inst = nullptr;
 static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+
+// Full 4-state Gray-code quadrature transition table kept in DRAM (IRAM-ISR safe).
+// Index = (prev_state << 2) | cur_state, where state = (clk << 1) | dt.
+// Preserves polarity: 11->10->00->01->11 (CLK falls with DT==0) yields +4 (+1 detent),
+// 11->01->00->10->11 (CLK falls with DT==1) yields -4 (-1 detent).
+static const DRAM_ATTR int8_t QEM_TABLE[16] = {
+     0, +1, -1,  0,
+    -1,  0,  0, +1,
+    +1,  0,  0, -1,
+     0, -1, +1,  0
+};
 
 // ─────────────────────────────────────────────────────────
 Encoder::Encoder(uint8_t pin_clk, uint8_t pin_dt, uint8_t pin_sw)
     : _clk(pin_clk), _dt(pin_dt), _sw(pin_sw), _delta(0),
       _btn_prev(false), _last_reading(false), _attached(false), _btn_last_ms(0),
-      _last_isr_us(0), _has_last_isr(false)
+      _qem_state(0x03U), _qem_accum(0)
 {
 }
 
 Encoder::~Encoder() {
     if (_attached) {
         detachInterrupt(digitalPinToInterrupt(_clk));
+        detachInterrupt(digitalPinToInterrupt(_dt));
         _attached = false;
     }
     portENTER_CRITICAL(&mux);
@@ -43,17 +58,22 @@ void Encoder::begin() {
 
     if (_attached) {
         detachInterrupt(digitalPinToInterrupt(_clk));
+        detachInterrupt(digitalPinToInterrupt(_dt));
         _attached = false;
     }
+
+    const uint8_t initClk = (digitalRead(_clk) != LOW) ? 1U : 0U;
+    const uint8_t initDt  = (digitalRead(_dt)  != LOW) ? 1U : 0U;
 
     portENTER_CRITICAL(&mux);
     _inst = this;
     _delta = 0;
-    _last_isr_us = 0;
-    _has_last_isr = false;
+    _qem_state = (uint8_t)((initClk << 1) | initDt);
+    _qem_accum = 0;
     portEXIT_CRITICAL(&mux);
 
-    attachInterrupt(digitalPinToInterrupt(_clk), _isr, FALLING);
+    attachInterrupt(digitalPinToInterrupt(_clk), _isr, CHANGE);
+    attachInterrupt(digitalPinToInterrupt(_dt),  _isr, CHANGE);
     _attached = true;
 }
 
@@ -65,20 +85,23 @@ void IRAM_ATTR Encoder::_isr() {
         return;
     }
 
-    uint64_t now_us = (uint64_t)esp_timer_get_time();
-    if (inst->_has_last_isr && now_us >= inst->_last_isr_us &&
-        (now_us - inst->_last_isr_us) < 2000ULL) {
-        portEXIT_CRITICAL_ISR(&mux);
-        return;
-    }
-    inst->_last_isr_us = now_us;
-    inst->_has_last_isr = true;
+    const uint8_t clk = (gpio_ll_get_level(&GPIO, (uint32_t)inst->_clk) != 0) ? 1U : 0U;
+    const uint8_t dt  = (gpio_ll_get_level(&GPIO, (uint32_t)inst->_dt)  != 0) ? 1U : 0U;
+    const uint8_t cur = (uint8_t)((clk << 1) | dt);
+    const uint8_t idx = (uint8_t)(((inst->_qem_state & 0x03U) << 2) | cur);
+    inst->_qem_state = cur;
 
-    int16_t d = (gpio_ll_get_level(&GPIO, (uint32_t)inst->_dt) == 0) ? 1 : -1;
-    if (d > 0) {
-        if (inst->_delta < 32000) inst->_delta += d;
-    } else {
-        if (inst->_delta > -32000) inst->_delta += d;
+    const int8_t step = QEM_TABLE[idx];
+    if (step != 0) {
+        int8_t accum = (int8_t)(inst->_qem_accum + step);
+        if (accum >= 4) {
+            accum = (int8_t)(accum - 4);
+            if (inst->_delta < 32000) inst->_delta = (int16_t)(inst->_delta + 1);
+        } else if (accum <= -4) {
+            accum = (int8_t)(accum + 4);
+            if (inst->_delta > -32000) inst->_delta = (int16_t)(inst->_delta - 1);
+        }
+        inst->_qem_accum = accum;
     }
     portEXIT_CRITICAL_ISR(&mux);
 }

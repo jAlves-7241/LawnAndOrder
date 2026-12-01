@@ -33,8 +33,8 @@ private:
     bool     _last_reading;
     bool     _attached;
     uint32_t _btn_last_ms;
-    volatile uint64_t _last_isr_us;
-    volatile bool     _has_last_isr;
+    volatile uint8_t _qem_state; // 2-bit Gray state: (clk << 1) | dt
+    volatile int8_t  _qem_accum; // quarter-detent accumulator (±4 = 1 detent)
 
     // Static ISR trampoline - only one Encoder instance is supported.
     static void   IRAM_ATTR _isr();

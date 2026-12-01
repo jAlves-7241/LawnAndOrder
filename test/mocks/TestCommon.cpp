@@ -11,6 +11,7 @@ uint8_t _mock_gpio_mode[64] = {};
 bool    _mock_gpio_configured[64] = {};
 bool    _mock_gpio_glitch_low[64] = {};
 bool    _mock_enforce_periman = false;
+void (*_mock_gpio_write_hook)(uint8_t pin, uint8_t prevVal, uint8_t newVal) = nullptr;
 MockSerial Serial;
 MockLittleFS LittleFS;
 
@@ -31,6 +32,7 @@ void resetAllTestMocks() {
     memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
     memset(_mock_gpio_glitch_low, 0, sizeof(_mock_gpio_glitch_low));
     _mock_enforce_periman = false;
+    _mock_gpio_write_hook = nullptr;
     Serial.reset();
     LittleFS.reset();
     Preferences::resetStorage();

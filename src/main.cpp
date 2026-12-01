@@ -140,9 +140,11 @@ void setup() {
         LOG_E(TXT_LOG_TAG_SYS, TXT_LOG_WDT_INIT_FAIL, errBuf);
     }
 
-    wdt_err = esp_task_wdt_add(NULL); // Adiciona a thread principal do loop()
-    // No Arduino Core 3.x, a loopTask pode ja vir subscrita ao TWDT (retorna ESP_ERR_INVALID_STATE)
-    if (wdt_err != ESP_OK && wdt_err != ESP_ERR_INVALID_STATE) {
+    wdt_err = esp_task_wdt_status(NULL);
+    if (wdt_err == ESP_ERR_NOT_FOUND) {
+        wdt_err = esp_task_wdt_add(NULL); // Adiciona a thread principal do loop()
+    }
+    if (wdt_err != ESP_OK) {
         char errBuf[40];
         espErrDesc(wdt_err, errBuf, sizeof(errBuf));
         LOG_E(TXT_LOG_TAG_SYS, TXT_LOG_WDT_ADD_FAIL, errBuf);
@@ -151,7 +153,9 @@ void setup() {
     if (esp_task_wdt_init(&wdt_config) == ESP_ERR_INVALID_STATE) {
         esp_task_wdt_reconfigure(&wdt_config);
     }
-    esp_task_wdt_add(NULL); // Adiciona a thread principal do loop()
+    if (esp_task_wdt_status(NULL) == ESP_ERR_NOT_FOUND) {
+        esp_task_wdt_add(NULL); // Adiciona a thread principal do loop()
+    }
 #endif
 
     bootSystem({

@@ -56,22 +56,40 @@ static void test_encoder_click_debounce_and_single_trigger(void) {
     TEST_ASSERT_TRUE(encoder.getClick());
 }
 
+static void driveQuadState(uint8_t clk, uint8_t dt) {
+    digitalWrite(PIN_CLK, clk ? HIGH : LOW);
+    digitalWrite(PIN_DT,  dt  ? HIGH : LOW);
+    Encoder::_isr();
+}
+
+static void stepDetentCW() {
+    // Forward (+1): 11 -> 10 -> 00 -> 01 -> 11 (CLK falls while DT == 0)
+    driveQuadState(1, 0);
+    driveQuadState(0, 0);
+    driveQuadState(0, 1);
+    driveQuadState(1, 1);
+}
+
+static void stepDetentCCW() {
+    // Reverse (-1): 11 -> 01 -> 00 -> 10 -> 11 (CLK falls while DT == 1)
+    driveQuadState(0, 1);
+    driveQuadState(0, 0);
+    driveQuadState(1, 0);
+    driveQuadState(1, 1);
+}
+
 static void test_encoder_rotation_delta_and_clamping(void) {
     // Initial delta should be 0
     TEST_ASSERT_EQUAL_INT8(0, encoder.getRotation());
 
-    // 1. Positive step via ISR
-    digitalWrite(PIN_DT, LOW); // DT == 0 means d = +1
-    advanceMockMicros(3000);
-    Encoder::_isr();
+    // 1. Complete forward (+1) detent via 4-state Gray-code quadrature
+    stepDetentCW();
     TEST_ASSERT_EQUAL_INT8(1, encoder.getRotation());
     // Second read should be 0 (resets on read)
     TEST_ASSERT_EQUAL_INT8(0, encoder.getRotation());
 
-    // 2. Negative step via ISR
-    digitalWrite(PIN_DT, HIGH); // DT == 1 means d = -1
-    advanceMockMicros(3000);
-    Encoder::_isr();
+    // 2. Complete reverse (-1) detent via 4-state Gray-code quadrature
+    stepDetentCCW();
     TEST_ASSERT_EQUAL_INT8(-1, encoder.getRotation());
     TEST_ASSERT_EQUAL_INT8(0, encoder.getRotation());
 
@@ -96,49 +114,66 @@ static void test_encoder_rotation_delta_and_clamping(void) {
     TEST_ASSERT_EQUAL_INT16(0, encoder._delta);
 }
 
-static void test_encoder_isr_rate_limiting(void) {
-    digitalWrite(PIN_DT, LOW);
+static void test_encoder_quadrature_bounce_and_emi_immunity(void) {
     encoder._delta = 0;
 
-    // First pulse at t=1000000us
-    setMockMicros(1000000);
-    Encoder::_isr();
-    TEST_ASSERT_EQUAL_INT16(1, encoder._delta);
+    // 1. Forward detent followed by rising-edge CLK contact bounce (11 -> 01 -> 11 -> 01 -> 11)
+    //    Old single-edge FALLING decoder reversed this into -1; quadrature must stay +1.
+    stepDetentCW();
+    for (int i = 0; i < 4; i++) {
+        advanceMockMicros(5000); // even well past old 2 ms lockout
+        driveQuadState(0, 1);
+        driveQuadState(1, 1);
+    }
+    TEST_ASSERT_EQUAL_INT8(1, encoder.getRotation());
 
-    // Second pulse only 500us later (< 2000us threshold) -> must be IGNORED
-    advanceMockMicros(500);
-    Encoder::_isr();
-    TEST_ASSERT_EQUAL_INT16(1, encoder._delta);
+    // 2. Mid-detent contact bounce on every edge still produces exactly +1
+    driveQuadState(1, 0);
+    driveQuadState(1, 1); // bounce back
+    driveQuadState(1, 0);
+    driveQuadState(0, 0);
+    driveQuadState(1, 0); // bounce back
+    driveQuadState(0, 0);
+    driveQuadState(0, 1);
+    driveQuadState(1, 1);
+    TEST_ASSERT_EQUAL_INT8(1, encoder.getRotation());
 
-    // Another pulse 1000us later (total 1500us < 2000us) -> must still be IGNORED
-    advanceMockMicros(1000);
-    Encoder::_isr();
-    TEST_ASSERT_EQUAL_INT16(1, encoder._delta);
+    // 3. Narrow EMI glitch on CLK (already back HIGH when ISR reads, or single pulse 11->01->11)
+    driveQuadState(1, 1); // glitch already gone
+    TEST_ASSERT_EQUAL_INT8(0, encoder.getRotation());
+    driveQuadState(0, 1);
+    driveQuadState(1, 1);
+    TEST_ASSERT_EQUAL_INT8(0, encoder.getRotation());
 
-    // Pulse 2500us after first pulse (elapsed > 2000us) -> accepted!
-    setMockMicros(1000000 + 2500);
-    Encoder::_isr();
-    TEST_ASSERT_EQUAL_INT16(2, encoder._delta);
+    // 4. Simultaneous 2-bit noise jump (11 -> 00 -> 11) is ignored by Gray table
+    driveQuadState(0, 0);
+    driveQuadState(1, 1);
+    TEST_ASSERT_EQUAL_INT8(0, encoder.getRotation());
 }
 
 static void test_encoder_begin_resets_isr_and_accepts_early_boot_pulse(void) {
-    // Simulate boot at micros() = 500 (< 2000us rate-limit window)
+    // Simulate boot at micros() = 500 with stale _delta and _qem_accum
     setMockMillis(50);
     setMockMicros(500);
     encoder._delta = 42;
-    digitalWrite(PIN_DT, LOW);
+    encoder._qem_accum = 3;
+    digitalWrite(PIN_CLK, HIGH);
+    digitalWrite(PIN_DT, HIGH);
 
     encoder.begin();
     TEST_ASSERT_EQUAL_INT16(0, encoder._delta);
-    TEST_ASSERT_FALSE(encoder._has_last_isr);
+    TEST_ASSERT_EQUAL_UINT8(0x03U, encoder._qem_state);
+    TEST_ASSERT_EQUAL_INT8(0, encoder._qem_accum);
 
-    // First ISR pulse immediately at boot (micros=500) must be accepted
-    Encoder::_isr();
+    // Complete detent immediately at boot (micros=500) must be accepted cleanly
+    stepDetentCW();
     TEST_ASSERT_EQUAL_INT16(1, encoder._delta);
 
-    // Bounce 200us later must still be rate-limited
-    advanceMockMicros(200);
-    Encoder::_isr();
+    // Partial half-detent that returns to rest produces 0 net delta
+    driveQuadState(1, 0);
+    driveQuadState(0, 0);
+    driveQuadState(1, 0);
+    driveQuadState(1, 1);
     TEST_ASSERT_EQUAL_INT16(1, encoder._delta);
 
     // Stuck button at boot (PIN_SW held LOW) logs TXT_LOG_BTN_STUCK_BOOT
@@ -183,7 +218,7 @@ int main(void) {
     UNITY_BEGIN();
     RUN_UT(test_encoder_click_debounce_and_single_trigger);
     RUN_UT(test_encoder_rotation_delta_and_clamping);
-    RUN_UT(test_encoder_isr_rate_limiting);
+    RUN_UT(test_encoder_quadrature_bounce_and_emi_immunity);
     RUN_UT(test_encoder_begin_resets_isr_and_accepts_early_boot_pulse);
     return UNITY_END();
 }

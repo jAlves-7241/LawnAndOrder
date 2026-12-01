@@ -320,6 +320,74 @@ static void test_clear_i2c_bus_stuck_sda_runs_nine_clocks(void) {
     _mock_enforce_periman = false;
 }
 
+struct MockMidReadI2cSlave {
+    uint8_t byteVal;
+    int     bitIdx;    // 7..0 = data bits, -1 = master ACK/NACK bit, -2 = idle (released)
+    bool    slavePullingLow;
+
+    void applySda() {
+        if (bitIdx >= 0 && ((byteVal >> bitIdx) & 1U) == 0U) {
+            slavePullingLow = true;
+            _mock_gpio[PIN_SDA] = LOW;
+        } else {
+            slavePullingLow = false;
+            // Open-drain pull-up releases SDA HIGH when master is not driving it LOW
+            if (_mock_gpio_mode[PIN_SDA] == INPUT_PULLUP) {
+                _mock_gpio[PIN_SDA] = HIGH;
+            }
+        }
+    }
+};
+
+inline static MockMidReadI2cSlave _midReadSlave = { 0x26, 5, false };
+static void _midReadSlaveHook(uint8_t pin, uint8_t prevVal, uint8_t newVal) {
+    if (pin == PIN_SCL && prevVal == HIGH && newVal == LOW) {
+        // Falling SCL clocks out the next bit from the mid-read slave
+        if (_midReadSlave.bitIdx >= 0) {
+            _midReadSlave.bitIdx--;
+        } else if (_midReadSlave.bitIdx == -1) {
+            // After master NACK rising edge, slave returns to idle
+            _midReadSlave.bitIdx = -2;
+        }
+        _midReadSlave.applySda();
+    } else if (pin == PIN_SDA && prevVal == LOW && newVal == HIGH) {
+        // Master released SDA HIGH: if slave is holding 0, SDA stays LOW;
+        // otherwise if SCL is HIGH this is a valid STOP and resets the slave to idle.
+        if (_midReadSlave.slavePullingLow) {
+            _mock_gpio[PIN_SDA] = LOW;
+        } else if (_mock_gpio[PIN_SCL] == HIGH) {
+            _midReadSlave.bitIdx = -2;
+        }
+    }
+}
+
+static void test_clear_i2c_bus_recovers_mid_read_ds3231_slave(void) {
+    // 1. DS3231 stuck mid-read of 0x26 (0010_0110) starting on bit 5 ('1'), next bit 4 is '0'
+    memset(_mock_gpio, LOW, sizeof(_mock_gpio));
+    memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
+    memset(_mock_gpio_glitch_low, 0, sizeof(_mock_gpio_glitch_low));
+    _midReadSlave = { 0x26, 5, false };
+    _mock_gpio[PIN_SDA] = HIGH; // bit 5 of 0x26 is 1
+    _mock_gpio_write_hook = _midReadSlaveHook;
+
+    TEST_ASSERT_TRUE(clearI2CBus());
+    TEST_ASSERT_EQUAL_INT(-2, _midReadSlave.bitIdx);
+    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_SDA));
+    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_SCL));
+
+    // 2. Worst-case alternating bits 0xAA (1010_1010) starting on bit 7 ('1')
+    memset(_mock_gpio, LOW, sizeof(_mock_gpio));
+    memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
+    _midReadSlave = { 0xAA, 7, false };
+    _mock_gpio[PIN_SDA] = HIGH;
+    TEST_ASSERT_TRUE(clearI2CBus());
+    TEST_ASSERT_EQUAL_INT(-2, _midReadSlave.bitIdx);
+    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_SDA));
+    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_SCL));
+
+    _mock_gpio_write_hook = nullptr;
+}
+
 };
 
 int main(void) {
@@ -330,5 +398,6 @@ int main(void) {
     RUN_UT(test_evaluate_boot_suspension_all_paths);
     RUN_UT(test_boot_system_full_order_and_recovery_invariants);
     RUN_UT(test_clear_i2c_bus_stuck_sda_runs_nine_clocks);
+    RUN_UT(test_clear_i2c_bus_recovers_mid_read_ds3231_slave);
     return UNITY_END();
 }

@@ -73,9 +73,9 @@ test/
 
 ### `test_encoder`
 * `test_encoder_click_debounce_and_single_trigger`: Verifies 50ms pushbutton debounce, single click emission per physical press, immunity to held buttons, and release transition handling.
-* `test_encoder_rotation_delta_and_clamping`: Tests positive/negative rotation tracking via ISR, delta consumption on read, and clamp-and-preserve arithmetic at ±127 bounds.
-* `test_encoder_isr_rate_limiting`: Verifies 2000µs ISR debounce filter drops pulses arriving faster than 2ms.
-* `test_encoder_begin_resets_isr_and_accepts_early_boot_pulse`: Verifies `begin()` binds `_inst`, clears stale deltas, delays 50µs for `INPUT_PULLUP` settling, accepts immediate boot-time pulses (`micros() < 2000`) without unsigned underflow, logs a warning if the pushbutton is held LOW at startup, and verifies `~Encoder()` clears `_inst` cleanly on destruction.
+* `test_encoder_rotation_delta_and_clamping`: Tests 4-state Gray-code quadrature detent tracking via ISR, delta consumption on read, and clamp-and-preserve arithmetic at ±127 bounds.
+* `test_encoder_quadrature_bounce_and_emi_immunity`: Verifies 4-state Gray-code quadrature cancels rising-edge contact bounce, mid-detent bounce, narrow EMI spikes, and illegal 2-bit jumps without reversing or injecting steps.
+* `test_encoder_begin_resets_isr_and_accepts_early_boot_pulse`: Verifies `begin()` binds `_inst`, clears stale deltas and quadrature accumulator, delays 50µs for `INPUT_PULLUP` settling, accepts immediate boot-time detents, logs a warning if the pushbutton is held LOW at startup, and verifies `~Encoder()` clears `_inst` cleanly on destruction.
 
 ### `test_lcd`
 * `test_lcd_init_fast_abort_on_nack_and_wire_begin_control`: Compiles the real vendored `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` against `Wire` slave handlers and verifies NACK fast-abort completes with zero `delay()`/`delayMicroseconds()` stalls, `init()`/`init(false)`/`oled_init()` never re-initialize `Wire`, and `init(true)` invokes `Wire.begin()` once.

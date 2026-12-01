@@ -161,33 +161,47 @@ static void test_wraparound_49_day_millis_all_subsystems(void) {
     setMockMillis(0xFFFFFF00UL);
     setMockMicros(0xFFFFF800UL);
 
-    // 1. Encoder ISR rate-limiting across/after micros() wrap & button debounce across millis() wrap
+    // 1. Encoder 4-state quadrature across micros() wrap & button debounce across millis() wrap
+    auto driveQuad = [](uint8_t clk, uint8_t dt) {
+        digitalWrite(PIN_CLK, clk ? HIGH : LOW);
+        digitalWrite(PIN_DT,  dt  ? HIGH : LOW);
+        Encoder::_isr();
+    };
+    auto stepDetentCW = [&]() {
+        driveQuad(1, 0);
+        driveQuad(0, 0);
+        driveQuad(0, 1);
+        driveQuad(1, 1);
+    };
+
+    digitalWrite(PIN_CLK, HIGH);
+    digitalWrite(PIN_DT, HIGH);
     encoder.begin();
-    digitalWrite(PIN_DT, LOW);
-    Encoder::_isr(); // at 0xFFFFF800 -> accepted (_delta = 1)
+    stepDetentCW(); // at 0xFFFFF800 -> _delta = 1
     TEST_ASSERT_EQUAL_INT16(1, encoder._delta);
-    advanceMockMicros(1000UL); // 0xFFFFFBE8 -> < 2000 us -> rate-limited
-    Encoder::_isr();
+    advanceMockMicros(1000UL); // 0xFFFFFBE8 -> rising-edge bounce must self-cancel
+    driveQuad(0, 1);
+    driveQuad(1, 1);
     TEST_ASSERT_EQUAL_INT16(1, encoder._delta);
-    advanceMockMicros(2000UL); // wraps past 0xFFFFFFFF -> ~0x000003B8 -> accepted (_delta = 2)
-    Encoder::_isr();
+    advanceMockMicros(2000UL); // wraps past 0xFFFFFFFF -> ~0x000003B8 -> second detent accepted
+    stepDetentCW();
     TEST_ASSERT_EQUAL_INT16(2, encoder._delta);
-    advanceMockMicros(500UL); // post-wrap bounce (< 2000 us) -> rate-limited
-    Encoder::_isr();
+    advanceMockMicros(500UL); // post-wrap EMI glitch must self-cancel
+    driveQuad(0, 1);
+    driveQuad(1, 1);
     TEST_ASSERT_EQUAL_INT16(2, encoder._delta);
-    advanceMockMicros(2000UL); // post-wrap >= 2000 us -> accepted (_delta = 3)
-    Encoder::_isr();
+    advanceMockMicros(2000UL); // post-wrap third detent accepted
+    stepDetentCW();
     TEST_ASSERT_EQUAL_INT8(3, encoder.getRotation());
 
-    // Verify ISR never locks out if a pulse lands right before 32-bit micros() wrap and next after
+    // Verify quadrature never locks out if a detent straddles 32-bit micros() wrap
     setMockMicros(0xFFFFFF80UL);
-    Encoder::_isr();
+    driveQuad(1, 0);
+    driveQuad(0, 0);
     advanceMockMicros(300UL); // wraps across 0xFFFFFFFF -> 0x000000AC
-    Encoder::_isr();
-    advanceMockMicros(500UL); // subsequent bounce rate-limited normally
-    int16_t deltaAfterWrap = encoder._delta;
-    Encoder::_isr();
-    TEST_ASSERT_EQUAL_INT16(deltaAfterWrap, encoder._delta);
+    driveQuad(0, 1);
+    driveQuad(1, 1);
+    TEST_ASSERT_EQUAL_INT8(1, encoder.getRotation());
     (void)encoder.getRotation();
 
     digitalWrite(PIN_SW, LOW);
@@ -302,9 +316,8 @@ static void test_wraparound_49_day_millis_all_subsystems(void) {
     ui.update();
     TEST_ASSERT_FALSE(display.isBacklightOn());
     TEST_ASSERT_FALSE(display.isDisplayOn());
-    digitalWrite(PIN_DT, LOW);
     advanceMockMicros(3000UL);
-    Encoder::_isr();
+    stepDetentCW();
     ui.update();
     TEST_ASSERT_TRUE(display.isBacklightOn());
     TEST_ASSERT_TRUE(display.isDisplayOn());

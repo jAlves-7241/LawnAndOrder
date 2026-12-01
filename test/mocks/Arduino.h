@@ -32,6 +32,9 @@ typedef uint8_t byte;
 #ifndef IRAM_ATTR
 #define IRAM_ATTR
 #endif
+#ifndef DRAM_ATTR
+#define DRAM_ATTR
+#endif
 #ifndef pgm_read_byte_near
 #define pgm_read_byte_near(addr) (*(const uint8_t*)(addr))
 #endif
@@ -108,6 +111,7 @@ extern uint8_t _mock_gpio_mode[64];
 extern bool    _mock_gpio_configured[64];
 extern bool    _mock_gpio_glitch_low[64];
 extern bool    _mock_enforce_periman;
+extern void (*_mock_gpio_write_hook)(uint8_t pin, uint8_t prevVal, uint8_t newVal);
 inline void pinMode(uint8_t pin, uint8_t mode) {
     if (pin < 64) {
         _mock_gpio_mode[pin] = mode;
@@ -123,7 +127,11 @@ inline void digitalWrite(uint8_t pin, uint8_t val) {
         if (_mock_enforce_periman && !_mock_gpio_configured[pin]) {
             return; // Matches ESP32 Arduino Core 3.x perimanGetPinBus() guard
         }
+        uint8_t prev = _mock_gpio[pin];
         _mock_gpio[pin] = val;
+        if (_mock_gpio_write_hook) {
+            _mock_gpio_write_hook(pin, prev, val);
+        }
     }
 }
 inline int digitalRead(uint8_t pin) {

@@ -41,27 +41,41 @@ bool clearI2CBus() {
     digitalWrite(PIN_SCL, HIGH);
 
     delayMicroseconds(25);
-    // Toggle SCL up to 9 times while SDA is LOW
-    for (int i = 0; i < 9; i++) {
-        if (digitalRead(PIN_SDA) == HIGH) break;
+    // Clock out any mid-byte slave (bounded to 9 total SCL clocks) and verify STOP
+    // actually leaves SDA released. If a mid-read slave (e.g. DS3231) shifts out a 0
+    // bit on the STOP's falling SCL edge, keep clocking until SDA releases and retry STOP.
+    int clocks = 0;
+    bool sdaHigh = false;
+    while (true) {
+        while (clocks < 9 && digitalRead(PIN_SDA) == LOW) {
+            digitalWrite(PIN_SCL, LOW);
+            delayMicroseconds(25);
+            digitalWrite(PIN_SCL, HIGH);
+            delayMicroseconds(25);
+            clocks++;
+        }
+
+        // Generate STOP condition
         digitalWrite(PIN_SCL, LOW);
+        delayMicroseconds(25);
+        pinMode(PIN_SDA, OUTPUT_OPEN_DRAIN | PULLUP);
+        digitalWrite(PIN_SDA, LOW);
         delayMicroseconds(25);
         digitalWrite(PIN_SCL, HIGH);
         delayMicroseconds(25);
+        digitalWrite(PIN_SDA, HIGH);
+        pinMode(PIN_SDA, INPUT_PULLUP);
+        delayMicroseconds(25);
+
+        sdaHigh = (digitalRead(PIN_SDA) == HIGH);
+        if (sdaHigh || clocks >= 9) {
+            break;
+        }
+        clocks++; // Falling SCL edge inside STOP clocked out a 0 bit from a mid-read slave
     }
 
-    // Generate STOP condition
-    digitalWrite(PIN_SCL, LOW);
-    delayMicroseconds(25);
-    pinMode(PIN_SDA, OUTPUT_OPEN_DRAIN | PULLUP);
-    digitalWrite(PIN_SDA, LOW);
-    delayMicroseconds(25);
-    digitalWrite(PIN_SCL, HIGH);
-    delayMicroseconds(25);
-    digitalWrite(PIN_SDA, HIGH);
-    pinMode(PIN_SDA, INPUT_PULLUP);
     delayMicroseconds(2000);
-    bool sdaHigh = (digitalRead(PIN_SDA) == HIGH);
+    sdaHigh = (digitalRead(PIN_SDA) == HIGH);
     bool sclHigh = (digitalRead(PIN_SCL) == HIGH);
     if (!sdaHigh) {
         LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_SDA_STUCK);
