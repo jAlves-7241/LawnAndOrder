@@ -54,6 +54,11 @@ bool RTClock::begin() {
         _found = false;
         if (!wasValid) {
             gState.rtc_valid = false;
+            _copyToState(utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK)));
+            gState.now.unix = UNIX_DEFAULT_FALLBACK;
+            _anchorMs = millis();
+            _anchorUnix = gState.now.unix;
+            _lastKnownUnix = gState.now.unix;
         }
         return false;
     }
@@ -167,7 +172,7 @@ bool RTClock::begin() {
         if (_isValidDateTime(initialUtc)) {
             _copyToState(utcToLocal(initialUtc));
             gState.now.unix = initialUtc.unixtime();
-        } else if (gState.now.year < DATE_YEAR_MIN) {
+        } else {
             _copyToState(utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK)));
             gState.now.unix = UNIX_DEFAULT_FALLBACK;
         }

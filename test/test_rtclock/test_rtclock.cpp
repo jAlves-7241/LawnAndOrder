@@ -820,17 +820,17 @@ static void test_rtclock_software_clock_clamps_at_2099_max_valid(void) {
 }
 
 static void test_rtclock_fallback_placeholder_respects_timezone_offset(void) {
-    // 1. begin() with OSF and out-of-range hardware year seeds fallback in local TZ (matching unix)
-    gState.rtc_valid = false;
-    gState.now = {};
+    DateTime expected = RTClock::utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK));
+
+    // 1. begin() with OSF and out-of-range hardware year aligns initAppState() placeholder to local TZ
+    initAppState();
+    rtclock = RTClock();
     rtclock._rtc.mockPresent = true;
-    rtclock._rtc.mockLostPower = true;
     rtclock._rtc.adjust(DateTime(2000, 1, 1, 0, 0, 0));
     rtclock._rtc.mockLostPower = true;
 
     TEST_ASSERT_TRUE(rtclock.begin());
     TEST_ASSERT_FALSE(gState.rtc_valid);
-    DateTime expected = RTClock::utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK));
     TEST_ASSERT_EQUAL_UINT32(UNIX_DEFAULT_FALLBACK, gState.now.unix);
     TEST_ASSERT_EQUAL_UINT16(expected.year(), gState.now.year);
     TEST_ASSERT_EQUAL_UINT8(expected.month(), gState.now.month);
@@ -838,7 +838,20 @@ static void test_rtclock_fallback_placeholder_respects_timezone_offset(void) {
     TEST_ASSERT_EQUAL_UINT8(expected.hour(), gState.now.hour);
     TEST_ASSERT_EQUAL_UINT8(expected.minute(), gState.now.min);
 
-    // 2. update() hotplug-missing fallback also seeds local TZ consistently
+    // 2. begin() with missing RTC after initAppState() also immediately aligns placeholder to local TZ
+    initAppState();
+    rtclock = RTClock();
+    rtclock._rtc.mockPresent = false;
+    TEST_ASSERT_FALSE(rtclock.begin());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+    TEST_ASSERT_EQUAL_UINT32(UNIX_DEFAULT_FALLBACK, gState.now.unix);
+    TEST_ASSERT_EQUAL_UINT16(expected.year(), gState.now.year);
+    TEST_ASSERT_EQUAL_UINT8(expected.month(), gState.now.month);
+    TEST_ASSERT_EQUAL_UINT8(expected.day(), gState.now.day);
+    TEST_ASSERT_EQUAL_UINT8(expected.hour(), gState.now.hour);
+    TEST_ASSERT_EQUAL_UINT8(expected.minute(), gState.now.min);
+
+    // 3. update() hotplug-missing fallback also seeds local TZ consistently
     rtclock = RTClock();
     rtclock._rtc.mockPresent = false;
     gState.rtc_valid = false;

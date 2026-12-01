@@ -60,8 +60,8 @@ void Scheduler::begin() {
     }
     uint32_t old_ref = gState.custom_ref_day;
     bool hasNext = computeNext(gState.mode, gState.now,
-                               gState.next_hour, gState.next_min);
-    if (gState.custom_ref_day != old_ref) storage.save();
+                               gState.next_hour, gState.next_min, nullptr, gState.setup_done);
+    if (gState.setup_done && gState.custom_ref_day != old_ref) storage.save();
     if (hasNext) {
         if (gState.suspended) {
             LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_NEXT_WATERING_SUSP,
@@ -409,8 +409,8 @@ bool Scheduler::refreshNext() {
     }
     uint32_t old_ref = gState.custom_ref_day;
     bool hasNext = computeNext(gState.mode, gState.now,
-                               gState.next_hour, gState.next_min);
-    if (gState.custom_ref_day != old_ref) storage.save();
+                               gState.next_hour, gState.next_min, nullptr, gState.setup_done);
+    if (gState.setup_done && gState.custom_ref_day != old_ref) storage.save();
     return hasNext;
 }
 
@@ -446,8 +446,8 @@ void Scheduler::onWateringDone() {
     // so pass gState.now directly to avoid skipping an upcoming slot on the next minute.
     uint32_t old_ref = gState.custom_ref_day;
     bool hasNext = computeNext(gState.mode, gState.now,
-                               gState.next_hour, gState.next_min);
-    if (gState.custom_ref_day != old_ref) storage.save();
+                               gState.next_hour, gState.next_min, nullptr, gState.setup_done);
+    if (gState.setup_done && gState.custom_ref_day != old_ref) storage.save();
     if (hasNext) {
         LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_CYCLE_DONE,
               (int)gState.next_hour, (int)gState.next_min);

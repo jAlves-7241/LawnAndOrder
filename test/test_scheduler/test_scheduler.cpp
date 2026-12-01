@@ -1484,6 +1484,36 @@ static void test_scheduler_begin_preserves_custom_collision_catchup_after_blacko
     wateringCtrl.stop();
 }
 
+static void test_scheduler_setup_incomplete_does_not_persist_custom_ref_day(void) {
+    storage.clear();
+    gState.setup_done = false;
+    gState.mode = AppMode::PERSONALIZADO;
+    gState.custom_ref_day = 0xFFFFFFFFUL;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.interval_days = 3;
+    cs.slot_count = 1;
+    cs.slots[0] = { 6, 0 };
+    setSchedulerTestLocalNow(2026, 6, 15, 5, 0, 0);
+
+    // Neither begin() nor refreshNext() may mutate custom_ref_day or write NVS while setup_done == false
+    scheduler = Scheduler();
+    scheduler.begin();
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFUL, gState.custom_ref_day);
+    TEST_ASSERT_EQUAL_UINT8(6, gState.next_hour);
+    TEST_ASSERT_EQUAL_UINT8(0, gState.next_min);
+    TEST_ASSERT_EQUAL(0, (int)prefs.getBytesLength("cfg"));
+
+    TEST_ASSERT_TRUE(scheduler.refreshNext());
+    TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFUL, gState.custom_ref_day);
+    TEST_ASSERT_EQUAL(0, (int)prefs.getBytesLength("cfg"));
+
+    // Once setup completes, refreshNext() initializes and persists custom_ref_day cleanly
+    gState.setup_done = true;
+    TEST_ASSERT_TRUE(scheduler.refreshNext());
+    TEST_ASSERT_NOT_EQUAL(0xFFFFFFFFUL, gState.custom_ref_day);
+    TEST_ASSERT_GREATER_THAN(0, (int)prefs.getBytesLength("cfg"));
+}
+
 };
 
 int main(void) {
@@ -1531,5 +1561,6 @@ int main(void) {
     RUN_UT(test_scheduler_dst_catchup_collision_and_superseded_defer_logging);
     RUN_UT(test_scheduler_compute_next_october_dst_fallback_second_pass);
     RUN_UT(test_scheduler_begin_preserves_custom_collision_catchup_after_blackout);
+    RUN_UT(test_scheduler_setup_incomplete_does_not_persist_custom_ref_day);
     return UNITY_END();
 }
