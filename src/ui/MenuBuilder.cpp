@@ -173,12 +173,25 @@ void MenuBuilder::build(MenuID mid, MenuItem* items, uint8_t& itemCount) {
         add_item(gState.auto_dst ? TXT_TZ_AUTO : TXT_TZ_FIXED, "toggle_dst");
         const char* blLabel;
         switch (gState.backlight_timeout_ms) {
-            case 30000UL:              blLabel = TXT_BL_30S; break;
-            case 60000UL:              blLabel = TXT_BL_1M; break;
-            case 120000UL:             blLabel = TXT_BL_2M; break;
-            case 300000UL:             blLabel = TXT_BL_5M; break;
+            case 30000UL:                 blLabel = TXT_BL_30S; break;
+            case 60000UL:                 blLabel = TXT_BL_1M; break;
+            case 120000UL:                blLabel = TXT_BL_2M; break;
+            case 300000UL:                blLabel = TXT_BL_5M; break;
             case BACKLIGHT_TIMEOUT_NEVER: blLabel = TXT_BL_ALWAYS; break;
-            default:                   blLabel = TXT_BL_2M_DEF;  break;
+            default:
+                if (gState.backlight_timeout_ms >= 60000UL &&
+                    (gState.backlight_timeout_ms % 60000UL) == 0UL) {
+                    snprintf(lbuf, sizeof(lbuf), TXT_BL_MIN_FMT,
+                             (unsigned long)(gState.backlight_timeout_ms / 60000UL));
+                    blLabel = lbuf;
+                } else if (gState.backlight_timeout_ms >= 1000UL) {
+                    snprintf(lbuf, sizeof(lbuf), TXT_BL_SEC_FMT,
+                             (unsigned long)(gState.backlight_timeout_ms / 1000UL));
+                    blLabel = lbuf;
+                } else {
+                    blLabel = TXT_BL_2M;
+                }
+                break;
         }
         add_item(blLabel,           "go:blsel");
         add_item(TXT_FIRMWARE_VER, "info:FIRMWARE|" FW_VERSION "|" FW_BUILD_DATE "|ESP32 rev1.0|def_avancado");

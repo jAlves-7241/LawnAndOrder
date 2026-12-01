@@ -238,6 +238,7 @@ void ScreenDateEdit::onEnter(UI& ui) {
 void ScreenDateEdit::handleRotation(UI& ui, int8_t dir) {
     if (_deField == 0) {
         uint8_t max_days = daysInMonth(_deYear, _deMonth);
+        if (max_days == 0) max_days = 31;
         int d = (int)_deDay + dir;
         while (d < 1) d += max_days;
         while (d > max_days) d -= max_days;

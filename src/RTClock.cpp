@@ -168,7 +168,7 @@ bool RTClock::begin() {
             _copyToState(utcToLocal(initialUtc));
             gState.now.unix = initialUtc.unixtime();
         } else if (gState.now.year < DATE_YEAR_MIN) {
-            _copyToState(DateTime(2026, 1, 1, 0, 0, 0));
+            _copyToState(utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK)));
             gState.now.unix = UNIX_DEFAULT_FALLBACK;
         }
         _lastReadMs = millis();
@@ -298,13 +298,7 @@ void RTClock::update() {
         if (!gState.rtc_valid) {
             // Garantir que temos uma data de arranque coerente em RAM
             if (gState.now.year < DATE_YEAR_MIN) {
-                gState.now.year = 2026;
-                gState.now.month = 1;
-                gState.now.day = 1;
-                gState.now.hour = 0;
-                gState.now.min = 0;
-                gState.now.sec = 0;
-                gState.now.dow = 4; // Quinta-feira
+                _copyToState(utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK)));
                 gState.now.unix = UNIX_DEFAULT_FALLBACK;
             }
         }

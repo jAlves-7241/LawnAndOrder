@@ -1854,6 +1854,33 @@ static void test_ui_setup_completion_saves_immediately_despite_pending_backup_an
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) == nullptr);
 }
 
+static void test_ui_custom_backlight_label_and_date_edit_zero_month_guard(void) {
+    // 1. Non-preset imported backlight timeouts format actual minutes/seconds instead of "2 min"
+    MenuItem items[MenuBuilder::MAX_ITEMS] = {};
+    uint8_t count = 0;
+
+    gState.backlight_timeout_ms = 600000UL; // 10 min
+    MenuBuilder::build(MenuID::DEF_AVANCADO, items, count);
+    char expectedMin[24];
+    snprintf(expectedMin, sizeof(expectedMin), TXT_BL_MIN_FMT, 10UL);
+    TEST_ASSERT_EQUAL_STRING(expectedMin, items[1].label);
+
+    gState.backlight_timeout_ms = 45000UL; // 45 s
+    MenuBuilder::build(MenuID::DEF_AVANCADO, items, count);
+    char expectedSec[24];
+    snprintf(expectedSec, sizeof(expectedSec), TXT_BL_SEC_FMT, 45UL);
+    TEST_ASSERT_EQUAL_STRING(expectedSec, items[1].label);
+
+    // 2. ScreenDateEdit::handleRotation() guards against invalid month == 0 without looping forever
+    ScreenDateEdit& de = testUi.getScreenDateEdit();
+    de.setup(MenuID::DEF);
+    de._deMonth = 0;
+    de._deField = 0;
+    de._deDay = 1;
+    de.handleRotation(testUi, -1);
+    TEST_ASSERT_EQUAL_UINT8(31, de._deDay);
+}
+
 };
 
 void setUp(void) {
@@ -1946,5 +1973,6 @@ int main(void) {
     RUN_UT(test_ui_freq_days_rejects_midnight_wrap_overlap);
     RUN_UT(test_ui_post_watering_emi_recover_and_disable_clears_suspend);
     RUN_UT(test_ui_setup_completion_saves_immediately_despite_pending_backup_and_idle_nvs_err);
+    RUN_UT(test_ui_custom_backlight_label_and_date_edit_zero_month_guard);
     return UNITY_END();
 }

@@ -41,6 +41,11 @@ void Encoder::begin() {
         LOG_W(TXT_LOG_TAG_SYS, TXT_LOG_BTN_STUCK_BOOT);
     }
 
+    if (_attached) {
+        detachInterrupt(digitalPinToInterrupt(_clk));
+        _attached = false;
+    }
+
     portENTER_CRITICAL(&mux);
     _inst = this;
     _delta = 0;
@@ -48,10 +53,6 @@ void Encoder::begin() {
     _has_last_isr = false;
     portEXIT_CRITICAL(&mux);
 
-    if (_attached) {
-        detachInterrupt(digitalPinToInterrupt(_clk));
-        _attached = false;
-    }
     attachInterrupt(digitalPinToInterrupt(_clk), _isr, FALLING);
     _attached = true;
 }
