@@ -1514,6 +1514,181 @@ static void test_scheduler_setup_incomplete_does_not_persist_custom_ref_day(void
     TEST_ASSERT_GREATER_THAN(0, (int)prefs.getBytesLength("cfg"));
 }
 
+static void test_scheduler_backward_rtc_resync_does_not_retrigger_or_false_skip(void) {
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO; // 08:00, 20:00
+    gState.suspended = false;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    // 08:00 fires at 08:00:05 (delta = +5 s due to a brief stall/catch-up)
+    setSchedulerTestLocalNow(2026, 6, 15, 7, 59, 58);
+    scheduler.begin();
+    scheduler.update();
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 5);
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_FALSE(scheduler.hasSkippedSlot());
+
+    // Non-manual RTC poll pulls clock backward to 07:59:59 (before 08:00:00)
+    setSchedulerTestLocalNow(2026, 6, 15, 7, 59, 59);
+    scheduler.update();
+
+    // computeNext() must NOT re-display Today 08:00 while already triggered
+    uint8_t nh = 0, nm = 0;
+    TEST_ASSERT_TRUE(scheduler.computeNext(gState.mode, gState.now, nh, nm, nullptr, false));
+    TEST_ASSERT_EQUAL_UINT8(20, nh);
+    TEST_ASSERT_EQUAL_UINT8(0, nm);
+
+    // Clock crosses 08:00:00 again while AUTO is still running -> must NOT raise false "Skipped 08:00"
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 0);
+    scheduler.update();
+    TEST_ASSERT_FALSE(scheduler.hasSkippedSlot());
+
+    // Even if user stops watering and RTC drifts backward again to 07:59:58 -> 08:00:00,
+    // symmetric duplicate guard blocks a duplicate watering cycle.
+    wateringCtrl.stop();
+    setSchedulerTestLocalNow(2026, 6, 15, 7, 59, 58);
+    scheduler.update();
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 0);
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_FALSE(scheduler.hasSkippedSlot());
+}
+
+static void test_scheduler_dst_fallback_catchup_no_self_collision_and_no_phantom_shadow(void) {
+    gState.auto_dst = true;
+    gState.setup_done = true;
+    gState.suspended = false;
+    gState.mode = AppMode::PERSONALIZADO;
+
+    auto setUtcNow = [](uint32_t utc) {
+        gState.rtc_valid = true;
+        DateTime loc = RTClock::utcToLocal(DateTime(utc));
+        gState.now = { loc.year(), loc.month(), loc.day(), loc.hour(), loc.minute(), loc.second(),
+                       loc.dayOfTheWeek(), utc };
+    };
+
+    // 1. Finding #10: EU October DST fall-back Pass 1 (2026-10-25):
+    //    Slot 0 sits at local fall-back hour :00 with a 60-min cycle (3 x 20 min).
+    //    Missing it by 5 min (Pass 1 :05) leaves 55 min until Pass 2 (:00 again),
+    //    which must NOT self-collide and abort the catch-up!
+    const uint8_t fbHour = (uint8_t)((1 + TIMEZONE_OFFSET + 24) % 24);
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { fbHour, 0 };
+    gState.zones[0] = { "Z1", true, 20 };
+    gState.zones[1] = { "Z2", true, 20 };
+    gState.zones[2] = { "Z3", true, 20 };
+    gState.zones[3] = { "Z4", false, 0 };
+
+    // 2026-10-25 00:05:00 UTC is Pass 1 of the repeated hour (local fbHour:05)
+    const uint32_t pass1_05Utc = DateTime(2026, 10, 25, 0, 5, 0).unixtime();
+    setUtcNow(pass1_05Utc);
+    scheduler = Scheduler();
+    storage.clear();
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL(WaterTrigger::AUTO, wateringCtrl.activeTrigger());
+    wateringCtrl.stop();
+
+    // 2. Finding #11: EU October DST fall-back Pass 2 (2026-10-25 01:05:00 UTC = local fbHour:05 Pass 2):
+    //    Slot 0 = fbHour:00 ALREADY ran in Pass 1 (00:00 UTC).
+    //    Slot 1 = fbHour:50 was MISSED in Pass 1 (00:50 UTC, age = 15 min <= 30 min).
+    //    _findCatchUpSlot() must skip the Pass-2 phantom of slot 0 (age 5 min) and catch up slot 1!
+    cs.slot_count = 2;
+    cs.slots[0] = { fbHour, 0 };
+    cs.slots[1] = { fbHour, 50 };
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+
+    const uint32_t pass1_00Utc = DateTime(2026, 10, 25, 0, 0, 0).unixtime();
+    const uint32_t pass2_05Utc = DateTime(2026, 10, 25, 1, 5, 0).unixtime();
+    scheduler = Scheduler();
+    storage.clear();
+    uint32_t savedTr[MAX_SLOTS_PER_MODE] = { pass1_00Utc, 0, 0, 0 };
+    storage.saveLastTriggers(savedTr, MAX_SLOTS_PER_MODE);
+
+    setUtcNow(pass2_05Utc);
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL(WaterTrigger::AUTO, wateringCtrl.activeTrigger());
+    TEST_ASSERT_EQUAL_UINT32(pass2_05Utc, scheduler._lastTriggerUnix[1]);
+    wateringCtrl.stop();
+}
+
+static void test_scheduler_refresh_next_before_dst_spring_forward_preserves_catchup(void) {
+    // Finding #12: calling refreshNext() during the minute right before EU spring-forward
+    // must initialize _prevLocalWallUnix so the +1h wall jump still arms _catchUpPending.
+    gState.auto_dst = true;
+    gState.setup_done = true;
+    gState.suspended = false;
+    gState.mode = AppMode::PERSONALIZADO;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    const uint8_t skipH = (uint8_t)((1 + TIMEZONE_OFFSET + 24) % 24);
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { skipH, 30 };
+
+    auto setUtcNow = [](uint32_t utc) {
+        gState.rtc_valid = true;
+        DateTime loc = RTClock::utcToLocal(DateTime(utc));
+        gState.now = { loc.year(), loc.month(), loc.day(), loc.hour(), loc.minute(), loc.second(),
+                       loc.dayOfTheWeek(), utc };
+    };
+
+    // 2026-03-29 00:59:30 UTC (30 s before EU spring-forward)
+    const uint32_t preJumpUtc = DateTime(2026, 3, 29, 0, 59, 30).unixtime();
+    setUtcNow(preJumpUtc);
+    scheduler = Scheduler();
+    storage.clear();
+    scheduler.begin();
+    TEST_ASSERT_TRUE(scheduler.refreshNext()); // e.g. cancel_susp or mode edit at 00:59:30
+
+    // Roll over across spring-forward to 01:00:00 UTC (local jumps +1h, skipping skipH:30)
+    setUtcNow(DateTime(2026, 3, 29, 1, 0, 0).unixtime());
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL(WaterTrigger::AUTO, wateringCtrl.activeTrigger());
+    wateringCtrl.stop();
+}
+
+static void test_scheduler_suspension_expiry_stamps_suppressed_slots_across_reboot(void) {
+    // Finding #13: suspension expires at 08:05 after suppressing 08:00; reboot at 08:15
+    // must NOT retroactively fire 08:00 via catch-up!
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO; // 08:00, 20:00
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    const uint32_t suspEndUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 5, 0)).unixtime();
+    gState.suspended = true;
+    gState.suspended_until = suspEndUtc;
+
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 5, 0);
+    scheduler = Scheduler();
+    storage.clear();
+    scheduler.begin();
+    scheduler.update(); // suspension expires normally at 08:05
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // Simulate reboot at 08:15 (within 30-min catch-up window of 08:00)
+    scheduler = Scheduler();
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 15, 0);
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+}
+
 };
 
 int main(void) {
@@ -1562,5 +1737,9 @@ int main(void) {
     RUN_UT(test_scheduler_compute_next_october_dst_fallback_second_pass);
     RUN_UT(test_scheduler_begin_preserves_custom_collision_catchup_after_blackout);
     RUN_UT(test_scheduler_setup_incomplete_does_not_persist_custom_ref_day);
+    RUN_UT(test_scheduler_backward_rtc_resync_does_not_retrigger_or_false_skip);
+    RUN_UT(test_scheduler_dst_fallback_catchup_no_self_collision_and_no_phantom_shadow);
+    RUN_UT(test_scheduler_refresh_next_before_dst_spring_forward_preserves_catchup);
+    RUN_UT(test_scheduler_suspension_expiry_stamps_suppressed_slots_across_reboot);
     return UNITY_END();
 }

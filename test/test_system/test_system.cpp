@@ -388,6 +388,70 @@ static void test_clear_i2c_bus_recovers_mid_read_ds3231_slave(void) {
     _mock_gpio_write_hook = nullptr;
 }
 
+static void test_boot_power_outage_across_suspension_expiry_suppresses_slot_and_allows_manual_resume(void) {
+    // 1. Outage spans suspension expiry at 08:05 (which suppressed 08:00), returning at 08:10:
+    //    bootSystem() must stamp 08:00 so scheduler.update() does NOT retroactively fire 08:00.
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO; // 08:00, 20:00
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+    const uint32_t suspEndUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 5, 0)).unixtime();
+    const uint32_t bootUtc    = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 10, 0)).unixtime();
+    gState.suspended = true;
+    gState.suspended_until = suspEndUtc;
+    TEST_ASSERT_TRUE(storage.save());
+
+    Wire.reset();
+    rtclock = RTClock();
+    rtclock._rtc.adjust(DateTime(bootUtc));
+    storage = Storage();
+    history = History();
+    wateringCtrl = WateringController();
+    scheduler = Scheduler();
+    terminal = Terminal();
+    sysDisp = Display();
+    ui.~UI();
+    new (&ui) UI(sysDisp, sysEnc);
+
+    bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_EQUAL_UINT32(0UL, gState.suspended_until);
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // 2. Same outage across 08:05 with an interrupted MANUAL cycle started at 07:55:
+    //    stamping suppressed 08:00 BEFORE wateringCtrl.begin() prevents isCycleExpired() from
+    //    treating suppressed 08:00 as a missed slot, so MANUAL recovery resumes cleanly!
+    gState.suspended = true;
+    gState.suspended_until = suspEndUtc;
+    TEST_ASSERT_TRUE(storage.save());
+    uint32_t zeroTr[MAX_SLOTS_PER_MODE] = {};
+    storage.saveLastTriggers(zeroTr, MAX_SLOTS_PER_MODE);
+
+    RecoveryState rs = {};
+    rs.active = true;
+    rs.start_unix_time = RTClock::localToUtc(DateTime(2026, 6, 15, 7, 55, 0)).unixtime();
+    rs.queueLen = 1;
+    rs.queuePos = 0;
+    rs.queue[0] = { 0, 5UL * 60000UL };
+    rs.trigger = WaterTrigger::MANUAL;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
+
+    Wire.reset();
+    rtclock = RTClock();
+    rtclock._rtc.adjust(DateTime(bootUtc));
+    storage = Storage();
+    wateringCtrl = WateringController();
+    scheduler = Scheduler();
+    ui.~UI();
+    new (&ui) UI(sysDisp, sysEnc);
+
+    bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL(WaterTrigger::MANUAL, wateringCtrl.activeTrigger());
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -399,5 +463,6 @@ int main(void) {
     RUN_UT(test_boot_system_full_order_and_recovery_invariants);
     RUN_UT(test_clear_i2c_bus_stuck_sda_runs_nine_clocks);
     RUN_UT(test_clear_i2c_bus_recovers_mid_read_ds3231_slave);
+    RUN_UT(test_boot_power_outage_across_suspension_expiry_suppresses_slot_and_allows_manual_resume);
     return UNITY_END();
 }

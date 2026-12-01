@@ -50,6 +50,11 @@ public:
     // Clear persisted/cached DST fall-back trigger guards (on mode change or manual set_time).
     void clearLastTriggers();
 
+    // Stamp persisted trigger guards for any slot within the catch-up/recovery lookback window
+    // that fell inside an expired suspension (effSlotUtc + 59 < suspendedUntil) so rebooting
+    // across or shortly after suspension expiry cannot retroactively fire a suppressed slot.
+    void markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUntil);
+
     // Call this when a watering cycle finishes (from WateringController
     // or from the loop after noticing watering went inactive).
     // Advances next_* past the just-fired slot.
@@ -84,6 +89,7 @@ private:
                           uint8_t& outIdx, uint8_t& outHour, uint8_t& outMin);
     void _handleSlotCollision(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix);
     bool _tryCatchUp(const SystemTime& t, bool allowExactSecond = false);
+    bool _isSlotDup(uint8_t slotIdx, uint32_t ts) const;
     static uint32_t _resolveSlotUtc(const DateTime& slotLocal, uint32_t afterUtc, bool* outDstSkipped = nullptr);
 
     // Last minute we checked - used to detect minute rollover.

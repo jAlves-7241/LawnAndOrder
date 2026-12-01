@@ -127,6 +127,7 @@ void evaluateBootSuspension() {
             gState.suspended = true;
             LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_KEPT_NO_CLK);
         } else if (gState.now.unix >= gState.suspended_until) {
+            scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.suspended_until);
             gState.suspended = false;
             gState.suspended_until = 0;
             storage.save();
@@ -177,10 +178,11 @@ void bootSystem(const SystemBootContext& ctx) {
     rtclock.setErrorCallback(ctx.recoverI2c);
     rtclock.begin();
 
-    // Evaluate active suspension against the real RTC time before resuming interrupted cycles
+    // Load persisted trigger guards before evaluating boot suspension so expired-suspension
+    // suppression stamps merge into persisted guards before recovery checks next slot.
+    scheduler.loadTriggers();
     evaluateBootSuspension();
 
-    scheduler.loadTriggers(); // Load persisted DST fall-back guards before recovery checks next slot
     wateringCtrl.begin();
 
     scheduler.begin();    // computes next_hour/min from live RTC + current mode; reads wateringCtrl.isActive()
