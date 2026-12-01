@@ -77,6 +77,7 @@ public:
     }
 
     size_t println(const char* s) {
+        if (mode != "w" && mode != "a") return 0;
         std::string* c = _content();
         if (!c) return 0;
         if (writeFailPtr && *writeFailPtr) return 0;
@@ -111,6 +112,7 @@ public:
     }
 
     int read() {
+        if (mode != "r") return -1;
         std::string* c = _content();
         if (!c || readPos >= c->size()) return -1;
         if (readFailPtr && *readFailPtr) return -1;
@@ -118,6 +120,7 @@ public:
     }
 
     int read(uint8_t* buf, size_t size) {
+        if (mode != "r") return -1;
         std::string* c = _content();
         if (!c || !buf || size == 0 || readPos >= c->size()) return 0;
         if (readFailPtr && *readFailPtr) return 0;

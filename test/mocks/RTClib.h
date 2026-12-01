@@ -180,7 +180,7 @@ public:
     }
     bool lostPower() { return mockLostPower; }
     void adjust(const DateTime& dt) {
-        if (mockAdjustFail) return;
+        if (!mockPresent || mockAdjustFail) return;
         _current = dt;
         mockLostPower = false;
         mockRawOverride = false;

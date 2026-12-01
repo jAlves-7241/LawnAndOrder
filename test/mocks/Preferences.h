@@ -20,18 +20,19 @@ public:
     }
 
     bool begin(const char* name, bool readOnly = false) {
-        (void)readOnly;
-        if (!_currentNs.empty() || beginFail || !name || name[0] == '\0') return false;
+        if (!_currentNs.empty() || beginFail || !name || name[0] == '\0' || strlen(name) > 15U) return false;
         _currentNs = name;
+        _readOnly = readOnly;
         return true;
     }
 
     void end() {
         _currentNs.clear();
+        _readOnly = false;
     }
 
     bool clear() {
-        if (!_currentNs.empty() && !writeFail) {
+        if (!_currentNs.empty() && !_readOnly && !writeFail) {
             _storage[_currentNs].clear();
             return true;
         }
@@ -39,14 +40,14 @@ public:
     }
 
     size_t putBytes(const char* key, const void* value, size_t len) {
-        if (_currentNs.empty() || !key || !value || writeFail) return 0;
+        if (_currentNs.empty() || _readOnly || !key || key[0] == '\0' || strlen(key) > 15U || !value || writeFail) return 0;
         const uint8_t* p = (const uint8_t*)value;
         _storage[_currentNs][key] = std::vector<uint8_t>(p, p + len);
         return len;
     }
 
     size_t getBytesLength(const char* key) {
-        if (_currentNs.empty() || !key) return 0;
+        if (_currentNs.empty() || !key || key[0] == '\0' || strlen(key) > 15U) return 0;
         auto nsIt = _storage.find(_currentNs);
         if (nsIt == _storage.end()) return 0;
         auto keyIt = nsIt->second.find(key);
@@ -55,9 +56,9 @@ public:
     }
 
     size_t getBytes(const char* key, void* buf, size_t maxLen) {
+        if (!buf || !maxLen) return 0;
         size_t len = getBytesLength(key);
-        if (!len || !buf || !maxLen) return len;
-        if (len > maxLen) return 0; // Matches real ESP32 Arduino Preferences::getBytes()
+        if (!len || len > maxLen) return 0; // Matches real ESP32 Arduino Preferences::getBytes()
         memcpy(buf, _storage[_currentNs][key].data(), len);
         return len;
     }
@@ -101,6 +102,7 @@ public:
 
 private:
     std::string _currentNs;
+    bool _readOnly = false;
 };
 
 inline std::map<std::string, std::map<std::string, std::vector<uint8_t>>> Preferences::_storage;

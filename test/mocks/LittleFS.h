@@ -9,6 +9,7 @@ public:
     std::map<std::string, std::string> files;
     uint64_t generation = 0;
 
+    bool mounted = false;
     bool mountFail = false;
     bool writeFail = false;
     bool partialWriteFail = false;
@@ -22,6 +23,7 @@ public:
     size_t maxTotalBytes = 0;
 
     void reset() {
+        mounted = false;
         mountFail = false;
         writeFail = false;
         partialWriteFail = false;
@@ -49,10 +51,13 @@ public:
                 removeFail = false;
                 removeFailPath.clear();
                 renameFail = false;
+                mounted = true;
                 return true;
             }
+            mounted = false;
             return false;
         }
+        mounted = true;
         return true;
     }
 
@@ -70,10 +75,12 @@ public:
         return true;
     }
 
-    void end() {}
+    void end() {
+        mounted = false;
+    }
 
     File open(const char* path, const char* mode = "r") {
-        if (!path) return File();
+        if (!mounted || !path || path[0] != '/') return File();
         std::string p(path);
         std::string m(mode ? mode : "r");
 
@@ -94,12 +101,12 @@ public:
     }
 
     bool remove(const char* path) {
-        if (!path || removeFail || (!removeFailPath.empty() && removeFailPath == path)) return false;
+        if (!mounted || !path || path[0] != '/' || removeFail || (!removeFailPath.empty() && removeFailPath == path)) return false;
         return files.erase(path) > 0;
     }
 
     bool rename(const char* from, const char* to) {
-        if (!from || !to || renameFail) return false;
+        if (!mounted || !from || !to || from[0] != '/' || to[0] != '/' || renameFail) return false;
         auto it = files.find(from);
         if (it == files.end()) return false;
         files[to] = it->second;
@@ -108,7 +115,7 @@ public:
     }
 
     bool exists(const char* path) {
-        if (!path) return false;
+        if (!mounted || !path || path[0] != '/') return false;
         return files.find(path) != files.end();
     }
 };

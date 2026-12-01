@@ -45,15 +45,22 @@ def main() -> int:
     fn_counts = defaultdict(dict)
 
     for gcda in gcda_files:
-        out = subprocess.check_output(
-            ["gcov", "--json-format", "--stdout", gcda],
-            cwd=repo_root,
-            text=True,
-        )
-        data = json.loads(out)
+        try:
+            out = subprocess.check_output(
+                ["gcov", "--json-format", "--stdout", gcda],
+                cwd=repo_root,
+                text=True,
+            )
+            data = json.loads(out)
+        except (FileNotFoundError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"Failed to run gcov on {gcda}: {exc}\n")
+            return 1
         for fobj in data.get("files", []):
             norm = os.path.normpath(os.path.join(repo_root, fobj["file"]))
-            rel = os.path.relpath(norm, repo_root).replace("\\", "/")
+            try:
+                rel = os.path.relpath(norm, repo_root).replace("\\", "/")
+            except ValueError:
+                continue
             if not rel.endswith(".cpp"):
                 continue
             if not (rel.startswith("src/") or rel.startswith("lib/")):
@@ -103,16 +110,18 @@ def main() -> int:
             )
 
     if src_lines:
+        src_fpct = (100.0 * src_fn_exec / src_fns) if src_fns else 100.0
         print(
             f"| **Total `src/` (compiled)** | **{src_exec} / {src_lines}** | "
             f"**{100.0 * src_exec / src_lines:.1f}%** | "
-            f"**{src_fn_exec} / {src_fns}** | **{100.0 * src_fn_exec / src_fns:.1f}%** |"
+            f"**{src_fn_exec} / {src_fns}** | **{src_fpct:.1f}%** |"
         )
     if tot_lines:
+        tot_fpct = (100.0 * tot_fn_exec / tot_fns) if tot_fns else 100.0
         print(
             f"| **Total `src/` + `lib/` (compiled)** | **{tot_exec} / {tot_lines}** | "
             f"**{100.0 * tot_exec / tot_lines:.1f}%** | "
-            f"**{tot_fn_exec} / {tot_fns}** | **{100.0 * tot_fn_exec / tot_fns:.1f}%** |"
+            f"**{tot_fn_exec} / {tot_fns}** | **{tot_fpct:.1f}%** |"
         )
     return 0
 
