@@ -543,6 +543,7 @@ static void test_ui_settings_logs_unknown_confirm_and_missing_rtc_warning(void) 
     Serial.reset();
     testUi.getScreenTimeEdit().setup(TimeEditContext::CUSTOM_CYCLE, 0, MenuID::CFG_CUSTOM);
     testUi.changeScreen(&testUi.getScreenTimeEdit());
+    simulateRotate(testUi, 1); // change hour so edit is non-noop
     simulateClick(testUi); // hours -> minutes
     simulateClick(testUi); // save slot
 #if LOG_LEVEL >= LVL_INFO
@@ -2081,6 +2082,70 @@ static void test_display_transient_fault_resyncs_4bit_init(void) {
     TEST_ASSERT_FALSE(testDisp._initNeeded);
 }
 
+static void test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_triggers(void) {
+    // 1. [M-2] Manual cancel_susp stamps slots that elapsed during suspension so a reboot within 30 min does not catch them up
+    initUiIdleFixture();
+    gState.mode = AppMode::MEDIO; // 08:00, 20:00
+    gState.zones[0] = { "Z1", true, 5 };
+    const DateTime t810 = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 10, 0));
+    const DateTime t810Loc = RTClock::utcToLocal(t810);
+    gState.now = { t810Loc.year(), t810Loc.month(), t810Loc.day(), t810Loc.hour(), t810Loc.minute(), 0,
+                   t810Loc.dayOfTheWeek(), t810.unixtime() };
+    gState.suspended = true;
+    gState.suspended_until = t810.unixtime() + 86400UL;
+    scheduler.clearLastTriggers();
+
+    testUi.dispatchAction("cancel_susp");
+    TEST_ASSERT_FALSE(gState.suspended);
+
+    // Reboot at 08:15 -> 08:00 must remain suppressed and NOT fire via catch-up
+    const DateTime t815 = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 15, 0));
+    const DateTime t815Loc = RTClock::utcToLocal(t815);
+    gState.now = { t815Loc.year(), t815Loc.month(), t815Loc.day(), t815Loc.hour(), t815Loc.minute(), 0,
+                   t815Loc.dayOfTheWeek(), t815.unixtime() };
+    scheduler = Scheduler();
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // 2. [M-3] Re-selecting the already-active mode and clicking through unchanged custom slot preserve sched_tr
+    initUiIdleFixture();
+    gState.mode = AppMode::PERSONALIZADO;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.slot_count = 1;
+    cs.slots[0] = { 6, 0 };
+    const uint32_t guardTs = gState.now.unix - 1800UL;
+    scheduler._lastTriggerUnix[0] = guardTs;
+    storage.saveLastTriggers(scheduler._lastTriggerUnix, MAX_SLOTS_PER_MODE);
+
+    char selCur[16];
+    snprintf(selCur, sizeof(selCur), "sel:%u", (unsigned)AppMode::PERSONALIZADO);
+    testUi.dispatchAction(selCur);
+    TEST_ASSERT_EQUAL_UINT32(guardTs, scheduler._lastTriggerUnix[0]);
+
+    testUi.dispatchAction("time_edit:c0");
+    simulateClick(testUi); // confirm hour unchanged
+    simulateClick(testUi); // confirm minute unchanged
+    TEST_ASSERT_EQUAL_UINT32(guardTs, scheduler._lastTriggerUnix[0]);
+
+    // 3. [L-16] Cancelling General Watering confirmation routes back to MenuID::MANUAL
+    testUi.goMenu(MenuID::MANUAL);
+    testUi.dispatchAction(TXT_ACT_CONFIRM_GEN_WATERING);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
+    simulateClick(testUi); // default cursor is >Back
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::MANUAL, testUi.getScreenMenu()._mid);
+
+    // 4. Click-to-wake from sleep swallows the first button click without opening MenuID::MAIN
+    initUiIdleFixture();
+    testDisp.backlightOff();
+    testDisp.displayOff();
+    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+    simulateClick(testUi);
+    TEST_ASSERT_TRUE(testDisp.isDisplayOn());
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenIdle(), testUi._currentScreen);
+}
+
 };
 
 void setUp(void) {
@@ -2178,5 +2243,6 @@ int main(void) {
     RUN_UT(test_ui_date_edit_ymd_single_pass_leap_day_and_day_31);
     RUN_UT(test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards);
     RUN_UT(test_display_transient_fault_resyncs_4bit_init);
+    RUN_UT(test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_triggers);
     return UNITY_END();
 }

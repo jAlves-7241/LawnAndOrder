@@ -1337,6 +1337,33 @@ static void test_terminal_reboot_flushes_pending_recovery_clear_and_status(void)
     gState.suspended_until = 0;
 }
 
+static void test_terminal_no_arg_commands_reject_trailing_arguments(void) {
+    // [L-14] Commands taking no arguments must reject unexpected trailing tokens (e.g. "reboot cancel")
+    ESP.reset();
+    gState.zones[0] = { "Z1", true, 5 };
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+
+    const char* badCmds[] = {
+        "reboot cancel\r\n",
+        "stop help\r\n",
+        "i2c_scan extra\r\n",
+        "export_config extra\r\n",
+        "export_history extra\r\n",
+        "status extra\r\n",
+        "help extra\r\n"
+    };
+    for (const char* cmd : badCmds) {
+        Serial.reset();
+        Serial.feedInput(cmd);
+        terminal.update();
+        TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_NO_ARGS) != std::string::npos);
+    }
+    TEST_ASSERT_FALSE(ESP.rebooted);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -1381,5 +1408,6 @@ int main(void) {
     RUN_UT(test_terminal_clear_history_rejected_while_watering_active);
     RUN_UT(test_terminal_reboot_flushes_pending_triggers);
     RUN_UT(test_terminal_reboot_flushes_pending_recovery_clear_and_status);
+    RUN_UT(test_terminal_no_arg_commands_reject_trailing_arguments);
     return UNITY_END();
 }

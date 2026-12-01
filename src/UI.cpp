@@ -392,17 +392,26 @@ void UI::dispatchAction(const char* action) {
             LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
             return;
         }
-        gState.mode = (AppMode)m;
-        if (gState.mode == AppMode::DESATIVADO && gState.suspended) {
+        const AppMode newMode = (AppMode)m;
+        const bool modeChanged = (gState.mode != newMode);
+        const bool suspCleared = (newMode == AppMode::DESATIVADO && gState.suspended);
+        gState.mode = newMode;
+        if (suspCleared) {
             gState.suspended = false;
             gState.suspended_until = 0;
         }
+        bool customRespaced = false;
         if (gState.mode == AppMode::PERSONALIZADO) {
             ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
             if (hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
                 LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_NVS_CUSTOM_RESPACED);
                 respaceCustomSlots(cs);
+                customRespaced = true;
             }
+        }
+        if (!_inSetup && !modeChanged && !suspCleared && !customRespaced) {
+            goMenu(MenuID::PROG);
+            return;
         }
         flagConfigChanged();
         if (!_inSetup) {
@@ -539,6 +548,10 @@ void UI::dispatchAction(const char* action) {
     }
 
     if (!strcmp(action, "cancel_susp")) {
+        if (gState.rtc_valid && gState.suspended) {
+            const uint32_t supUntil = (gState.suspended_until > 0) ? gState.suspended_until : gState.now.unix;
+            scheduler.markSlotsSuppressedUntil(gState.now.unix, supUntil);
+        }
         gState.suspended = false;
         gState.suspended_until = 0;
         LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_CANCELED);

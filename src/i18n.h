@@ -193,7 +193,7 @@
 #define TXT_MB_BL_2M "%s  2 minutes"
 #define TXT_MB_BL_5M "%s  5 minutes"
 #define TXT_MB_BL_ALWAYS "%s  Always"
-#define TXT_ACT_CONFIRM_GEN_WATERING "confirm:Start watering with|current params?|main|general"
+#define TXT_ACT_CONFIRM_GEN_WATERING "confirm:Start watering with|current params?|manual|general"
 #define TXT_ACT_CONFIRM_RESET "confirm:Erase ALL|settings?|def_avancado|reset"
 #define TXT_ACT_CONFIRM_TEST_ALL "confirm:Test all|zones, %ds each?|testes|test_all"
 #define TXT_ACT_CONFIRM_TEST_ZONE "confirm:Activate Z%d %s|for %d seconds?|testes|test_%d"
@@ -394,7 +394,7 @@
 #define TXT_MB_BL_2M "%s  2 minutos"
 #define TXT_MB_BL_5M "%s  5 minutos"
 #define TXT_MB_BL_ALWAYS "%s  Sempre"
-#define TXT_ACT_CONFIRM_GEN_WATERING "confirm:Iniciar rega com|params. atuais?|main|general"
+#define TXT_ACT_CONFIRM_GEN_WATERING "confirm:Iniciar rega com|params. atuais?|manual|general"
 #define TXT_ACT_CONFIRM_RESET "confirm:Apagar TODAS as|definicoes?|def_avancado|reset"
 #define TXT_ACT_CONFIRM_TEST_ALL "confirm:Testar todas as|zonas, %ds cada?|testes|test_all"
 #define TXT_ACT_CONFIRM_TEST_ZONE "confirm:Ativar Z%d %s|por %d segundos?|testes|test_%d"
@@ -608,6 +608,8 @@
 #define TXT_TERM_WIPE_FAIL "Error: Failed to clear watering history."
 #define TXT_TERM_ERR_CLEAR_HIST_ARGS                                           \
   "Error: Invalid argument. Usage: clear_history [force]"
+#define TXT_TERM_ERR_NO_ARGS                                                   \
+  "Error: This command does not accept arguments."
 #define TXT_TERM_ERR_CLEAR_ACTIVE                                              \
   "Error: Cannot clear history while watering is active. Stop watering first."
 #define TXT_TERM_REBOOT "Restarting Lawn & Order controller..."
@@ -989,6 +991,8 @@
 #define TXT_TERM_WIPE_FAIL "Erro: Falha ao apagar o historico de regas."
 #define TXT_TERM_ERR_CLEAR_HIST_ARGS                                           \
   "Erro: Argumento invalido. Use: clear_history [force]"
+#define TXT_TERM_ERR_NO_ARGS                                                   \
+  "Erro: Este comando nao aceita argumentos."
 #define TXT_TERM_ERR_CLEAR_ACTIVE                                              \
   "Erro: Nao e possivel apagar historico enquanto a rega esta ativa. Pare a rega primeiro."
 #define TXT_TERM_REBOOT "A reiniciar o controlador Lawn & Order..."

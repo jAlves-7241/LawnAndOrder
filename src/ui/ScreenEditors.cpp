@@ -406,6 +406,10 @@ void ScreenTimeEdit::handleClick(UI& ui) {
         // Validar sobreposições antes de guardar
         uint8_t old_h = cs.slots[_teCycleIdx].hour;
         uint8_t old_m = cs.slots[_teCycleIdx].minute;
+        if (_teHour == old_h && _teMin == old_m) {
+            ui.goMenu(_backMenu);
+            return;
+        }
         cs.slots[_teCycleIdx].hour = _teHour;
         cs.slots[_teCycleIdx].minute = _teMin;
 

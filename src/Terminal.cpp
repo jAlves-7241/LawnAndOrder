@@ -654,7 +654,11 @@ void Terminal::_processCommand(char *cmd) {
 // Command Handlers
 // ═════════════════════════════════════════════════════════
 
-void Terminal::_cmdHelp(char* /*args*/) {
+void Terminal::_cmdHelp(char* args) {
+    if (args && *args != '\0') {
+        Serial.println(TXT_TERM_ERR_NO_ARGS);
+        return;
+    }
     Serial.println(
         "======================================================================");
     Serial.println(TXT_TERM_WELCOME_HDR);
@@ -675,7 +679,11 @@ void Terminal::_cmdHelp(char* /*args*/) {
         "======================================================================");
 }
 
-void Terminal::_cmdStatus(char* /*args*/) {
+void Terminal::_cmdStatus(char* args) {
+    if (args && *args != '\0') {
+        Serial.println(TXT_TERM_ERR_NO_ARGS);
+        return;
+    }
     Serial.println(TXT_SYS_STATUS_HDR);
 
     // 0. Firmware & Uptime
@@ -910,7 +918,11 @@ void Terminal::_cmdSetTime(char *args) {
     }
 }
 
-void Terminal::_cmdExportConfig(char* /*args*/) {
+void Terminal::_cmdExportConfig(char* args) {
+    if (args && *args != '\0') {
+        Serial.println(TXT_TERM_ERR_NO_ARGS);
+        return;
+    }
     char hexStr[sizeof(AppConfigBlob) * 2 + 1];
     storage.exportConfigHex(hexStr, sizeof(hexStr));
 
@@ -946,7 +958,11 @@ void Terminal::_cmdImportConfig(char *args) {
     }
 }
 
-void Terminal::_cmdExportHistory(char* /*args*/) {
+void Terminal::_cmdExportHistory(char* args) {
+    if (args && *args != '\0') {
+        Serial.println(TXT_TERM_ERR_NO_ARGS);
+        return;
+    }
     if (!history.isReady()) {
         LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_NOT_READY);
         Serial.println(TXT_TERM_HIST_UNAVAIL);
@@ -993,7 +1009,11 @@ void Terminal::_cmdClearHistory(char* args) {
     _pendingClearAtMs = millis();
 }
 
-void Terminal::_cmdReboot(char* /*args*/) {
+void Terminal::_cmdReboot(char* args) {
+    if (args && *args != '\0') {
+        Serial.println(TXT_TERM_ERR_NO_ARGS);
+        return;
+    }
     LOG_I(TXT_LOG_TAG_TERM, TXT_LOG_TERM_REBOOT);
     wateringCtrl.deenergizeRelays();
     wateringCtrl.flushPendingRecoveryClear();
@@ -1012,7 +1032,11 @@ void Terminal::_cmdReboot(char* /*args*/) {
     ESP.restart();
 }
 
-void Terminal::_cmdI2cScan(char* /*args*/) {
+void Terminal::_cmdI2cScan(char* args) {
+    if (args && *args != '\0') {
+        Serial.println(TXT_TERM_ERR_NO_ARGS);
+        return;
+    }
     if (gState.watering.active) {
         LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_SCAN_ACTIVE);
         Serial.println(TXT_TERM_ERR_I2C_ACTIVE);
@@ -1035,7 +1059,11 @@ void Terminal::_cmdI2cScan(char* /*args*/) {
     }
 }
 
-void Terminal::_cmdStop(char* /*args*/) {
+void Terminal::_cmdStop(char* args) {
+    if (args && *args != '\0') {
+        Serial.println(TXT_TERM_ERR_NO_ARGS);
+        return;
+    }
     if (gState.watering.active) {
         wateringCtrl.stop();
         Serial.println(TXT_TERM_STOP_OK);
