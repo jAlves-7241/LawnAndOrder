@@ -733,7 +733,9 @@ void Terminal::_cmdStatus(char* /*args*/) {
         }
     }
 
-    if (gState.suspended) {
+    if (gState.mode == AppMode::DESATIVADO) {
+        Serial.println(TXT_TERM_STAT_INACTIVE);
+    } else if (gState.suspended) {
         if (gState.rtc_valid) {
             uint32_t remaining = (gState.suspended_until > gState.now.unix)
                                      ? (gState.suspended_until - gState.now.unix)
@@ -745,8 +747,6 @@ void Terminal::_cmdStatus(char* /*args*/) {
         } else {
             Serial.println(TXT_TERM_STAT_SUSP_NO_RTC);
         }
-    } else if (gState.mode == AppMode::DESATIVADO) {
-        Serial.println(TXT_TERM_STAT_INACTIVE);
     } else if (!gState.rtc_valid) {
         Serial.println(TXT_TERM_STAT_AWAIT_RTC);
     } else if (!gState.setup_done) {

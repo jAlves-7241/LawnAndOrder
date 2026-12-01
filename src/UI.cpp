@@ -276,12 +276,12 @@ bool UI::executeConfirmed(const char* tag) {
     if (!strcmp(tag, "reset")) {
         LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_RESET);
         wateringCtrl.stop();
-        history.clear(true, false);
         if (!storage.clear()) {
             _screenInfo.setup(TXT_ERR_TITLE, TXT_IDLE_NVS_ERR, "", "", MenuID::DEF_AVANCADO);
             changeScreen(&_screenInfo);
             return true;
         }
+        history.clear(true, false);
         Serial.flush();   // Garantir que logs pendentes no buffer UART são transmitidos
         delay(50);
         ESP.restart();
@@ -450,6 +450,10 @@ void UI::dispatchAction(const char* action) {
         if (!strcmp(type, "custom")) {
             _screenDurPick.setup(gState.custom_dur_min > 0 ? gState.custom_dur_min : 5, DurContext::CUSTOM_RUN, 0, MenuID::CUSTOM_ZONAS);
         } else if (!strcmp(type, "suspend")) {
+            if (gState.mode == AppMode::DESATIVADO) {
+                goMenu(MenuID::PROG);
+                return;
+            }
             _screenDurPick.setup(SUSPEND_DEFAULT_DAYS, DurContext::SUSPEND, 0, MenuID::PROG);
         } else if (!strcmp(type, "freq")) {
             ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];

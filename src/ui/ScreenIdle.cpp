@@ -158,13 +158,13 @@ void ScreenIdle::fullRender(UI& ui) {
             warnLine = ui.getDisplay().cx(b1, TXT_IDLE_RTC_BAT);
         } else if (!rtcPresent) {
             warnLine = ui.getDisplay().cx(b1, TXT_IDLE_RTC_MISSING);
+        } else if (nvsSaveErr) {
+            warnLine = ui.getDisplay().cx(b1, TXT_IDLE_NVS_ERR);
         } else if (skippedSlot) {
             char sstr[LCD_COLS + 1];
             snprintf(sstr, sizeof(sstr), TXT_IDLE_SKIPPED_FMT,
                      (int)_lastSkippedHour, (int)_lastSkippedMin);
             warnLine = ui.getDisplay().cx(b1, sstr);
-        } else if (nvsSaveErr) {
-            warnLine = ui.getDisplay().cx(b1, TXT_IDLE_NVS_ERR);
         }
 
         const char* lastLine = "";
@@ -183,10 +183,10 @@ void ScreenIdle::fullRender(UI& ui) {
 
         if (!gState.rtc_valid) {
             ui.getDisplay().setRows(b0, warnLine, lastLine, ui.getDisplay().cx(b3, TXT_IDLE_SET_TIME));
-        } else if (gState.suspended) {
-            ui.getDisplay().setRows(b0, warnLine, lastLine, ui.getDisplay().cx(b3, TXT_IDLE_SUSPENDED));
         } else if (gState.mode == AppMode::DESATIVADO) {
             ui.getDisplay().setRows(b0, warnLine, lastLine, ui.getDisplay().cx(b3, TXT_IDLE_DISABLED));
+        } else if (gState.suspended) {
+            ui.getDisplay().setRows(b0, warnLine, lastLine, ui.getDisplay().cx(b3, TXT_IDLE_SUSPENDED));
         } else if (!hasZones) {
             ui.getDisplay().setRows(b0, warnLine, lastLine, ui.getDisplay().cx(b3, TXT_NO_ACTIVE_ZONES));
         } else {

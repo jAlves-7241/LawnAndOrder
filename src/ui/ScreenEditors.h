@@ -44,7 +44,7 @@ private:
     uint8_t  _deDay = 1;
     uint8_t  _deMonth = 1;
     uint16_t _deYear = 2026;
-    uint8_t  _deField = 0;  // 0 = day, 1 = month, 2 = year
+    uint8_t  _deField = 0;  // 0 = year, 1 = month, 2 = day
     MenuID _backMenu = MenuID::MAIN;
 };
 

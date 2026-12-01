@@ -1321,6 +1321,20 @@ static void test_terminal_reboot_flushes_pending_recovery_clear_and_status(void)
     wateringCtrl = WateringController();
     wateringCtrl.begin();
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // Finding #18: Terminal status reports INACTIVE (Disabled) when mode == DESATIVADO
+    // even if gState.suspended was somehow set.
+    gState.rtc_valid = true;
+    gState.mode = AppMode::DESATIVADO;
+    gState.suspended = true;
+    gState.suspended_until = gState.now.unix + 3600UL;
+    Serial.reset();
+    Serial.feedInput("status\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_INACTIVE) != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("SUSPENDED") == std::string::npos);
+    gState.suspended = false;
+    gState.suspended_until = 0;
 }
 
 };

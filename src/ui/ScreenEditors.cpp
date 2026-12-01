@@ -135,7 +135,7 @@ void ScreenDurPick::handleClick(UI& ui) {
     }
 
     if (_durContext == DurContext::SUSPEND) {
-        if (_durValue == 0) {
+        if (_durValue == 0 || gState.mode == AppMode::DESATIVADO) {
             ui.goMenu(_backMenu);
             return;
         }
@@ -222,7 +222,7 @@ void ScreenDateEdit::setup(MenuID backMenu) {
     _deDay   = gState.rtc_valid ? gState.now.day : 1;
     _deMonth = gState.rtc_valid ? gState.now.month : 1;
     _deYear  = gState.rtc_valid ? gState.now.year : 2026;
-    _deField = 0; // começar no dia
+    _deField = 0; // começar no ano (Ano -> Mes -> Dia) para evitar clamp prematuro do dia
     _backMenu = backMenu;
 }
 
@@ -237,26 +237,26 @@ void ScreenDateEdit::onEnter(UI& ui) {
 
 void ScreenDateEdit::handleRotation(UI& ui, int8_t dir) {
     if (_deField == 0) {
+        int y = (int)_deYear + dir;
+        while (y < DATE_YEAR_MIN) y += DATE_YEAR_SPAN;
+        while (y > DATE_YEAR_MAX) y -= DATE_YEAR_SPAN;
+        _deYear = (uint16_t)y;
         uint8_t max_days = daysInMonth(_deYear, _deMonth);
-        if (max_days == 0) max_days = 31;
-        int d = (int)_deDay + dir;
-        while (d < 1) d += max_days;
-        while (d > max_days) d -= max_days;
-        _deDay = (uint8_t)d;
+        if (max_days > 0 && _deDay > max_days) _deDay = max_days;
     } else if (_deField == 1) {
         int m = (int)_deMonth + dir;
         while (m < 1) m += 12;
         while (m > 12) m -= 12;
         _deMonth = (uint8_t)m;
         uint8_t max_days = daysInMonth(_deYear, _deMonth);
-        if (_deDay > max_days) _deDay = max_days;
+        if (max_days > 0 && _deDay > max_days) _deDay = max_days;
     } else {
-        int y = (int)_deYear + dir;
-        while (y < DATE_YEAR_MIN) y += DATE_YEAR_SPAN;
-        while (y > DATE_YEAR_MAX) y -= DATE_YEAR_SPAN;
-        _deYear = (uint16_t)y;
         uint8_t max_days = daysInMonth(_deYear, _deMonth);
-        if (_deDay > max_days) _deDay = max_days;
+        if (max_days == 0) max_days = 31;
+        int d = (int)_deDay + dir;
+        while (d < 1) d += max_days;
+        while (d > max_days) d -= max_days;
+        _deDay = (uint8_t)d;
     }
     render(ui);
 }
@@ -278,17 +278,17 @@ void ScreenDateEdit::render(UI& ui) {
     ui.getDisplay().hdr(hbuf, TXT_DATETIME);
 
     char vstr[21];
-    if (_deField == 0) snprintf(vstr, sizeof(vstr), "[%02d] / %02d / %04d", _deDay, _deMonth, _deYear);
+    if (_deField == 0) snprintf(vstr, sizeof(vstr), " %02d / %02d /[%04d]", _deDay, _deMonth, _deYear);
     else if (_deField == 1) snprintf(vstr, sizeof(vstr), " %02d /[%02d]/ %04d", _deDay, _deMonth, _deYear);
-    else snprintf(vstr, sizeof(vstr), " %02d / %02d /[%04d]", _deDay, _deMonth, _deYear);
+    else snprintf(vstr, sizeof(vstr), "[%02d] / %02d / %04d", _deDay, _deMonth, _deYear);
     ui.getDisplay().cx(vbuf, vstr);
 
-    if (_deField == 0) ui.getDisplay().cx(fbuf, TXT_CHOOSE_DAY);
+    if (_deField == 0) ui.getDisplay().cx(fbuf, TXT_CHOOSE_YEAR);
     else if (_deField == 1) ui.getDisplay().cx(fbuf, TXT_CHOOSE_MONTH);
-    else ui.getDisplay().cx(fbuf, TXT_CHOOSE_YEAR);
+    else ui.getDisplay().cx(fbuf, TXT_CHOOSE_DAY);
 
     if (_deField == 0) ui.getDisplay().cx(hintbuf, TXT_CLICK_FOR_MONTH);
-    else if (_deField == 1) ui.getDisplay().cx(hintbuf, TXT_CLICK_FOR_YEAR);
+    else if (_deField == 1) ui.getDisplay().cx(hintbuf, TXT_CLICK_FOR_DAY);
     else ui.getDisplay().cx(hintbuf, TXT_CLICK_FOR_HOUR);
 
     ui.getDisplay().setRows(hbuf, vbuf, fbuf, hintbuf);

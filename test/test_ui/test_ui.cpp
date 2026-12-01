@@ -986,6 +986,7 @@ static void test_ui_suspend_clamps_to_max_valid_unix(void) {
     // SUSPEND clamps suspended_until to UNIX_MAX_VALID (4102444799UL) near 2099-12-31
     gState.setup_done = true;
     gState.rtc_valid = true;
+    gState.mode = AppMode::MEDIO;
     gState.now = { 2099, 12, 30, 12, 0, 0, 3, DateTime(2099, 12, 30, 12, 0, 0).unixtime() };
     testUi.begin();
     testUi.getScreenDurPick().setup(10, DurContext::SUSPEND, 0, MenuID::PROG);
@@ -1031,6 +1032,7 @@ static void test_ui_menu_live_refresh_clamps_offset_and_updates_prog(void) {
     TEST_ASSERT_EQUAL_UINT8(1, testUi.getScreenMenu()._off);
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(3), TXT_BACK) != nullptr);
 
+    gState.mode = AppMode::MEDIO;
     gState.suspended = true;
     testUi.goMenu(MenuID::PROG);
     gState.suspended = false;
@@ -1875,7 +1877,7 @@ static void test_ui_custom_backlight_label_and_date_edit_zero_month_guard(void) 
     ScreenDateEdit& de = testUi.getScreenDateEdit();
     de.setup(MenuID::DEF);
     de._deMonth = 0;
-    de._deField = 0;
+    de._deField = 2; // Day field (Y -> M -> D order)
     de._deDay = 1;
     de.handleRotation(testUi, -1);
     TEST_ASSERT_EQUAL_UINT8(31, de._deDay);
@@ -1902,16 +1904,22 @@ static void test_ui_confirm_same_tick_rotate_click_and_reset_nvs_fail(void) {
     advanceMockMillis(DEBOUNCE_MS + 10);
     testUi.update();
 
-    // 2. Confirming reset when storage.clear() fails surfaces error instead of silently rebooting
+    // 2. Confirming reset when storage.clear() fails surfaces error, does not reboot,
+    //    AND preserves LittleFS history (Finding #7: never wipe history before NVS clear succeeds!)
+    HistoryEntry keepEntry = { 2026, 6, 14, 8, 30, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(keepEntry);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
     Preferences::writeFail = true;
     simulateClick(testUi);
     TEST_ASSERT_FALSE(ESP.rebooted);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    TEST_ASSERT_TRUE(LittleFS.exists(HISTORY_FILE));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(0), TXT_ERR_TITLE) != nullptr);
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) != nullptr);
     Preferences::writeFail = false;
 
-    // 3. Successful reset skips redundant hblob NVS write and triggers restart
+    // 3. Successful reset wipes history + NVS, skips redundant hblob write, and triggers restart
     testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, "reset");
     testUi.changeScreen(&testUi.getScreenConfirm());
     advanceMockMillis(400UL);
@@ -1919,7 +1927,130 @@ static void test_ui_confirm_same_tick_rotate_click_and_reset_nvs_fail(void) {
     TEST_ASSERT_TRUE(testUi.getScreenConfirm()._selectionOk);
     simulateClick(testUi);
     TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
     TEST_ASSERT_FALSE(storage.hasHistoryData());
+}
+
+static void test_ui_date_edit_ymd_single_pass_leap_day_and_day_31(void) {
+    initUiIdleFixture();
+
+    // 1. Finding #4: starting from default 01/01/2026 (!rtc_valid), enter leap day 29/02/2028
+    //    in a single pass (Year -> Month -> Day).
+    gState.rtc_valid = false;
+    ScreenDateEdit& de = testUi.getScreenDateEdit();
+    de.setup(MenuID::DEF);
+    testUi.changeScreen(&de);
+    TEST_ASSERT_EQUAL_UINT8(0, de._deField); // starts on Year
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(2), TXT_CHOOSE_YEAR) != nullptr);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(3), TXT_CLICK_FOR_MONTH) != nullptr);
+
+    simulateRotate(testUi, 2); // Year: 2026 -> 2028
+    TEST_ASSERT_EQUAL_UINT16(2028, de._deYear);
+    simulateClick(testUi);     // Year -> Month
+    TEST_ASSERT_EQUAL_UINT8(1, de._deField);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(2), TXT_CHOOSE_MONTH) != nullptr);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(3), TXT_CLICK_FOR_DAY) != nullptr);
+
+    simulateRotate(testUi, 1); // Month: 1 -> 2 (Feb)
+    TEST_ASSERT_EQUAL_UINT8(2, de._deMonth);
+    simulateClick(testUi);     // Month -> Day
+    TEST_ASSERT_EQUAL_UINT8(2, de._deField);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(2), TXT_CHOOSE_DAY) != nullptr);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(3), TXT_CLICK_FOR_HOUR) != nullptr);
+
+    simulateRotate(testUi, -1); // Day: 1 wraps to 29 (leap year Feb 2028!)
+    TEST_ASSERT_EQUAL_UINT8(29, de._deDay);
+    simulateClick(testUi);      // commits to TimeEdit with 2028-02-29
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenTimeEdit(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL_UINT16(2028, testUi.getDateEditYear());
+    TEST_ASSERT_EQUAL_UINT8(2, testUi.getDateEditMonth());
+    TEST_ASSERT_EQUAL_UINT8(29, testUi.getDateEditDay());
+
+    // 2. Starting from February (15/02/2026), enter 31/03/2026 in a single pass
+    gState.rtc_valid = true;
+    rtclock.set(2026, 2, 15, 10, 0, 0);
+    de.setup(MenuID::DEF);
+    testUi.changeScreen(&de);
+    simulateClick(testUi);      // keep Year 2026 -> Month
+    simulateRotate(testUi, 1);  // Month: 2 -> 3 (Mar)
+    simulateClick(testUi);      // Month -> Day
+    simulateRotate(testUi, 16); // Day: 15 -> 31
+    TEST_ASSERT_EQUAL_UINT8(31, de._deDay);
+    simulateClick(testUi);
+    TEST_ASSERT_EQUAL_UINT16(2026, testUi.getDateEditYear());
+    TEST_ASSERT_EQUAL_UINT8(3, testUi.getDateEditMonth());
+    TEST_ASSERT_EQUAL_UINT8(31, testUi.getDateEditDay());
+}
+
+static void test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards(void) {
+    initUiIdleFixture();
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    // 1. Finding #9: nvsSaveErr must take priority over informational skippedSlot on ScreenIdle Row 1
+    scheduler._hasSkippedSlot = true;
+    scheduler._skippedHour = 8;
+    scheduler._skippedMin = 0;
+    testUi.goIdle();
+    testUi.update();
+    char expectedSkipped[LCD_COLS + 1];
+    snprintf(expectedSkipped, sizeof(expectedSkipped), TXT_IDLE_SKIPPED_FMT, 8, 0);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), expectedSkipped) != nullptr);
+
+    Preferences::writeFail = true;
+    TEST_ASSERT_FALSE(storage.save());
+    advanceMockMillis(5000UL);
+    storage.update(); // arms hasPersistentSaveError()
+    TEST_ASSERT_TRUE(storage.hasPersistentSaveError());
+    testUi.update();
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) != nullptr);
+
+    // Once NVS recovers, skippedSlot becomes visible again
+    Preferences::writeFail = false;
+    advanceMockMillis(30000UL);
+    storage.update();
+    TEST_ASSERT_FALSE(storage.hasPersistentSaveError());
+    testUi.update();
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), expectedSkipped) != nullptr);
+
+    // 2. Finding #18: MenuID::PROG omits TXT_MB_SUSPEND when mode == DESATIVADO (keeps RESUME if suspended)
+    gState.mode = AppMode::DESATIVADO;
+    gState.suspended = false;
+    MenuItem items[MenuBuilder::MAX_ITEMS] = {};
+    uint8_t count = 0;
+    MenuBuilder::build(MenuID::PROG, items, count);
+    bool hasSuspend = false, hasResume = false;
+    for (uint8_t i = 0; i < count; i++) {
+        if (strcmp(items[i].action, "dur_pick:suspend") == 0) hasSuspend = true;
+        if (strcmp(items[i].action, "cancel_susp") == 0) hasResume = true;
+    }
+    TEST_ASSERT_FALSE(hasSuspend);
+    TEST_ASSERT_FALSE(hasResume);
+
+    // Direct dispatch of dur_pick:suspend or ScreenDurPick(SUSPEND) while DESATIVADO refuses to suspend
+    testUi.dispatchAction("dur_pick:suspend");
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::PROG, testUi.getScreenMenu()._mid);
+    testUi.getScreenDurPick().setup(3, DurContext::SUSPEND, 0, MenuID::PROG);
+    testUi.changeScreen(&testUi.getScreenDurPick());
+    simulateClick(testUi);
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_EQUAL_UINT32(0UL, gState.suspended_until);
+
+    // If gState.suspended is somehow already true while DESATIVADO:
+    // PROG still offers cancel_susp (RESUME) and ScreenIdle still reports DESATIVADO (not Suspended)
+    gState.suspended = true;
+    MenuBuilder::build(MenuID::PROG, items, count);
+    hasResume = false;
+    for (uint8_t i = 0; i < count; i++) {
+        if (strcmp(items[i].action, "cancel_susp") == 0) hasResume = true;
+    }
+    TEST_ASSERT_TRUE(hasResume);
+    testUi.goIdle();
+    testUi.update();
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(3), TXT_IDLE_DISABLED) != nullptr);
+    gState.suspended = false;
 }
 
 };
@@ -2016,5 +2147,7 @@ int main(void) {
     RUN_UT(test_ui_setup_completion_saves_immediately_despite_pending_backup_and_idle_nvs_err);
     RUN_UT(test_ui_custom_backlight_label_and_date_edit_zero_month_guard);
     RUN_UT(test_ui_confirm_same_tick_rotate_click_and_reset_nvs_fail);
+    RUN_UT(test_ui_date_edit_ymd_single_pass_leap_day_and_day_31);
+    RUN_UT(test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards);
     return UNITY_END();
 }

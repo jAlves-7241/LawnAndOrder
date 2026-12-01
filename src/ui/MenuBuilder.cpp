@@ -83,7 +83,7 @@ void MenuBuilder::build(MenuID mid, MenuItem* items, uint8_t& itemCount) {
         add_item(TXT_CONFIG_ZONES, "go:cfgz");
         if (gState.suspended)
             add_item(TXT_MB_RESUME, "cancel_susp");
-        else
+        else if (gState.mode != AppMode::DESATIVADO)
             add_item(TXT_MB_SUSPEND, "dur_pick:suspend");
         add_item(TXT_BACK,        "go:main");
         break;
