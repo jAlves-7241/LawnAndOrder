@@ -1542,7 +1542,7 @@ static void test_history_rotation_preserves_duplicate_newline_in_merge_and_fallb
     TEST_ASSERT_FALSE(history.isRotating());
 
     // Both the original tail copy AND the newly appended dupEntry must exist at the tail of HISTORY_FILE
-    char tail[4][64] = {};
+    char tail[4][HIST_CANON_BUF] = {};
     uint8_t tailCount = history._readTailLines(tail, 4);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT8(2, tailCount);
     TEST_ASSERT_EQUAL_STRING(dupLine.c_str(), tail[tailCount - 1]);
@@ -1641,6 +1641,114 @@ static void test_history_reboot_flush_reclaims_tmp_before_journaling_and_skips_d
     TEST_ASSERT_TRUE(LittleFS.files["/hist_pend.txt"].find("2026-06-20T09:00,M,12,0,0,0") != std::string::npos);
 }
 
+static void test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_export_and_rot_backoff(void) {
+    // 1. [H-4] Partial replay of >8 pending entries deduplicates leading prefix without duplicating entries 1..5
+    history.clear();
+    std::string hist;
+    std::string pend;
+    for (int i = 1; i <= 5; i++) {
+        char buf[40];
+        snprintf(buf, sizeof(buf), "2026-08-%02dT08:00,A,5,0,0,0\r\n", i);
+        hist += buf;
+        pend += buf;
+    }
+    for (int i = 6; i <= 10; i++) {
+        char buf[40];
+        snprintf(buf, sizeof(buf), "2026-08-%02dT08:00,A,5,0,0,0\r\n", i);
+        pend += buf;
+    }
+    LittleFS.files[HISTORY_FILE] = hist;
+    LittleFS.files["/hist_pend.txt"] = pend;
+    TEST_ASSERT_TRUE(history.begin());
+    TEST_ASSERT_EQUAL_UINT16(10, history.entryCount());
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_pend.txt"));
+
+    // 2. [H-4] Rotation merge with >8 prior pending entries already in HISTORY_FILE + newLine (_rotPendingInFile=true)
+    history.clear();
+    std::string base;
+    std::string priorPend;
+    for (int i = 0; i < HISTORY_MAX_ENTRIES - 9; i++) {
+        base += "2026-06-01T08:00,A,1,0,0,0\r\n";
+    }
+    for (int i = 1; i <= 9; i++) {
+        char buf[40];
+        snprintf(buf, sizeof(buf), "2026-09-%02dT08:00,M,3,0,0,0\r\n", i);
+        base += buf;
+        priorPend += buf;
+    }
+    LittleFS.files[HISTORY_FILE] = base;
+    LittleFS.files["/hist_pend.txt"] = priorPend;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+
+    HistoryEntry newest = { 2026, 9, 20, 8, 0, { 7, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(newest);
+    TEST_ASSERT_TRUE(history.isRotating());
+    int guard = 500;
+    while (history.isRotating() && guard-- > 0) history.update();
+    TEST_ASSERT_FALSE(history.isRotating());
+    // Must not duplicate the 9 prior pending entries!
+    const std::string& rotated = LittleFS.files[HISTORY_FILE];
+    size_t pos1 = rotated.find("2026-09-01T08:00,M,3,0,0,0");
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, pos1);
+    TEST_ASSERT_EQUAL(std::string::npos, rotated.find("2026-09-01T08:00,M,3,0,0,0", pos1 + 1));
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, rotated.find("2026-09-20T08:00,M,7,0,0,0"));
+
+    // 3. [M-6] Scrubbing corrupt lines during rotation resyncs RAM/NVS cache so _cacheCount <= _lineCount
+    history.clear();
+    HistoryEntry seed = { 2026, 10, 1, 8, 0, { 4, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(seed);
+    history.record(seed);
+    history.record(seed);
+    TEST_ASSERT_EQUAL_UINT8(3, history._cacheCount);
+    std::string corruptOnly;
+    for (int i = 0; i < HISTORY_MAX_ENTRIES; i++) corruptOnly += "CORRUPT_LINE\r\n";
+    LittleFS.files[HISTORY_FILE] = corruptOnly;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    HistoryEntry afterCorrupt = { 2026, 10, 2, 9, 0, { 6, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(afterCorrupt);
+    guard = 500;
+    while (history.isRotating() && guard-- > 0) history.update();
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    TEST_ASSERT_EQUAL_UINT8(1, history._cacheCount);
+
+    // 4. [M-5] Export emits canonical normalized 6-column CSV even for clamped/partial legacy lines
+    history.clear();
+    LittleFS.files[HISTORY_FILE] = "2026-05-10T10:30,M,-5,999,20,0\r\n2026-05-11T08:00,A,10\r\n";
+    history._lineCount = 2;
+    Serial.reset();
+    TEST_ASSERT_TRUE(history.startExport(false));
+    guard = 50;
+    while (history.isExporting() && guard-- > 0) history.update();
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, Serial.outputBuffer.find("2026-05-10T10:30,M,0,255,20,0"));
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, Serial.outputBuffer.find("2026-05-11T08:00,A,10,0,0,0"));
+
+    // 5. [M-7] Failed rotation activates backoff so immediate next record falls back without thrashing HIST_TMP_FILE
+    history.clear();
+    std::string full;
+    for (int i = 0; i < HISTORY_MAX_ENTRIES; i++) full += "2026-06-01T08:00,A,5,0,0,0\r\n";
+    LittleFS.files[HISTORY_FILE] = full;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    LittleFS.renameFail = true;
+    HistoryEntry r1 = { 2026, 10, 5, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(r1);
+    guard = 500;
+    while (history.isRotating() && guard-- > 0) history.update();
+    LittleFS.renameFail = false;
+    TEST_ASSERT_EQUAL_UINT8(1, history._rotFailAttempts);
+    // Immediate next record within 60 s backoff skips temp rotation and appends directly
+    HistoryEntry r2 = { 2026, 10, 6, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(r2);
+    TEST_ASSERT_FALSE(history.isRotating());
+    // After 60 s backoff elapses, rotation resumes normally
+    advanceMockMillis(60000UL);
+    HistoryEntry r3 = { 2026, 10, 7, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(r3);
+    TEST_ASSERT_TRUE(history.isRotating());
+    guard = 500;
+    while (history.isRotating() && guard-- > 0) history.update();
+    TEST_ASSERT_EQUAL_UINT8(0, history._rotFailAttempts);
+}
+
 };
 
 int main(void) {
@@ -1679,5 +1787,6 @@ int main(void) {
     RUN_UT(test_history_pending_buffered_enospc_and_populate_cache_zeroing);
     RUN_UT(test_history_rotation_preserves_duplicate_newline_in_merge_and_fallback);
     RUN_UT(test_history_reboot_flush_reclaims_tmp_before_journaling_and_skips_doomed_rotation);
+    RUN_UT(test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_export_and_rot_backoff);
     return UNITY_END();
 }

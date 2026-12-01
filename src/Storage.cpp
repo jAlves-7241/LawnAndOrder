@@ -35,8 +35,8 @@ static Preferences prefs;
 Storage storage;
 
 // ─────────────────────────────────────────────────────────
-void Storage::begin() {
-    if (_ready) return;
+bool Storage::begin() {
+    if (_ready) return true;
     _savePending = false;
     _saveErrorLogged = false;
     _saveRetryAttempts = 0;
@@ -58,6 +58,7 @@ void Storage::begin() {
     } else {
         LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_READY);
     }
+    return _ready;
 }
 
 uint16_t Storage::_crc16(const uint8_t* data, size_t len) {
@@ -523,8 +524,38 @@ bool Storage::_saveInternal(bool isRetry) {
 }
 
 void Storage::update() {
-    if (!_ready) return;
     uint32_t nowMs = millis();
+    if (!_ready) {
+        // Retry opening NVS namespace on backoff if a save or trigger write is pending
+        if (_savePending && (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
+            _lastSaveRetryMs = nowMs;
+            prefs.end();
+            _ready = prefs.begin(NVS_NS, false);
+            if (_ready) {
+                LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_READY);
+                if (!_saveInternal(true)) {
+                    if (_saveRetryAttempts < 255) _saveRetryAttempts++;
+                }
+            } else if (_saveRetryAttempts < 255) {
+                _saveRetryAttempts++;
+            }
+        }
+        if (!_ready && _triggersSavePending &&
+            (nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
+            _lastTriggersRetryMs = nowMs;
+            prefs.end();
+            _ready = prefs.begin(NVS_NS, false);
+            if (_ready) {
+                LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_READY);
+                if (!_saveLastTriggersInternal(true)) {
+                    if (_triggersRetryAttempts < 255) _triggersRetryAttempts++;
+                }
+            } else if (_triggersRetryAttempts < 255) {
+                _triggersRetryAttempts++;
+            }
+        }
+        if (!_ready) return;
+    }
     if (_savePending && (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
         _lastSaveRetryMs = nowMs;
         if (!_saveInternal(true)) {
@@ -903,12 +934,14 @@ bool Storage::importConfigHex(const char* hexIn) {
     const bool prevSavePending = _savePending;
     const bool prevSaveErrLogged = _saveErrorLogged;
     const uint8_t prevSaveRetries = _saveRetryAttempts;
+    const uint32_t prevLastSaveRetryMs = _lastSaveRetryMs;
     if (!save()) {
         gState = previousState;
         MODE_SCHEDULES[customMode] = previousCustomSchedule;
         _savePending = prevSavePending;
         _saveErrorLogged = prevSaveErrLogged;
         _saveRetryAttempts = prevSaveRetries;
+        _lastSaveRetryMs = prevLastSaveRetryMs;
         return false;
     }
 

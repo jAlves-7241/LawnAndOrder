@@ -5,6 +5,7 @@
 #include "config.h"
 
 const size_t LINE_BUF = 128;
+const size_t HIST_CANON_BUF = 40; // max canonical CSV line: "YYYY-MM-DDTHH:MM,M,255,255,255,255\0" (35 B)
 
 // ─────────────────────────────────────────────────────────
 // History
@@ -47,6 +48,8 @@ private:
     uint16_t _lineCount = 0;   // cached line count - avoids re-reading file on every record()
     uint32_t _lastMountRetryMs = 0;
     uint8_t  _mountRetryAttempts = 0;
+    uint32_t _lastRotFailMs = 0;
+    uint8_t  _rotFailAttempts = 0;
     uint32_t _revision = 0;
 
     enum class RotState { IDLE, COPYING, FINISHING };
@@ -98,13 +101,14 @@ private:
     static bool _writeCsvLine(File& f, const char* line);
     bool        _appendCsvLine(const char* line, uint32_t* outNewSize = nullptr) const;
     bool        _appendPendingLine(const char* line) const;
-    static void _scanPendingFile(File& pf, char pendLines[][64], uint8_t& pendCount,
-                                 char lastValidPend[64], uint16_t& totalValidPend, bool& outReadErr);
+    static void _scanPendingFile(File& pf, char pendLines[][HIST_CANON_BUF], uint8_t& pendCount,
+                                 char prevValidPend[HIST_CANON_BUF], char lastValidPend[HIST_CANON_BUF],
+                                 uint16_t& totalValidPend, bool& outReadErr);
     bool        _replayPendingToHistory(File& pf, int* outReplayed = nullptr,
                                         bool* outAlreadyPresent = nullptr,
                                         uint8_t keepLastCount = 0) const;
     void        _mergePendingIntoRotation(uint16_t& pendingWritten);
-    uint8_t     _readTailLines(char out[][64], uint8_t maxLines) const;
+    uint8_t     _readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines) const;
     uint16_t    _countLines() const;
     uint32_t    _fileSize(const char* path) const;
     uint32_t    _currentFileSize() const;

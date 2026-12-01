@@ -100,7 +100,7 @@ enum class ConfigLoadResult : uint8_t {
 class Storage {
 public:
     // Open NVS namespace. Call once in setup(), before load().
-    void begin();
+    bool begin();
 
     // Overwrite gState fields with values from NVS (reads cfg and cfg_b, picking newer valid copy).
     // If NVS is empty or both copies fail validation, gState is left unchanged (defaults).

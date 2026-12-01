@@ -863,6 +863,42 @@ static void test_rtclock_fallback_placeholder_respects_timezone_offset(void) {
     TEST_ASSERT_EQUAL_UINT8(expected.hour(), gState.now.hour);
 }
 
+static void test_rtclock_osf_out_of_range_bcd_begin_fallthrough_and_local_to_utc_clamp(void) {
+    // 1. [L-8] Valid BCD but out-of-range fields (month=0, day=39) under genuine OSF (0x80)
+    //    must report chip present + batteryLow (substituting 2000-01-01) instead of disconnected.
+    rtclock = RTClock();
+    rtclock._rtc.mockPresent = true;
+    rtclock._rtc.mockRawOverride = true;
+    rtclock._rtc.mockRawStatus = 0x80; // genuine OSF
+    uint8_t badCal[7] = { 0x00, 0x00, 0x00, 0x01, 0x39, 0x00, 0x26 }; // day=39, month=0
+    memcpy(rtclock._rtc.mockRawTime, badCal, 7);
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_TRUE(rtclock.isPresent());
+    TEST_ASSERT_TRUE(rtclock.isBatteryLow());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+
+    // 2. [L-7] begin() when _lostPower && wasValid with corrupted/invalid prevTime must NOT fall through
+    //    to commitUtc() and mark rtc_valid = true
+    rtclock = RTClock();
+    rtclock._rtc.mockPresent = true;
+    rtclock._rtc.adjust(DateTime(2000, 1, 1, 0, 0, 0));
+    rtclock._rtc.mockLostPower = true;
+    gState.rtc_valid = true;
+    gState.now = { 1999, 1, 1, 0, 0, 0, 5, 0 }; // invalid prevTime
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+
+    // 3. [L-9] localToUtc() does not underflow uint32_t on epoch-zero input, and refreshLocalTime()
+    //    guards UNIX_MAX_VALID
+    DateTime clamped = RTClock::localToUtc(DateTime(0UL));
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(86400UL, clamped.unixtime());
+
+    gState.now.unix = UNIX_MAX_VALID + 100UL;
+    gState.now.year = 2026;
+    rtclock.refreshLocalTime();
+    TEST_ASSERT_EQUAL_UINT16(2026, gState.now.year);
+}
+
 };
 
 int main(void) {
@@ -891,5 +927,6 @@ int main(void) {
     RUN_UT(test_rtclock_set_clears_consec_errors_and_update_osf_bounds);
     RUN_UT(test_rtclock_software_clock_clamps_at_2099_max_valid);
     RUN_UT(test_rtclock_fallback_placeholder_respects_timezone_offset);
+    RUN_UT(test_rtclock_osf_out_of_range_bcd_begin_fallthrough_and_local_to_utc_clamp);
     return UNITY_END();
 }

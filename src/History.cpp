@@ -14,8 +14,8 @@ static const char* HIST_TMP_FILE     = "/hist_tmp.csv";
 static const char* HIST_PENDING_FILE = "/hist_pend.txt";
 static const uint8_t PEND_DEDUP_MAX  = 8;
 
-static uint8_t _computePendingOverlap(const char pendLines[][64], uint8_t pendCount,
-                                      const char tailLines[][64], uint8_t tailCount,
+static uint8_t _computePendingOverlap(const char pendLines[][HIST_CANON_BUF], uint8_t pendCount,
+                                      const char tailLines[][HIST_CANON_BUF], uint8_t tailCount,
                                       uint8_t maxOverlap) {
     uint8_t maxOv = (pendCount < tailCount) ? pendCount : tailCount;
     if (maxOverlap < maxOv) maxOv = maxOverlap;
@@ -193,6 +193,8 @@ bool History::begin(bool formatOnFail) {
         _cacheCount = 0;
     } else {
         _mountRetryAttempts = 0;
+        _rotFailAttempts = 0;
+        _lastRotFailMs = 0;
         LittleFS.remove(HIST_TMP_FILE); // Clean up orphaned temp file from a crash
 
         // Replay any pending line(s) persisted right before a mid-rotation power loss
@@ -205,8 +207,8 @@ bool History::begin(bool formatOnFail) {
             pendFile.close();
             if (!replayOk) {
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
-            } else {
-                LittleFS.remove(HIST_PENDING_FILE);
+            } else if (!LittleFS.remove(HIST_PENDING_FILE)) {
+                LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
             }
             if (replayed > 0) {
                 replayedPending = true;
@@ -404,6 +406,7 @@ bool History::clear(bool forceFormat, bool persistNvs) {
 
     // Close active rotation/export streams before unlinking or formatting FS
     const bool wasRotating = (_rotState != RotState::IDLE);
+    const bool hadRamOnlyPending = (wasRotating && !_rotPendingInFile && _rotPendingLine[0] != '\0');
     if (wasRotating) {
         if (_rotSrc) _rotSrc.close();
         if (_rotDst) _rotDst.close();
@@ -438,6 +441,8 @@ bool History::clear(bool forceFormat, bool persistNvs) {
             return false;
         }
         _mountRetryAttempts = 0;
+        _rotFailAttempts = 0;
+        _lastRotFailMs = 0;
         LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FORMATTED);
     } else {
         bool unlinkFailed = false;
@@ -456,6 +461,11 @@ bool History::clear(bool forceFormat, bool persistNvs) {
         }
         if (unlinkFailed) {
             if (!forceFormat) {
+                // Preserve an in-RAM-only pending rotation line into HIST_PENDING_FILE
+                // if HISTORY_FILE survived the failed unlink so it is not silently lost.
+                if (hadRamOnlyPending && !historyRemoved) {
+                    _appendPendingLine(_rotPendingLine);
+                }
                 // Resync RAM and NVS cache with actual on-disk state whenever any unlink failed
                 // (e.g. HISTORY_FILE was removed before a secondary file removal failed).
                 _lineCount = _countLines();
@@ -488,6 +498,8 @@ bool History::clear(bool forceFormat, bool persistNvs) {
     _lineCount = 0;
     _cacheCount = 0;
     _rotCorruptLines = 0;
+    _rotFailAttempts = 0;
+    _lastRotFailMs = 0;
     _defHead = 0;
     _defTail = 0;
     _revision++;
@@ -592,26 +604,26 @@ bool History::_appendPendingLine(const char* line) const {
     return ok && (_fileSize(HIST_PENDING_FILE) >= priorPendSize + expectedBytes);
 }
 
-void History::_scanPendingFile(File& pf, char pendLines[][64], uint8_t& pendCount,
-                               char lastValidPend[64], uint16_t& totalValidPend,
-                               bool& outReadErr) {
+void History::_scanPendingFile(File& pf, char pendLines[][HIST_CANON_BUF], uint8_t& pendCount,
+                               char prevValidPend[HIST_CANON_BUF], char lastValidPend[HIST_CANON_BUF],
+                               uint16_t& totalValidPend, bool& outReadErr) {
     pendCount = 0;
     totalValidPend = 0;
+    prevValidPend[0] = '\0';
     lastValidPend[0] = '\0';
     outReadErr = false;
     _forEachTrimmedLine(pf, [&](char* p) {
         HistoryEntry tmp = {};
         if (_lineToEntry(p, tmp)) {
-            char canon[64];
-            if (strlen(p) < sizeof(canon)) {
-                strlcpy(canon, p, sizeof(canon));
-            } else {
-                _entryToLine(tmp, canon, sizeof(canon));
-            }
+            char canon[HIST_CANON_BUF];
+            _entryToLine(tmp, canon, sizeof(canon));
             if (pendCount < PEND_DEDUP_MAX) {
-                strlcpy(pendLines[pendCount++], canon, 64);
+                strlcpy(pendLines[pendCount++], canon, HIST_CANON_BUF);
             }
-            strlcpy(lastValidPend, canon, 64);
+            if (totalValidPend > 0) {
+                strlcpy(prevValidPend, lastValidPend, HIST_CANON_BUF);
+            }
+            strlcpy(lastValidPend, canon, HIST_CANON_BUF);
             if (totalValidPend < 0xFFFFU) totalValidPend++;
         }
     }, &outReadErr);
@@ -623,16 +635,17 @@ bool History::_replayPendingToHistory(File& pf, int* outReplayed,
     if (outReplayed) *outReplayed = 0;
     if (outAlreadyPresent) *outAlreadyPresent = false;
 
-    char pendLines[PEND_DEDUP_MAX][64] = {};
-    char lastValidPend[64] = {};
+    char pendLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
+    char prevValidPend[HIST_CANON_BUF] = {};
+    char lastValidPend[HIST_CANON_BUF] = {};
     uint8_t pendCount = 0;
     uint16_t totalValidPend = 0;
     bool scanReadErr = false;
-    _scanPendingFile(pf, pendLines, pendCount, lastValidPend, totalValidPend, scanReadErr);
+    _scanPendingFile(pf, pendLines, pendCount, prevValidPend, lastValidPend, totalValidPend, scanReadErr);
     if (scanReadErr) return false;
     if (totalValidPend == 0) return true;
 
-    char tailLines[PEND_DEDUP_MAX][64] = {};
+    char tailLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
     uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX);
 
     int replayed = 0;
@@ -656,15 +669,35 @@ bool History::_replayPendingToHistory(File& pf, int* outReplayed,
     } else if (keepLastCount == 0 && tailCount > 0 && strcmp(tailLines[tailCount - 1], lastValidPend) == 0) {
         if (outAlreadyPresent) *outAlreadyPresent = true;
     } else {
+        uint16_t skipValid = 0;
+        if (keepLastCount == 1 && totalValidPend >= 2 && tailCount > 0 &&
+            strcmp(tailLines[tailCount - 1], prevValidPend) == 0) {
+            skipValid = (uint16_t)(totalValidPend - 1U);
+        } else if (tailCount > 0 && totalValidPend > keepLastCount) {
+            const uint16_t dedupCap = (uint16_t)(totalValidPend - keepLastCount);
+            const uint8_t maxOv = (dedupCap < pendCount) ? (uint8_t)dedupCap : pendCount;
+            skipValid = _computePendingOverlap(pendLines, pendCount, tailLines, tailCount, maxOv);
+        }
+        if (skipValid > 0 && outAlreadyPresent) {
+            *outAlreadyPresent = true;
+        }
         bool replayReadErr = false;
         if (!pf.seek(0, SeekSet)) {
             ok = false;
         } else {
+            uint16_t validSeen = 0;
             _forEachTrimmedLine(pf, [&](char* p) {
                 if (!ok) return;
                 HistoryEntry tmp = {};
                 if (_lineToEntry(p, tmp)) {
-                    if (_appendCsvLine(p)) {
+                    if (validSeen < skipValid) {
+                        validSeen++;
+                        return;
+                    }
+                    validSeen++;
+                    char canon[HIST_CANON_BUF];
+                    _entryToLine(tmp, canon, sizeof(canon));
+                    if (_appendCsvLine(canon)) {
                         replayed++;
                     } else {
                         ok = false;
@@ -689,19 +722,20 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
         return;
     }
 
-    char pendLines[PEND_DEDUP_MAX][64] = {};
-    char lastValidPend[64] = {};
+    char pendLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
+    char prevValidPend[HIST_CANON_BUF] = {};
+    char lastValidPend[HIST_CANON_BUF] = {};
     uint8_t pendCount = 0;
     uint16_t totalValidPend = 0;
     bool pendReadErr = false;
-    _scanPendingFile(pf, pendLines, pendCount, lastValidPend, totalValidPend, pendReadErr);
+    _scanPendingFile(pf, pendLines, pendCount, prevValidPend, lastValidPend, totalValidPend, pendReadErr);
 
-    uint8_t priorOverlap = 0;
+    uint16_t priorOverlap = 0;
     bool priorAllPresent = false;
     if (!pendReadErr && totalValidPend > 0) {
         if (totalValidPend <= PEND_DEDUP_MAX) {
             if (_rotHadPriorPending && _rotCopied > 0) {
-                char tailLines[PEND_DEDUP_MAX][64] = {};
+                char tailLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
                 uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX);
                 // When _rotPendingInFile is true, the final entry is the newly appended newLine
                 // (never in HISTORY_FILE), so never consume it via tail-overlap deduplication.
@@ -713,7 +747,7 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
                                                           tailLines, tailCount, maxOv);
                 }
             }
-            for (uint8_t i = priorOverlap; i < pendCount; i++) {
+            for (uint8_t i = (uint8_t)priorOverlap; i < pendCount; i++) {
                 if (!_writeCsvLine(_rotDst, pendLines[i])) {
                     _rotWriteErr = true;
                     break;
@@ -722,11 +756,24 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
                 pendingWritten++;
             }
         } else {
-            if (_rotHadPriorPending && !_rotPendingInFile && _rotCopied > 0) {
-                char tailLines[PEND_DEDUP_MAX][64] = {};
+            if (_rotHadPriorPending && _rotCopied > 0) {
+                char tailLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
                 uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX);
-                if (tailCount > 0 && strcmp(tailLines[tailCount - 1], lastValidPend) == 0) {
+                if (!_rotPendingInFile && tailCount > 0 &&
+                    strcmp(tailLines[tailCount - 1], lastValidPend) == 0) {
                     priorAllPresent = true;
+                } else if (_rotPendingInFile && totalValidPend >= 2 && tailCount > 0 &&
+                           strcmp(tailLines[tailCount - 1], prevValidPend) == 0) {
+                    priorOverlap = (uint16_t)(totalValidPend - 1U);
+                } else if (tailCount > 0) {
+                    const uint16_t dedupCap = _rotPendingInFile
+                        ? (uint16_t)(totalValidPend - 1U) : totalValidPend;
+                    uint16_t maxOv16 = (_rotCopied < dedupCap) ? _rotCopied : dedupCap;
+                    if (maxOv16 > pendCount) maxOv16 = pendCount;
+                    if (maxOv16 > 0) {
+                        priorOverlap = _computePendingOverlap(pendLines, pendCount,
+                                                              tailLines, tailCount, (uint8_t)maxOv16);
+                    }
                 }
             }
             if (!priorAllPresent) {
@@ -734,14 +781,22 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
                 if (!pf.seek(0, SeekSet)) {
                     pendReadErr = true;
                 } else {
+                    uint16_t validSeen = 0;
                     _forEachTrimmedLine(pf, [&](char* p) {
                         if (_rotWriteErr) return;
                         HistoryEntry tmp = {};
                         if (_lineToEntry(p, tmp)) {
-                            if (!_writeCsvLine(_rotDst, p)) {
+                            if (validSeen < priorOverlap) {
+                                validSeen++;
+                                return;
+                            }
+                            validSeen++;
+                            char canon[HIST_CANON_BUF];
+                            _entryToLine(tmp, canon, sizeof(canon));
+                            if (!_writeCsvLine(_rotDst, canon)) {
                                 _rotWriteErr = true;
                             } else {
-                                _rotExpectedBytes += (uint32_t)(strlen(p) + 2U);
+                                _rotExpectedBytes += (uint32_t)(strlen(canon) + 2U);
                                 pendingWritten++;
                             }
                         }
@@ -753,7 +808,7 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
     }
     pf.close();
 
-    const uint16_t pendingAccounted = pendingWritten + priorOverlap + (priorAllPresent ? 1U : 0U);
+    const uint16_t pendingAccounted = (uint16_t)(pendingWritten + priorOverlap + (priorAllPresent ? 1U : 0U));
     if (pendReadErr || (_rotPendingInFile && pendingAccounted == 0)) {
         if (_rotHadPriorPending || pendingWritten > 0) {
             _rotWriteErr = true; // Preserve original file and avoid duplicating written pending entries
@@ -763,7 +818,7 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
     }
 }
 
-uint8_t History::_readTailLines(char out[][64], uint8_t maxLines) const {
+uint8_t History::_readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines) const {
     if (!_ready || !out || maxLines == 0) return 0;
     File f = LittleFS.open(HISTORY_FILE, "r");
     if (!f) return 0;
@@ -786,12 +841,12 @@ uint8_t History::_readTailLines(char out[][64], uint8_t maxLines) const {
     uint8_t count = 0;
     auto pushLine = [&](const char* line) {
         if (count < maxLines) {
-            strlcpy(out[count++], line, 64);
+            strlcpy(out[count++], line, HIST_CANON_BUF);
         } else {
             for (uint8_t i = 0; i + 1 < maxLines; i++) {
-                memcpy(out[i], out[i + 1], 64);
+                memcpy(out[i], out[i + 1], HIST_CANON_BUF);
             }
-            strlcpy(out[maxLines - 1], line, 64);
+            strlcpy(out[maxLines - 1], line, HIST_CANON_BUF);
         }
     };
 
@@ -805,12 +860,8 @@ uint8_t History::_readTailLines(char out[][64], uint8_t maxLines) const {
             char* p = _trimLineBuffer(curLine, curPos);
             HistoryEntry tmp = {};
             if (p[0] != '\0' && _lineToEntry(p, tmp)) {
-                char canon[64];
-                if (strlen(p) < sizeof(canon)) {
-                    strlcpy(canon, p, sizeof(canon));
-                } else {
-                    _entryToLine(tmp, canon, sizeof(canon));
-                }
+                char canon[HIST_CANON_BUF];
+                _entryToLine(tmp, canon, sizeof(canon));
                 pushLine(canon);
             }
         }
@@ -1088,6 +1139,12 @@ void History::_rotateAndAppend(const char* newLine) {
         }
     };
 
+    if (_rotFailAttempts > 0 &&
+        (uint32_t)(millis() - _lastRotFailMs) < _remountBackoffMs((uint8_t)(_rotFailAttempts - 1U))) {
+        fallbackAppend();
+        return;
+    }
+
     _rotSrc = LittleFS.open(HISTORY_FILE, "r");
     if (!_rotSrc) {
         fallbackAppend();
@@ -1304,10 +1361,14 @@ void History::update() {
         }
 
         if (!_rotWriteErr && LittleFS.rename(HIST_TMP_FILE, HISTORY_FILE)) {
-            LittleFS.remove(HIST_PENDING_FILE);
+            if (LittleFS.exists(HIST_PENDING_FILE) && !LittleFS.remove(HIST_PENDING_FILE)) {
+                LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+            }
+            _rotFailAttempts = 0;
+            _lastRotFailMs = 0;
             _lineCount = _rotCopied + pendingWritten;
-            if (_rotHadPriorPending) {
-                // Prior pending entries were merged into HISTORY_FILE — resync RAM cache order
+            if (_rotHadPriorPending || _rotCorruptLines > 0 || _lineCount < _cacheCount) {
+                // Resync RAM cache when prior pending entries merged or corrupt lines were scrubbed
                 _populateCache();
             }
 
@@ -1321,6 +1382,8 @@ void History::update() {
             LOG_I(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_DONE, (int)_lineCount);
         } else {
             LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_RENAME_FAIL);
+            _lastRotFailMs = millis();
+            if (_rotFailAttempts < 255) _rotFailAttempts++;
             LittleFS.remove(HIST_TMP_FILE);
             bool allFallbackOk = true;
             if (_rotHadPriorPending) {
@@ -1338,8 +1401,9 @@ void History::update() {
             } else {
                 allFallbackOk = _appendCsvLine(_rotPendingLine);
             }
-            if (allFallbackOk) {
-                LittleFS.remove(HIST_PENDING_FILE);
+            if (allFallbackOk && LittleFS.exists(HIST_PENDING_FILE) &&
+                !LittleFS.remove(HIST_PENDING_FILE)) {
+                LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
             }
             // Rebuild consistent state from the actual file
             _lineCount = _countLines();
@@ -1398,7 +1462,9 @@ void History::update() {
                         char* p = _trimLineBuffer(_exportLineBuf, _exportLinePos);
                         HistoryEntry tmp = {};
                         if (p[0] != '\0' && _lineToEntry(p, tmp)) {
-                            Serial.println(p);
+                            char canon[HIST_CANON_BUF];
+                            _entryToLine(tmp, canon, sizeof(canon));
+                            Serial.println(canon);
                             _exportSent++;
                         }
                     } else {
@@ -1419,7 +1485,9 @@ void History::update() {
                     char* p = _trimLineBuffer(_exportLineBuf, _exportLinePos);
                     HistoryEntry tmp = {};
                     if (p[0] != '\0' && _lineToEntry(p, tmp)) {
-                        Serial.println(p);
+                        char canon[HIST_CANON_BUF];
+                        _entryToLine(tmp, canon, sizeof(canon));
+                        Serial.println(canon);
                         _exportSent++;
                         emitted = true;
                     }

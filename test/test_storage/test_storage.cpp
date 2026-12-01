@@ -961,6 +961,13 @@ static void test_storage_unopened_nvs_surfaces_persistent_save_error(void) {
     unreadyTrig.saveLastTriggers(tr, MAX_SLOTS_PER_MODE);
     TEST_ASSERT_TRUE(unreadyTrig.hasPendingTriggersSave());
     TEST_ASSERT_TRUE(unreadyTrig.hasPersistentSaveError());
+
+    // [M-8] Storage::update() retries opening NVS on backoff and flushes pending save once NVS recovers
+    advanceMockMillis(5000UL);
+    unready.update();
+    TEST_ASSERT_TRUE(unready._ready);
+    TEST_ASSERT_FALSE(unready.hasPendingSave());
+    TEST_ASSERT_FALSE(unready.hasPersistentSaveError());
 }
 
 };

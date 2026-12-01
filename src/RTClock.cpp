@@ -159,7 +159,7 @@ bool RTClock::begin() {
     }
     
     // Proteger o arranque contra barramento I2C preso ou corrompido
-    if (_lostPower && !wasValid) {
+    if (_lostPower) {
         if (initialUtc.month() < 1 || initialUtc.month() > 12 || initialUtc.day() < 1 || initialUtc.day() > 31) {
             LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
                   (int)initialUtc.year(), (int)initialUtc.month(), (int)initialUtc.day(),
@@ -192,7 +192,7 @@ bool RTClock::probe() {
 }
 
 void RTClock::refreshLocalTime() {
-    if (gState.now.unix < UNIX_MIN_VALID) return;
+    if (gState.now.unix < UNIX_MIN_VALID || gState.now.unix > UNIX_MAX_VALID) return;
     DateTime localDt = utcToLocal(DateTime(gState.now.unix));
     _copyToState(localDt);
 }
@@ -261,8 +261,10 @@ void RTClock::update() {
                     }
                     DateTime restoredUtc = (gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID)
                         ? DateTime(gState.now.unix)
-                        : localToUtc(DateTime(gState.now.year, gState.now.month, gState.now.day,
-                                              gState.now.hour, gState.now.min, gState.now.sec));
+                        : ((gState.now.year >= DATE_YEAR_MIN && gState.now.year <= DATE_YEAR_MAX)
+                            ? localToUtc(DateTime(gState.now.year, gState.now.month, gState.now.day,
+                                                  gState.now.hour, gState.now.min, gState.now.sec))
+                            : DateTime(UNIX_DEFAULT_FALLBACK));
                     bool adjOk = false;
                     DateTime verifiedUtc = _adjustAndVerify(restoredUtc, adjOk);
                     if (adjOk) {
@@ -395,8 +397,10 @@ void RTClock::update() {
             }
             DateTime restoredUtc = (gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID)
                 ? DateTime(gState.now.unix)
-                : localToUtc(DateTime(gState.now.year, gState.now.month, gState.now.day,
-                                      gState.now.hour, gState.now.min, gState.now.sec));
+                : ((gState.now.year >= DATE_YEAR_MIN && gState.now.year <= DATE_YEAR_MAX)
+                    ? localToUtc(DateTime(gState.now.year, gState.now.month, gState.now.day,
+                                          gState.now.hour, gState.now.min, gState.now.sec))
+                    : DateTime(UNIX_DEFAULT_FALLBACK));
             _lastReadMs = nowMs;   // internal recovery must not defeat the 30 s throttle
             bool adjOk = false;
             DateTime verifiedUtc = _adjustAndVerify(restoredUtc, adjOk);
@@ -639,13 +643,18 @@ DateTime RTClock::_readRtc(bool& ok, bool& lostPower) {
         return DateTime(2000, 1, 1, 0, 0, 0);
     }
 
+    const uint16_t yr = (uint16_t)bcd2bin(buf[6]) + 2000U;
+    const uint8_t  mo = bcd2bin(buf[5] & 0x7FU);
+    const uint8_t  dy = bcd2bin(buf[4]);
+    const uint8_t  mi = bcd2bin(buf[1]);
+    const uint8_t  sc = bcd2bin(buf[0] & 0x7FU);
+    if (lostPower && (mo < 1 || mo > 12 || dy < 1 || dy > 31 || mi > 59 || sc > 59)) {
+        ok = true;
+        return DateTime(2000, 1, 1, 0, 0, 0);
+    }
+
     ok = true;
-    return DateTime((uint16_t)bcd2bin(buf[6]) + 2000U,
-                    bcd2bin(buf[5] & 0x7FU),
-                    bcd2bin(buf[4]),
-                    hour24,
-                    bcd2bin(buf[1]),
-                    bcd2bin(buf[0] & 0x7FU));
+    return DateTime(yr, mo, dy, hour24, mi, sc);
 }
 
 DateTime RTClock::_adjustAndVerify(const DateTime& utcDt, bool& ok) {
@@ -719,12 +728,13 @@ DateTime RTClock::utcToLocal(const DateTime& utcDt) {
 }
 
 DateTime RTClock::localToUtc(const DateTime& localDt, uint32_t afterUtc) {
-    uint32_t stdUtcUnix = (uint32_t)((int64_t)localDt.unixtime() - (int64_t)TIMEZONE_OFFSET * 3600LL);
+    int64_t stdSigned = (int64_t)localDt.unixtime() - (int64_t)TIMEZONE_OFFSET * 3600LL;
+    uint32_t stdUtcUnix = (stdSigned > 0) ? (uint32_t)stdSigned : 0UL;
     if (!gState.auto_dst) {
         return DateTime(stdUtcUnix);
     }
 
-    uint32_t dstUtcUnix = stdUtcUnix - 3600UL;
+    uint32_t dstUtcUnix = (stdUtcUnix >= 3600UL) ? (stdUtcUnix - 3600UL) : 0UL;
     bool dstAtDst = _isEU_DST(DateTime(dstUtcUnix));
     bool dstAtStd = _isEU_DST(DateTime(stdUtcUnix));
 
