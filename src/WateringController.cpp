@@ -143,6 +143,10 @@ void WateringController::begin() {
 
         if (rs.retry_count >= MAX_RECOVERY_RETRIES) {
             LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_MAX_RETRY, (unsigned)rs.retry_count);
+            if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
+                gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
+                scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL);
+            }
             recordPartialRecovery(rs);
             _clearRecoveryState();
             return;
@@ -161,10 +165,19 @@ void WateringController::begin() {
             LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_DISABLED);
         } else if (rs.start_unix_time >= UNIX_MIN_VALID && rs.start_unix_time <= UNIX_MAX_VALID) {
             uint64_t remaining_ms = 0;
+            uint8_t remainingZones = (uint8_t)(rs.queueLen - rs.queuePos);
             for (uint8_t i = rs.queuePos; i < rs.queueLen; i++) {
                 remaining_ms += (uint64_t)rs.queue[i].duration_ms;
             }
-            if (!scheduler.isCycleExpired(rs.start_unix_time, gState.now, (uint32_t)(remaining_ms / 1000ULL))) {
+            if (remainingZones > 0) {
+                uint8_t waits = (uint8_t)((remainingZones - 1U) + (rs.queuePos > 0 ? 1U : 0U));
+                remaining_ms += (uint64_t)waits * (uint64_t)ZONE_WAIT_DELAY_MS;
+                remaining_ms += (uint64_t)remainingZones * (uint64_t)RELAY_DEADTIME_MS;
+            }
+            uint32_t remaining_sec = (uint32_t)((remaining_ms + 999ULL) / 1000ULL);
+            const uint32_t max_cycle_sec = (uint32_t)NUM_ZONES * 20UL * 60UL;
+            if (remaining_sec > max_cycle_sec) remaining_sec = max_cycle_sec;
+            if (!scheduler.isCycleExpired(rs.start_unix_time, gState.now, remaining_sec)) {
                 // Persistir incremento de tentativas ANTES de energizar reles (evita loop de brownout)
                 rs.retry_count++;
                 if (storage.saveRecoveryState(rs)) {
@@ -391,6 +404,7 @@ void WateringController::stop() {
         _syncState();
         LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_WATER_INT);
 
+        scheduler.onWateringStopped();
         _finishCycle();
     } else {
         _queueLen = 0;

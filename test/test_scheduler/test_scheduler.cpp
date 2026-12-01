@@ -1125,6 +1125,17 @@ static void test_scheduler_cycle_expired_respects_suspension_and_zero_zones(void
     TEST_ASSERT_FALSE(scheduler.isCycleExpired(startUtc, gState.now, 600));
 }
 
+static void finishActiveWateringNaturally(void) {
+    for (int guard = 0; guard < 16 && wateringCtrl.isActive(); guard++) {
+        advanceMockMillis(RELAY_DEADTIME_MS + 1UL);
+        wateringCtrl.update();
+        if (!wateringCtrl.isActive()) break;
+        advanceMockMillis(20UL * 60000UL + ZONE_WAIT_DELAY_MS + 100UL);
+        wateringCtrl.update();
+    }
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+}
+
 static void test_scheduler_collision_defers_after_test_and_custom_runs(void) {
     // 1. 5 s TEST overlapping 08:00 defers and triggers AUTO immediately after TEST ends
     scheduler = Scheduler();
@@ -1143,8 +1154,8 @@ static void test_scheduler_collision_defers_after_test_and_custom_runs(void) {
     TEST_ASSERT_FALSE(scheduler.hasSkippedSlot());
     TEST_ASSERT_EQUAL(WaterTrigger::TEST, wateringCtrl.activeTrigger());
 
-    // TEST finishes at 08:00:03 -> next second tick catches up 08:00 AUTO
-    wateringCtrl.stop();
+    // TEST finishes naturally at 08:00:03 -> next second tick catches up 08:00 AUTO
+    finishActiveWateringNaturally();
     setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 4);
     scheduler.update();
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
@@ -1172,8 +1183,8 @@ static void test_scheduler_collision_defers_after_test_and_custom_runs(void) {
     scheduler.update();
     TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
 
-    // CUSTOM finishes at 08:04:00 -> catches up 08:00 AUTO
-    wateringCtrl.stop();
+    // CUSTOM finishes naturally at 08:04:00 -> catches up 08:00 AUTO
+    finishActiveWateringNaturally();
     setSchedulerTestLocalNow(2026, 6, 15, 8, 4, 3);
     scheduler.update();
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
@@ -1189,7 +1200,7 @@ static void test_scheduler_collision_defers_after_test_and_custom_runs(void) {
     setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 0);
     scheduler.update();
     TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
-    wateringCtrl.stop();
+    finishActiveWateringNaturally();
     setSchedulerTestLocalNow(2026, 6, 15, 8, 35, 1);
     scheduler.update();
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
@@ -1284,8 +1295,8 @@ static void test_scheduler_dst_catchup_collision_and_superseded_defer_logging(vo
     TEST_ASSERT_EQUAL_UINT8(skipH, scheduler._collisionHour);
     TEST_ASSERT_EQUAL_UINT8(30, scheduler._collisionMin);
 
-    // Once TEST finishes, deferred DST-skipped slot executes automatically
-    wateringCtrl.stop();
+    // Once TEST finishes naturally, deferred DST-skipped slot executes automatically
+    finishActiveWateringNaturally();
     setUtcNow(preJumpUtc + 6UL);
     scheduler.update();
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
@@ -1360,7 +1371,7 @@ static void test_scheduler_dst_catchup_collision_and_superseded_defer_logging(vo
     setSchedulerTestLocalNow(2026, 6, 15, 8, 9, 59);
     scheduler.update();
     TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
-    wateringCtrl.stop();
+    finishActiveWateringNaturally();
     Serial.reset();
     setSchedulerTestLocalNow(2026, 6, 15, 8, 10, 0);
     scheduler.update();
@@ -1474,8 +1485,8 @@ static void test_scheduler_begin_preserves_custom_collision_catchup_after_blacko
     TEST_ASSERT_EQUAL_UINT8(8, scheduler._collisionHour);
     TEST_ASSERT_EQUAL_UINT8(0, scheduler._collisionMin);
 
-    // Once CUSTOM finishes at 08:08, the deferred 08:00 AUTO slot immediately catches up
-    wateringCtrl.stop();
+    // Once CUSTOM finishes naturally at 08:08, the deferred 08:00 AUTO slot immediately catches up
+    finishActiveWateringNaturally();
     setSchedulerTestLocalNow(2026, 6, 15, 8, 8, 1);
     scheduler.update();
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
@@ -1689,6 +1700,150 @@ static void test_scheduler_suspension_expiry_stamps_suppressed_slots_across_rebo
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
+static void test_scheduler_explicit_stop_cancels_deferred_collision_catchup(void) {
+    // H-1: Explicit stop() during TEST/CUSTOM with a deferred AUTO collision must NOT
+    // re-energize relays on the next second, must set skipped indicator, and must block reboot catch-up.
+    initCatchUpFixture();
+    gState.mode = AppMode::MEDIO; // 08:00, 20:00
+    setSchedulerTestLocalNow(2026, 6, 15, 7, 59, 55);
+    scheduler.begin();
+    scheduler.update();
+
+    TEST_ASSERT_TRUE(wateringCtrl.startTest(0));
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+
+    // 08:00 arrives during TEST -> deferred collision
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 0);
+    scheduler.update();
+    TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
+
+    // User explicitly stops TEST at 08:00:03
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 3);
+    wateringCtrl.stop();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_FALSE(scheduler._collisionCatchUpPending);
+    TEST_ASSERT_TRUE(scheduler.hasSkippedSlot());
+    TEST_ASSERT_EQUAL_UINT8(8, scheduler.skippedHour());
+    TEST_ASSERT_EQUAL_UINT8(0, scheduler.skippedMin());
+
+    // Next second: relays MUST stay OFF
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 4);
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // Reboot 10 min later (within 30-min catch-up): 08:00 was stamped -> still must NOT fire
+    scheduler = Scheduler();
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 10, 0);
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+}
+
+static void test_scheduler_mode_change_stamps_recent_slots_and_preserves_custom_dst_guard(void) {
+    // H-2: Switching MEDIO -> FRACO or enabling a mode after 08:00 must not retroactively fire 08:00 on reboot;
+    // editing an unrelated PERSONALIZADO slot on DST fall-back night must preserve Pass-1 guard on slot 0.
+    initCatchUpFixture();
+    gState.mode = AppMode::DESATIVADO;
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 10, 0);
+    scheduler.begin();
+
+    // Enable MEDIO at 08:10 -> 08:00 already passed within 30 min -> stamped
+    gState.mode = AppMode::MEDIO;
+    scheduler.onModeChanged();
+
+    // Reboot at 08:15 -> must NOT retroactively fire 08:00
+    scheduler = Scheduler();
+    setSchedulerTestLocalNow(2026, 6, 15, 8, 15, 0);
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // DST fall-back night: Oct 25, 2026 (00:00..00:59 UTC is Pass 1, 01:00..01:59 UTC is Pass 2)
+    gState.auto_dst = true;
+    gState.mode = AppMode::PERSONALIZADO;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.interval_days = 1;
+    cs.slot_count = 2;
+    const DateTime pass1Local = RTClock::utcToLocal(DateTime(2026, 10, 25, 0, 30, 0));
+    const uint8_t repHour = pass1Local.hour();
+    cs.slots[0] = { repHour, 30 };
+    cs.slots[1] = { 19, 0 };
+    DateTime dayStart(pass1Local.year(), pass1Local.month(), pass1Local.day(), 0, 0, 0);
+    gState.custom_ref_day = dayStart.unixtime() / 86400UL;
+    scheduler.clearLastTriggers();
+
+    // Trigger Pass 1 at 00:30 UTC
+    DateTime p1Utc(2026, 10, 25, 0, 30, 0);
+    DateTime p1Loc = RTClock::utcToLocal(p1Utc);
+    gState.now = { p1Loc.year(), p1Loc.month(), p1Loc.day(), p1Loc.hour(), p1Loc.minute(), 0,
+                   p1Loc.dayOfTheWeek(), p1Utc.unixtime() };
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.stop();
+
+    // At 00:50 UTC (Pass 1), edit unrelated slot 1 (19:00 -> 20:00) and call onModeChanged(false)
+    DateTime editUtc(2026, 10, 25, 0, 50, 0);
+    DateTime editLoc = RTClock::utcToLocal(editUtc);
+    gState.now = { editLoc.year(), editLoc.month(), editLoc.day(), editLoc.hour(), editLoc.minute(), 0,
+                   editLoc.dayOfTheWeek(), editUtc.unixtime() };
+    cs.slots[1] = { 20, 0 };
+    scheduler.onModeChanged(false);
+
+    // Pass 2 at 01:30 UTC must still be blocked as duplicate
+    DateTime p2Utc(2026, 10, 25, 1, 30, 0);
+    DateTime p2Loc = RTClock::utcToLocal(p2Utc);
+    gState.now = { p2Loc.year(), p2Loc.month(), p2Loc.day(), p2Loc.hour(), p2Loc.minute(), 0,
+                   p2Loc.dayOfTheWeek(), p2Utc.unixtime() };
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+}
+
+static void test_scheduler_cross_midnight_dup_and_dst_mid_hour_suspension_expiry(void) {
+    // M-4: computeNext() checks _isSlotDup() on dayOffset==1 (cross-midnight suppressed slot)
+    initCatchUpFixture();
+    gState.mode = AppMode::PERSONALIZADO;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.interval_days = 1;
+    cs.slot_count = 1;
+    cs.slots[0] = { 0, 10 };
+    DateTime d1(2026, 5, 1, 0, 0, 0);
+    gState.custom_ref_day = d1.unixtime() / 86400UL;
+    scheduler.clearLastTriggers();
+
+    // Suspension expires at 2026-05-02 00:15, stamping 2026-05-02 00:10
+    setSchedulerTestLocalNow(2026, 5, 2, 0, 20, 0);
+    const uint32_t suspUntil = RTClock::localToUtc(DateTime(2026, 5, 2, 0, 15, 0)).unixtime();
+    scheduler.markSlotsSuppressedUntil(gState.now.unix, suspUntil);
+
+    // Cycle started 2026-05-01 23:55 must NOT be falsely expired by the suppressed 00:10 slot
+    const uint32_t startUtc = RTClock::localToUtc(DateTime(2026, 5, 1, 23, 55, 0)).unixtime();
+    TEST_ASSERT_FALSE(scheduler.isCycleExpired(startUtc, gState.now, 600));
+
+    // L-12: DST fall-back suspension expiring between Pass 1 (00:30 UTC) and Pass 2 (01:30 UTC)
+    // must NOT suppress Pass 2.
+    gState.auto_dst = true;
+    const DateTime p1Loc = RTClock::utcToLocal(DateTime(2026, 10, 25, 0, 30, 0));
+    cs.slots[0] = { p1Loc.hour(), 30 };
+    gState.custom_ref_day = DateTime(p1Loc.year(), p1Loc.month(), p1Loc.day(), 0, 0, 0).unixtime() / 86400UL;
+    scheduler.clearLastTriggers();
+
+    const uint32_t expUtc = DateTime(2026, 10, 25, 1, 10, 0).unixtime(); // between Pass 1 and Pass 2
+    scheduler.markSlotsSuppressedUntil(expUtc, expUtc);
+    TEST_ASSERT_EQUAL_UINT32(0, scheduler._lastTriggerUnix[0]);
+
+    // Pass 2 at 01:30 UTC fires cleanly
+    DateTime p2Utc(2026, 10, 25, 1, 30, 0);
+    DateTime p2Loc = RTClock::utcToLocal(p2Utc);
+    gState.now = { p2Loc.year(), p2Loc.month(), p2Loc.day(), p2Loc.hour(), p2Loc.minute(), 0,
+                   p2Loc.dayOfTheWeek(), p2Utc.unixtime() };
+    scheduler.begin();
+    scheduler._catchUpPending = false;
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -1741,5 +1896,8 @@ int main(void) {
     RUN_UT(test_scheduler_dst_fallback_catchup_no_self_collision_and_no_phantom_shadow);
     RUN_UT(test_scheduler_refresh_next_before_dst_spring_forward_preserves_catchup);
     RUN_UT(test_scheduler_suspension_expiry_stamps_suppressed_slots_across_reboot);
+    RUN_UT(test_scheduler_explicit_stop_cancels_deferred_collision_catchup);
+    RUN_UT(test_scheduler_mode_change_stamps_recent_slots_and_preserves_custom_dst_guard);
+    RUN_UT(test_scheduler_cross_midnight_dup_and_dst_mid_hour_suspension_expiry);
     return UNITY_END();
 }

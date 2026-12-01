@@ -60,6 +60,11 @@ public:
     // Advances next_* past the just-fired slot.
     void onWateringDone();
 
+    // Call when the user explicitly stops an active watering cycle so any
+    // deferred slot collision is cancelled and marked skipped rather than
+    // immediately re-energizing relays on the next tick.
+    void onWateringStopped();
+
     // Returns true if an interrupted cycle shouldn't be resumed because
     // too much time has passed, or it overlaps with the next cycle.
     bool isCycleExpired(uint32_t start_unix, const SystemTime& current_time, uint32_t remaining_duration_sec);
@@ -99,6 +104,7 @@ private:
     uint32_t _lastManualClockRev;
     bool _catchUpPending;
     bool _collisionCatchUpPending;
+    uint8_t _collisionSlotIdx;
     uint8_t _collisionHour;
     uint8_t _collisionMin;
     bool _hasSkippedSlot;
@@ -112,6 +118,7 @@ private:
     // Uses a 2h (7200s) window: the same slot on consecutive days is ≥24h apart,
     // while a DST duplicate is exactly 1h apart. Different slots use different indices.
     uint32_t _lastTriggerUnix[MAX_SLOTS_PER_MODE];
+    ScheduleSlot _lastTriggerSlot[MAX_SLOTS_PER_MODE];
 };
 
 extern Scheduler scheduler;

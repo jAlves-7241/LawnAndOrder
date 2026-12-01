@@ -1291,6 +1291,70 @@ static void test_watering_partial_recovery_history_deduplicates_across_failed_cl
     Preferences::writeFail = false;
 }
 
+static void test_watering_max_retry_abort_stamps_auto_slot_and_wait_overhead_safety_gap(void) {
+    // M-1: If AUTO recovery aborts at MAX_RECOVERY_RETRIES while KEY_SCHED_TR was missing,
+    // WateringController::begin() must stamp the elapsed slot so boot catch-up does not re-fire.
+    gState.mode = AppMode::MEDIO; // 08:00, 20:00
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.suspended = false;
+    gState.zones[0].enabled = true;
+    gState.zones[0].duration_min = 5;
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+
+    const DateTime slotUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0));
+    const DateTime bootUtc(slotUtc.unixtime() + 300UL); // 08:05
+    const DateTime bootLoc = RTClock::utcToLocal(bootUtc);
+    gState.now = { bootLoc.year(), bootLoc.month(), bootLoc.day(), bootLoc.hour(), bootLoc.minute(),
+                   bootLoc.second(), bootLoc.dayOfTheWeek(), bootUtc.unixtime() };
+    scheduler.clearLastTriggers(); // simulate brownout before KEY_SCHED_TR was persisted
+
+    RecoveryState rs = {};
+    rs.active = true;
+    rs.retry_count = MAX_RECOVERY_RETRIES;
+    rs.start_unix_time = slotUtc.unixtime();
+    rs.queueLen = 1;
+    rs.queuePos = 0;
+    rs.queue[0] = { 0, 5UL * 60000UL };
+    rs.trigger = WaterTrigger::AUTO;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
+
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // Boot scheduler immediately afterward -> must NOT re-fire 08:00 via catch-up
+    scheduler = Scheduler();
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // L-13: Inter-zone wait + deadtime overhead counts toward SAFETY_GAP_SEC
+    // Next slot is 20:00; place boot at 17:54:55 with 1 zone (5 min) at queuePos==1 (+5s initial wait -> ends 18:00:01)
+    const DateTime nextSlotUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 20, 0, 0));
+    const DateTime tightUtc(nextSlotUtc.unixtime() - SAFETY_GAP_SEC - 305UL); // 5m05s before 18:00 -> raw 300s would pass, +5s wait +20ms deadtime = 306s -> exceeds gap!
+    const DateTime tightLoc = RTClock::utcToLocal(tightUtc);
+    gState.now = { tightLoc.year(), tightLoc.month(), tightLoc.day(), tightLoc.hour(), tightLoc.minute(),
+                   tightLoc.second(), tightLoc.dayOfTheWeek(), tightUtc.unixtime() };
+
+    RecoveryState rs2 = {};
+    rs2.active = true;
+    rs2.retry_count = 0;
+    rs2.start_unix_time = tightUtc.unixtime() - 600UL;
+    rs2.queueLen = 2;
+    rs2.queuePos = 1;
+    rs2.queue[0] = { 0, 5UL * 60000UL };
+    rs2.queue[1] = { 1, 5UL * 60000UL };
+    rs2.trigger = WaterTrigger::MANUAL;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rs2));
+
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+}
+
 };
 
 int main(void) {
@@ -1321,5 +1385,6 @@ int main(void) {
     RUN_UT(test_watering_recovery_blocked_on_config_failure_incomplete_setup_and_disabled_auto);
     RUN_UT(test_watering_live_countdown_queue_step_and_clear_backoff);
     RUN_UT(test_watering_partial_recovery_history_deduplicates_across_failed_clear_reboots);
+    RUN_UT(test_watering_max_retry_abort_stamps_auto_slot_and_wait_overhead_safety_gap);
     return UNITY_END();
 }
