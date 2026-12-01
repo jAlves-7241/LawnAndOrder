@@ -19,6 +19,7 @@ public:
     std::string removeFailPath;
     bool renameFail = false;
     bool bufferedSize = false;
+    size_t maxTotalBytes = 0;
 
     void reset() {
         mountFail = false;
@@ -31,6 +32,7 @@ public:
         removeFailPath.clear();
         renameFail = false;
         bufferedSize = false;
+        maxTotalBytes = 0;
         files.clear();
         generation++;
     }
@@ -77,12 +79,12 @@ public:
 
         if (m == "w") {
             files[p] = "";
-            return File(p, m, &files, &generation, generation, &writeFail, nullptr, &bufferedSize, &partialWriteFail);
+            return File(p, m, &files, &generation, generation, &writeFail, nullptr, &bufferedSize, &partialWriteFail, nullptr, &maxTotalBytes);
         } else if (m == "a") {
             if (files.find(p) == files.end()) {
                 files[p] = "";
             }
-            return File(p, m, &files, &generation, generation, &writeFail, nullptr, &bufferedSize, &partialWriteFail);
+            return File(p, m, &files, &generation, generation, &writeFail, nullptr, &bufferedSize, &partialWriteFail, nullptr, &maxTotalBytes);
         } else {
             // Read mode
             auto it = files.find(p);

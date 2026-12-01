@@ -1189,7 +1189,9 @@ static void test_history_export_backpressure_fallback_revision_and_reboot_pendin
     history._rotPendingInFile = false;
 
     history.flushDeferredBeforeReboot();
-    TEST_ASSERT_TRUE(history._rotPendingInFile);
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_FALSE(history._rotPendingInFile);
+    TEST_ASSERT_FALSE(history._rotHadPriorPending);
     TEST_ASSERT_TRUE(LittleFS.exists("/hist_pend.txt"));
     TEST_ASSERT_TRUE(LittleFS.files["/hist_pend.txt"].find("2026-06-11T08:00,M,6,0,0,0") != std::string::npos);
 }
@@ -1467,6 +1469,178 @@ static void test_history_clear_partial_unlink_resyncs_cache_and_persist_nvs_opt(
     TEST_ASSERT_FALSE(storage.loadHistoryCache(out, sizeof(out), afterLines));
 }
 
+static void test_history_pending_buffered_enospc_and_populate_cache_zeroing(void) {
+    gState.rtc_valid = true;
+
+    // 1. Finding #3: _appendPendingLine() detects buffered ENOSPC on flush/close via file size check
+    LittleFS.files["/hist_pend.txt"] = "2026-06-01T08:00,M,5,0,0,0\r\n";
+    const size_t priorSize = LittleFS.files["/hist_pend.txt"].size();
+    LittleFS.maxTotalBytes = priorSize + 10U; // println() succeeds in RAM buffer, flush/close drops bytes
+    TEST_ASSERT_FALSE(history._appendPendingLine("2026-06-02T09:00,A,10,0,0,0"));
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)priorSize, (uint32_t)LittleFS.files["/hist_pend.txt"].size());
+    LittleFS.maxTotalBytes = 0;
+    TEST_ASSERT_TRUE(history._appendPendingLine("2026-06-02T09:00,A,10,0,0,0"));
+
+    // 2. Finding #5: _populateCache() unconditionally zeroes _cache[] on early returns
+    //    so partial unlink failure or missing file never persists (lineCount=0, stale non-zero _cache[])
+    //    into NVS hblob (which would cause a permanent boot-time FS rebuild loop).
+    LittleFS.remove("/hist_pend.txt");
+    history.clear();
+    HistoryEntry e1 = { 2026, 6, 1, 7, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e1);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    LittleFS.files["/hist_pend.txt"] = "2026-06-02T08:00,C,6,0,0,0\r\n";
+    LittleFS.removeFailPath = "/hist_pend.txt";
+    TEST_ASSERT_FALSE(history.clear(false));
+    LittleFS.removeFailPath.clear();
+    LittleFS.remove("/hist_pend.txt");
+
+    // Verify every slot of NVS hblob is zeroed when lineCount == 0
+    HistoryEntry persisted[HISTORY_DISPLAY] = {};
+    uint16_t nvsLines = 99;
+    TEST_ASSERT_TRUE(storage.loadHistoryCache(persisted, sizeof(persisted), nvsLines));
+    TEST_ASSERT_EQUAL_UINT16(0, nvsLines);
+    for (int i = 0; i < HISTORY_DISPLAY; i++) {
+        TEST_ASSERT_EQUAL_UINT16(0, persisted[i].year);
+    }
+
+    // Next boot must accept NVS hblob cleanly (no rebuild loop!)
+    Serial.reset();
+    history = History();
+    TEST_ASSERT_TRUE(history.begin());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+#if LOG_LEVEL >= LVL_INFO
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_HIST_FS_REASON_REBUILD) == std::string::npos);
+#endif
+}
+
+static void test_history_rotation_preserves_duplicate_newline_in_merge_and_fallback(void) {
+    gState.rtc_valid = true;
+
+    // 1. Finding #6 (<= PEND_DEDUP_MAX): prior pending file contains only corrupt text,
+    //    and newLine matches the exact last line of HISTORY_FILE (e.g., two 1-min runs in same minute).
+    //    _mergePendingIntoRotation() must NOT consume newLine via tail-overlap dedup!
+    history.clear();
+    const std::string dupLine = "2026-06-15T08:00,M,1,0,0,0";
+    std::string content;
+    for (uint16_t i = 0; i + 1 < HISTORY_MAX_ENTRIES; i++) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "2026-05-%02uT%02u:%02u,A,5,0,0,0\r\n",
+                 (unsigned)((i % 28U) + 1U), (unsigned)((i / 60U) % 24U), (unsigned)(i % 60U));
+        content += buf;
+    }
+    content += dupLine + "\r\n";
+    LittleFS.files[HISTORY_FILE] = content;
+    LittleFS.files["/hist_pend.txt"] = "CORRUPT_FRAGMENT\r\n";
+    history._lineCount = HISTORY_MAX_ENTRIES;
+
+    HistoryEntry dupEntry = { 2026, 6, 15, 8, 0, { 1, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(dupEntry);
+    TEST_ASSERT_TRUE(history.isRotating());
+    int guard = 0;
+    while (history.isRotating() && guard++ < 500) history.update();
+    TEST_ASSERT_FALSE(history.isRotating());
+
+    // Both the original tail copy AND the newly appended dupEntry must exist at the tail of HISTORY_FILE
+    char tail[4][64] = {};
+    uint8_t tailCount = history._readTailLines(tail, 4);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT8(2, tailCount);
+    TEST_ASSERT_EQUAL_STRING(dupLine.c_str(), tail[tailCount - 1]);
+    TEST_ASSERT_EQUAL_STRING(dupLine.c_str(), tail[tailCount - 2]);
+
+    // 2. Finding #6 (> PEND_DEDUP_MAX): 9 prior pending entries + newLine matching HISTORY_FILE tail
+    //    must NOT trigger priorAllPresent and drop all 10 entries!
+    LittleFS.files[HISTORY_FILE] = content;
+    std::string manyPend;
+    for (int i = 1; i <= 9; i++) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "2026-06-14T%02d:00,C,3,0,0,0\r\n", i);
+        manyPend += buf;
+    }
+    LittleFS.files["/hist_pend.txt"] = manyPend;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    history.record(dupEntry);
+    guard = 0;
+    while (history.isRotating() && guard++ < 500) history.update();
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_TRUE(LittleFS.files[HISTORY_FILE].find("2026-06-14T09:00,C,3,0,0,0") != std::string::npos);
+
+    // 3. Finding #6 (rename-failure fallback): keepLastCount=1 protects newLine when rename fails
+    LittleFS.files[HISTORY_FILE] = content;
+    LittleFS.files["/hist_pend.txt"] = "CORRUPT_FRAGMENT\r\n";
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    LittleFS.renameFail = true;
+    history.record(dupEntry);
+    guard = 0;
+    while (history.isRotating() && guard++ < 500) history.update();
+    LittleFS.renameFail = false;
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_EQUAL_UINT16(HISTORY_MAX_ENTRIES + 1U, history.entryCount());
+}
+
+static void test_history_reboot_flush_reclaims_tmp_before_journaling_and_skips_doomed_rotation(void) {
+    gState.rtc_valid = true;
+
+    // 1. Finding #15 (reclaim HIST_TMP_FILE before journaling):
+    //    Mid-rotation with _rotPendingInFile == false and a tight FS quota that only allows
+    //    journaling once HIST_TMP_FILE is removed.
+    history.clear();
+    std::string content;
+    for (uint16_t i = 0; i < HISTORY_MAX_ENTRIES; i++) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "2026-05-%02uT%02u:%02u,A,5,0,0,0\r\n",
+                 (unsigned)((i % 28U) + 1U), (unsigned)((i / 60U) % 24U), (unsigned)(i % 60U));
+        content += buf;
+    }
+    LittleFS.files[HISTORY_FILE] = content;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+
+    // Start rotation; advance past the discard window so chunks are written into HIST_TMP_FILE
+    HistoryEntry rotEntry = { 2026, 6, 20, 8, 0, { 10, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(rotEntry);
+    TEST_ASSERT_TRUE(history.isRotating());
+    for (int i = 0; i < 30; i++) history.update();
+    const size_t tmpSize = LittleFS.files["/hist_tmp.csv"].size();
+    TEST_ASSERT_GREATER_THAN(100, (int)tmpSize);
+
+    // Simulate earlier ENOSPC on _appendPendingLine (so _rotPendingInFile == false and no pending file)
+    LittleFS.remove("/hist_pend.txt");
+    history._rotPendingInFile = false;
+
+    // Enqueue a deferred entry too
+    HistoryEntry defEntry = { 2026, 6, 20, 9, 0, { 12, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(defEntry);
+
+    // Set FS quota so journaling FAILS if HIST_TMP_FILE is still present, but SUCCEEDS once freed!
+    LittleFS.maxTotalBytes = content.size() + 200U;
+    history.flushDeferredBeforeReboot();
+    LittleFS.maxTotalBytes = 0;
+
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_FALSE(history._rotPendingInFile);
+    TEST_ASSERT_FALSE(history._rotHadPriorPending);
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_tmp.csv"));
+    TEST_ASSERT_TRUE(LittleFS.exists("/hist_pend.txt"));
+    const std::string& pend = LittleFS.files["/hist_pend.txt"];
+    size_t pos1 = pend.find("2026-06-20T08:00,A,10,0,0,0");
+    size_t pos2 = pend.find("2026-06-20T09:00,M,12,0,0,0");
+    TEST_ASSERT_TRUE(pos1 != std::string::npos);
+    TEST_ASSERT_TRUE(pos2 != std::string::npos);
+    TEST_ASSERT_TRUE(pos1 < pos2); // chronological order preserved
+
+    // 2. Finding #15 (at capacity, idle, with deferred entry): must journal directly without starting rotation
+    LittleFS.remove("/hist_pend.txt");
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    history._deferredQueue[0] = defEntry;
+    history._deferredRequireRtc[0] = true;
+    history._defTail = 0;
+    history._defHead = 1;
+    history.flushDeferredBeforeReboot();
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_tmp.csv"));
+    TEST_ASSERT_TRUE(LittleFS.files["/hist_pend.txt"].find("2026-06-20T09:00,M,12,0,0,0") != std::string::npos);
+}
+
 };
 
 int main(void) {
@@ -1502,5 +1676,8 @@ int main(void) {
     RUN_UT(test_history_clear_force_guard_during_watering_wdt_balance_and_chunk_yield);
     RUN_UT(test_history_rotation_dedups_prior_pending_and_footer_backpressure);
     RUN_UT(test_history_clear_partial_unlink_resyncs_cache_and_persist_nvs_opt);
+    RUN_UT(test_history_pending_buffered_enospc_and_populate_cache_zeroing);
+    RUN_UT(test_history_rotation_preserves_duplicate_newline_in_merge_and_fallback);
+    RUN_UT(test_history_reboot_flush_reclaims_tmp_before_journaling_and_skips_doomed_rotation);
     return UNITY_END();
 }

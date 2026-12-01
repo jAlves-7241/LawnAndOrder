@@ -101,7 +101,8 @@ private:
     static void _scanPendingFile(File& pf, char pendLines[][64], uint8_t& pendCount,
                                  char lastValidPend[64], uint16_t& totalValidPend, bool& outReadErr);
     bool        _replayPendingToHistory(File& pf, int* outReplayed = nullptr,
-                                        bool* outAlreadyPresent = nullptr) const;
+                                        bool* outAlreadyPresent = nullptr,
+                                        uint8_t keepLastCount = 0) const;
     void        _mergePendingIntoRotation(uint16_t& pendingWritten);
     uint8_t     _readTailLines(char out[][64], uint8_t maxLines) const;
     uint16_t    _countLines() const;

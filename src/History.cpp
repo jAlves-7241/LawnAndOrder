@@ -575,16 +575,21 @@ bool History::_appendPendingLine(const char* line) const {
     }
     File pendFile = LittleFS.open(HIST_PENDING_FILE, "a");
     if (!pendFile) return false;
+    size_t expectedBytes = strlen(line) + 2U;
     bool ok = true;
-    if (needPendNewline && pendFile.println("") != 2U) {
-        ok = false;
+    if (needPendNewline) {
+        if (pendFile.println("") != 2U) {
+            ok = false;
+        } else {
+            expectedBytes += 2U;
+        }
     }
     if (ok) {
         ok = _writeCsvLine(pendFile, line);
     }
     if (ok) pendFile.flush();
     pendFile.close();
-    return ok;
+    return ok && (_fileSize(HIST_PENDING_FILE) >= priorPendSize + expectedBytes);
 }
 
 void History::_scanPendingFile(File& pf, char pendLines[][64], uint8_t& pendCount,
@@ -613,7 +618,8 @@ void History::_scanPendingFile(File& pf, char pendLines[][64], uint8_t& pendCoun
 }
 
 bool History::_replayPendingToHistory(File& pf, int* outReplayed,
-                                      bool* outAlreadyPresent) const {
+                                      bool* outAlreadyPresent,
+                                      uint8_t keepLastCount) const {
     if (outReplayed) *outReplayed = 0;
     if (outAlreadyPresent) *outAlreadyPresent = false;
 
@@ -632,8 +638,10 @@ bool History::_replayPendingToHistory(File& pf, int* outReplayed,
     int replayed = 0;
     bool ok = true;
     if (totalValidPend <= PEND_DEDUP_MAX) {
-        uint8_t overlap = _computePendingOverlap(pendLines, pendCount,
-                                                 tailLines, tailCount, pendCount);
+        const uint8_t maxOv = (pendCount > keepLastCount) ? (uint8_t)(pendCount - keepLastCount) : 0U;
+        uint8_t overlap = (maxOv > 0)
+            ? _computePendingOverlap(pendLines, pendCount, tailLines, tailCount, maxOv)
+            : 0U;
         if (overlap > 0 && outAlreadyPresent) {
             *outAlreadyPresent = true;
         }
@@ -645,7 +653,7 @@ bool History::_replayPendingToHistory(File& pf, int* outReplayed,
                 break;
             }
         }
-    } else if (tailCount > 0 && strcmp(tailLines[tailCount - 1], lastValidPend) == 0) {
+    } else if (keepLastCount == 0 && tailCount > 0 && strcmp(tailLines[tailCount - 1], lastValidPend) == 0) {
         if (outAlreadyPresent) *outAlreadyPresent = true;
     } else {
         bool replayReadErr = false;
@@ -695,9 +703,15 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
             if (_rotHadPriorPending && _rotCopied > 0) {
                 char tailLines[PEND_DEDUP_MAX][64] = {};
                 uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX);
-                uint8_t maxOv = (_rotCopied < pendCount) ? (uint8_t)_rotCopied : pendCount;
-                priorOverlap = _computePendingOverlap(pendLines, pendCount,
-                                                      tailLines, tailCount, maxOv);
+                // When _rotPendingInFile is true, the final entry is the newly appended newLine
+                // (never in HISTORY_FILE), so never consume it via tail-overlap deduplication.
+                const uint8_t dedupLimit = (_rotPendingInFile && pendCount > 0)
+                    ? (uint8_t)(pendCount - 1U) : pendCount;
+                uint8_t maxOv = (_rotCopied < dedupLimit) ? (uint8_t)_rotCopied : dedupLimit;
+                if (maxOv > 0) {
+                    priorOverlap = _computePendingOverlap(pendLines, pendCount,
+                                                          tailLines, tailCount, maxOv);
+                }
             }
             for (uint8_t i = priorOverlap; i < pendCount; i++) {
                 if (!_writeCsvLine(_rotDst, pendLines[i])) {
@@ -708,7 +722,7 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
                 pendingWritten++;
             }
         } else {
-            if (_rotHadPriorPending && _rotCopied > 0) {
+            if (_rotHadPriorPending && !_rotPendingInFile && _rotCopied > 0) {
                 char tailLines[PEND_DEDUP_MAX][64] = {};
                 uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX);
                 if (tailCount > 0 && strcmp(tailLines[tailCount - 1], lastValidPend) == 0) {
@@ -976,6 +990,7 @@ uint16_t History::_countLines() const {
 
 void History::_populateCache() {
     _cacheCount = 0;
+    for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
     if (!_ready || _lineCount == 0) return;
 
     File f = LittleFS.open(HISTORY_FILE, "r");
@@ -1121,12 +1136,29 @@ void History::_rotateAndAppend(const char* newLine) {
 
 void History::flushDeferredBeforeReboot() {
     if (!_ready) return;
-    if (_rotState != RotState::IDLE && !_rotPendingInFile && _rotPendingLine[0] != '\0') {
-        if (_appendPendingLine(_rotPendingLine)) {
-            _rotPendingInFile = true;
+    const bool wasRotating = (_rotState != RotState::IDLE);
+    if (wasRotating) {
+        // Close open rotation streams and remove HIST_TMP_FILE BEFORE journaling pending
+        // entries so space is reclaimed on nearly-full LittleFS partitions.
+        if (_rotSrc) _rotSrc.close();
+        if (_rotDst) _rotDst.close();
+        LittleFS.remove(HIST_TMP_FILE);
+        if (!_rotPendingInFile && _rotPendingLine[0] != '\0') {
+            if (_appendPendingLine(_rotPendingLine)) {
+                _rotPendingInFile = true;
+            }
         }
+        _rotState = RotState::IDLE;
+        _rotPendingInFile = false;
+        _rotHadPriorPending = false;
     }
-    while (_defHead != _defTail && _rotState == RotState::IDLE && _exportState == ExportState::IDLE) {
+    // Only drain directly into HISTORY_FILE when below rotation capacity, not exporting,
+    // and no pending journal entries sit ahead of the deferred queue (avoids starting a
+    // doomed rotation right before ESP.restart() and preserves chronological order).
+    while (_defHead != _defTail && _rotState == RotState::IDLE &&
+           _exportState == ExportState::IDLE &&
+           _lineCount < HISTORY_MAX_ENTRIES &&
+           !wasRotating && _fileSize(HIST_PENDING_FILE) == 0) {
         _drainOneDeferred();
     }
     while (_defHead != _defTail) {
@@ -1139,12 +1171,6 @@ void History::flushDeferredBeforeReboot() {
         char line[LINE_BUF];
         _entryToLine(e, line, sizeof(line));
         _appendPendingLine(line);
-    }
-    // Close any open LittleFS streams only after all deferred entries are safely journaled
-    if (_rotSrc) _rotSrc.close();
-    if (_rotDst) _rotDst.close();
-    if (_rotState != RotState::IDLE) {
-        _rotState = RotState::IDLE;
     }
     if (_exportFile) _exportFile.close();
     if (_exportState != ExportState::IDLE) {
@@ -1300,7 +1326,8 @@ void History::update() {
             if (_rotHadPriorPending) {
                 File pf = LittleFS.open(HIST_PENDING_FILE, "r");
                 if (pf) {
-                    allFallbackOk = _replayPendingToHistory(pf);
+                    allFallbackOk = _replayPendingToHistory(pf, nullptr, nullptr,
+                                                            _rotPendingInFile ? 1U : 0U);
                     pf.close();
                 } else {
                     allFallbackOk = false;
