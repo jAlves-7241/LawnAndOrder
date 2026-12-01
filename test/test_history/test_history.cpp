@@ -1354,6 +1354,77 @@ static void test_history_clear_force_guard_during_watering_wdt_balance_and_chunk
     Serial.mockAvailableForWrite = 512;
 }
 
+static void test_history_rotation_dedups_prior_pending_and_footer_backpressure(void) {
+    gState.rtc_valid = true;
+
+    // 1. Prior /hist_pend.txt contains [L0, L1] where L0 is already committed at tail of /history.csv
+    //    (e.g. after a partial fallback append without reboot). Next rotation must deduplicate L0
+    //    so L0 appears once, while preserving L1 and new L2 in order.
+    std::string csv;
+    for (int i = 0; i < 4; i++) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "2026-05-%02dT07:00,A,5,0,0,0\r\n", i + 1);
+        csv += buf;
+    }
+    csv += "2026-05-10T08:00,M,6,0,0,0\r\n"; // L0 already at tail of /history.csv
+    LittleFS.files[HISTORY_FILE] = csv;
+    LittleFS.files["/hist_pend.txt"] =
+        "2026-05-10T08:00,M,6,0,0,0\r\n"   // L0 (already in /history.csv)
+        "2026-05-11T09:00,C,7,0,0,0\r\n";  // L1 (not yet in /history.csv)
+
+    history._lineCount = HISTORY_MAX_ENTRIES; // force rotation on next record()
+    HistoryEntry l2 = { 2026, 5, 12, 10, 0, { 8, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(l2);
+    TEST_ASSERT_TRUE(history.isRotating());
+
+    int guard = 0;
+    while (history.isRotating() && guard++ < 32) {
+        history.update();
+    }
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_pend.txt"));
+
+    const std::string& finalCsv = LittleFS.files[HISTORY_FILE];
+    size_t posL0 = finalCsv.find("2026-05-10T08:00,M,6,0,0,0");
+    TEST_ASSERT_TRUE(posL0 != std::string::npos);
+    TEST_ASSERT_TRUE(finalCsv.find("2026-05-10T08:00,M,6,0,0,0", posL0 + 1) == std::string::npos);
+    TEST_ASSERT_TRUE(finalCsv.find("2026-05-11T09:00,C,7,0,0,0") != std::string::npos);
+    TEST_ASSERT_TRUE(finalCsv.find("2026-05-12T10:00,A,8,0,0,0") != std::string::npos);
+    TEST_ASSERT_EQUAL_UINT16(7, history.entryCount()); // 4 + L0 + L1 + L2
+
+    // 2. ExportState::FOOTER respects Serial.availableForWrite() < 64 and aborts on stall timeout
+    history.clear();
+    HistoryEntry ex = { 2026, 6, 1, 7, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(ex);
+    Serial.reset();
+    Serial.mockAvailableForWrite = 128;
+    TEST_ASSERT_TRUE(history.startExport(false));
+    // Advance until SENDING hits EOF and enters FOOTER
+    guard = 0;
+    while (history._exportState == History::ExportState::SENDING && guard++ < 20) {
+        history.update();
+    }
+    TEST_ASSERT_EQUAL((int)History::ExportState::FOOTER, (int)history._exportState);
+
+    // Block TX before FOOTER can flush -> stays in FOOTER until stall timeout expires
+    Serial.mockAvailableForWrite = 16;
+    advanceMockMillis(5000UL);
+    history.update();
+    TEST_ASSERT_EQUAL((int)History::ExportState::FOOTER, (int)history._exportState);
+    TEST_ASSERT_TRUE(_log_suspended);
+
+    Serial.reset();
+    Serial.mockAvailableForWrite = 0;
+    advanceMockMillis(EXPORT_STALL_TIMEOUT_MS);
+    history.update();
+    TEST_ASSERT_FALSE(history.isExporting());
+    TEST_ASSERT_FALSE(_log_suspended);
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_HIST_EXPORT_TIMEOUT) != std::string::npos);
+#endif
+    Serial.mockAvailableForWrite = 512;
+}
+
 };
 
 int main(void) {
@@ -1387,5 +1458,6 @@ int main(void) {
     RUN_UT(test_history_finishing_partial_pend_read_err_reboot_close_and_count_clamp);
     RUN_UT(test_history_export_stall_timeout_recovers_logs_and_deferred_queue);
     RUN_UT(test_history_clear_force_guard_during_watering_wdt_balance_and_chunk_yield);
+    RUN_UT(test_history_rotation_dedups_prior_pending_and_footer_backpressure);
     return UNITY_END();
 }

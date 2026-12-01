@@ -98,6 +98,11 @@ private:
     static bool _writeCsvLine(File& f, const char* line);
     bool        _appendCsvLine(const char* line, uint32_t* outNewSize = nullptr) const;
     bool        _appendPendingLine(const char* line) const;
+    static void _scanPendingFile(File& pf, char pendLines[][64], uint8_t& pendCount,
+                                 char lastValidPend[64], uint16_t& totalValidPend, bool& outReadErr);
+    bool        _replayPendingToHistory(File& pf, int* outReplayed = nullptr,
+                                        bool* outAlreadyPresent = nullptr) const;
+    void        _mergePendingIntoRotation(uint16_t& pendingWritten);
     uint8_t     _readTailLines(char out[][64], uint8_t maxLines) const;
     uint16_t    _countLines() const;
     uint32_t    _fileSize(const char* path) const;
