@@ -19,6 +19,7 @@ Scheduler::Scheduler()
 {
     memset(_lastTriggerUnix, 0, sizeof(_lastTriggerUnix));
     memset(_lastTriggerSlot, 0, sizeof(_lastTriggerSlot));
+    memset(_suppressedCatchUpUtc, 0, sizeof(_suppressedCatchUpUtc));
 }
 
 void Scheduler::loadTriggers() {
@@ -90,6 +91,7 @@ void Scheduler::begin() {
 void Scheduler::clearLastTriggers() {
     memset(_lastTriggerUnix, 0, sizeof(_lastTriggerUnix));
     memset(_lastTriggerSlot, 0, sizeof(_lastTriggerSlot));
+    memset(_suppressedCatchUpUtc, 0, sizeof(_suppressedCatchUpUtc));
     _triggersLoaded = true;
     storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
 }
@@ -166,6 +168,7 @@ void Scheduler::markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUnt
                         pass2Local.minute() == sl.minute) {
                         if (nowUnix < pass2Utc &&
                             (uint64_t)pass2Utc + 59ULL >= (uint64_t)suspendedUntil) {
+                            _suppressedCatchUpUtc[i] = effSlotUtc;
                             continue;
                         }
                         if (nowUnix >= pass2Utc &&
@@ -197,7 +200,13 @@ void Scheduler::update() {
     }
     if (rtclock.manualRevision() != _lastManualClockRev) {
         _lastManualClockRev = rtclock.manualRevision();
-        clearLastTriggers();
+        if (gState.setup_done) {
+            clearLastTriggers();
+        } else {
+            memset(_lastTriggerUnix, 0, sizeof(_lastTriggerUnix));
+            memset(_lastTriggerSlot, 0, sizeof(_lastTriggerSlot));
+            memset(_suppressedCatchUpUtc, 0, sizeof(_suppressedCatchUpUtc));
+        }
         _catchUpPending = false;
         _collisionCatchUpPending = false;
         _collisionSlotIdx = 0xFF;
@@ -438,6 +447,7 @@ bool Scheduler::_findCatchUpSlot(const SystemTime& t, bool allowExactSecond,
             uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc, &dstSkipped);
             if (t.unix < effSlotUtc) continue;
             if (!dstSkipped && !allowExactSecond && t.unix == effSlotUtc) continue;
+            if (_suppressedCatchUpUtc[i] != 0 && _suppressedCatchUpUtc[i] == effSlotUtc) continue;
             if (_isSlotDup(i, effSlotUtc) || _isSlotDup(i, t.unix)) continue;
 
             uint32_t age = t.unix - effSlotUtc;
@@ -563,6 +573,7 @@ void Scheduler::onModeChanged(bool announceMode) {
 
     uint32_t newTriggers[MAX_SLOTS_PER_MODE] = {};
     ScheduleSlot newSlots[MAX_SLOTS_PER_MODE] = {};
+    uint32_t newSuppressedCatchUp[MAX_SLOTS_PER_MODE] = {};
     for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
         newSlots[i] = sched.slots[i];
     }
@@ -626,6 +637,7 @@ void Scheduler::onModeChanged(bool announceMode) {
                         pass2Local.hour() == sl.hour &&
                         pass2Local.minute() == sl.minute &&
                         nowUnix < pass2Utc) {
+                        newSuppressedCatchUp[i] = effSlotUtc;
                         continue;
                     }
                 }
@@ -636,6 +648,7 @@ void Scheduler::onModeChanged(bool announceMode) {
 
     memcpy(_lastTriggerUnix, newTriggers, sizeof(_lastTriggerUnix));
     memcpy(_lastTriggerSlot, newSlots, sizeof(_lastTriggerSlot));
+    memcpy(_suppressedCatchUpUtc, newSuppressedCatchUp, sizeof(_suppressedCatchUpUtc));
     _triggersLoaded = true;
     storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
 

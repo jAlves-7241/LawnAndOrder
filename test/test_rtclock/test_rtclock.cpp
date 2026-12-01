@@ -861,6 +861,44 @@ static void test_rtclock_fallback_placeholder_respects_timezone_offset(void) {
     TEST_ASSERT_EQUAL_UINT32(UNIX_DEFAULT_FALLBACK, gState.now.unix);
     TEST_ASSERT_EQUAL_UINT16(expected.year(), gState.now.year);
     TEST_ASSERT_EQUAL_UINT8(expected.hour(), gState.now.hour);
+
+    // 4. begin() on cold-boot corrupt I2C read (!readOk) and invalid non-OSF date also aligns fallback TZ
+    initAppState();
+    rtclock = RTClock();
+    rtclock._rtc.mockPresent = true;
+    rtclock._rtc.mockRawOverride = true;
+    rtclock._rtc.mockRawStatus = 0xFF; // floating bus -> !readOk
+    TEST_ASSERT_FALSE(rtclock.begin());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+    TEST_ASSERT_EQUAL_UINT32(UNIX_DEFAULT_FALLBACK, gState.now.unix);
+    TEST_ASSERT_EQUAL_UINT16(expected.year(), gState.now.year);
+    TEST_ASSERT_EQUAL_UINT8(expected.hour(), gState.now.hour);
+
+    initAppState();
+    rtclock = RTClock();
+    rtclock._rtc.mockPresent = true;
+    rtclock._rtc.adjust(DateTime(2000, 1, 1, 0, 0, 0)); // out-of-range without OSF -> commitUtc fails
+    rtclock._rtc.mockLostPower = false;
+    TEST_ASSERT_FALSE(rtclock.begin());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+    TEST_ASSERT_EQUAL_UINT32(UNIX_DEFAULT_FALLBACK, gState.now.unix);
+    TEST_ASSERT_EQUAL_UINT16(expected.year(), gState.now.year);
+    TEST_ASSERT_EQUAL_UINT8(expected.hour(), gState.now.hour);
+
+    // 5. Repeated begin() during I2C recovery while !wasValid preserves elapsed software-clock time
+    advanceMockMillis(120000UL); // +2 min on software clock
+    rtclock._rtc.mockPresent = false;
+    TEST_ASSERT_FALSE(rtclock.begin());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+    TEST_ASSERT_EQUAL_UINT32(UNIX_DEFAULT_FALLBACK + 120UL, gState.now.unix);
+
+    advanceMockMillis(60000UL); // +1 min more, OSF + year 2000 on recovery
+    rtclock._rtc.mockPresent = true;
+    rtclock._rtc.adjust(DateTime(2000, 1, 1, 0, 0, 0));
+    rtclock._rtc.mockLostPower = true;
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+    TEST_ASSERT_EQUAL_UINT32(UNIX_DEFAULT_FALLBACK + 180UL, gState.now.unix);
 }
 
 static void test_rtclock_osf_out_of_range_bcd_begin_fallthrough_and_local_to_utc_clamp(void) {

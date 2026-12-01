@@ -1842,6 +1842,42 @@ static void test_scheduler_cross_midnight_dup_and_dst_mid_hour_suspension_expiry
     scheduler.update();
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
+
+    // DST fall-back boot within 30 min of suppressed Pass 1 (00:30 UTC, susp expired 00:40 UTC, boot 00:45 UTC):
+    // Pass 1 must NOT catch up on boot, while Pass 2 at 01:30 UTC must still fire!
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    const uint32_t suspEndP1 = DateTime(2026, 10, 25, 0, 40, 0).unixtime();
+    const DateTime bootP1Utc(2026, 10, 25, 0, 45, 5);
+    const DateTime bootP1Loc = RTClock::utcToLocal(bootP1Utc);
+    gState.now = { bootP1Loc.year(), bootP1Loc.month(), bootP1Loc.day(), bootP1Loc.hour(),
+                   bootP1Loc.minute(), bootP1Loc.second(), bootP1Loc.dayOfTheWeek(), bootP1Utc.unixtime() };
+    scheduler.markSlotsSuppressedUntil(bootP1Utc.unixtime(), suspEndP1);
+    TEST_ASSERT_EQUAL_UINT32(0, scheduler._lastTriggerUnix[0]);
+    scheduler.begin(); // arms _catchUpPending = true
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive()); // Pass 1 suppressed!
+
+    gState.now = { p2Loc.year(), p2Loc.month(), p2Loc.day(), p2Loc.hour(), p2Loc.minute(), 0,
+                   p2Loc.dayOfTheWeek(), p2Utc.unixtime() };
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive()); // Pass 2 fires cleanly!
+    wateringCtrl.stop();
+
+    // Setup-incomplete guard: manual clock set while setup_done == false must not write sched_tr to NVS
+    Preferences::resetStorage();
+    storage = Storage();
+    storage.begin();
+    gState.setup_done = false;
+    gState.rtc_valid = true;
+    scheduler = Scheduler();
+    scheduler.begin();
+    rtclock.set(2026, 6, 15, 9, 0, 0, true);
+    scheduler.update();
+    Preferences pCheck;
+    TEST_ASSERT_TRUE(pCheck.begin("rega", true));
+    TEST_ASSERT_EQUAL(0, (int)pCheck.getBytesLength("sched_tr"));
+    pCheck.end();
 }
 
 };

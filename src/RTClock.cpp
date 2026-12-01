@@ -42,23 +42,31 @@ bool RTClock::_ensureRtcDriver() {
 
 bool RTClock::begin() {
     const bool wasValid = gState.rtc_valid;
-    if (wasValid && _anchorUnix >= UNIX_MIN_VALID && _anchorUnix <= UNIX_MAX_VALID &&
+    if (_anchorUnix >= UNIX_MIN_VALID && _anchorUnix <= UNIX_MAX_VALID &&
         gState.now.unix == _lastKnownUnix) {
         _incrementSoftwareClock();
     }
     const SystemTime prevTime = gState.now;
     _consecErrors = 0;
 
+    auto ensureFallbackTime = [&]() {
+        if (_anchorUnix >= UNIX_MIN_VALID && _anchorUnix <= UNIX_MAX_VALID &&
+            gState.now.unix == _lastKnownUnix) {
+            return;
+        }
+        _copyToState(utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK)));
+        gState.now.unix = UNIX_DEFAULT_FALLBACK;
+        _anchorMs = millis();
+        _anchorUnix = gState.now.unix;
+        _lastKnownUnix = gState.now.unix;
+    };
+
     if (!_ensureRtcDriver()) {
         LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_NOT_FOUND);
         _found = false;
         if (!wasValid) {
             gState.rtc_valid = false;
-            _copyToState(utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK)));
-            gState.now.unix = UNIX_DEFAULT_FALLBACK;
-            _anchorMs = millis();
-            _anchorUnix = gState.now.unix;
-            _lastKnownUnix = gState.now.unix;
+            ensureFallbackTime();
         }
         return false;
     }
@@ -77,6 +85,7 @@ bool RTClock::begin() {
             gState.rtc_valid = true;
         } else {
             gState.rtc_valid = false;
+            ensureFallbackTime();
         }
         return false;
     }
@@ -92,6 +101,7 @@ bool RTClock::begin() {
                 gState.rtc_valid = true;
             } else {
                 gState.rtc_valid = false;
+                ensureFallbackTime();
             }
             return false;
         }
@@ -166,20 +176,20 @@ bool RTClock::begin() {
                   (int)initialUtc.hour(), (int)initialUtc.minute(), (int)initialUtc.second());
             _found = false;
             gState.rtc_valid = false;
+            ensureFallbackTime();
             return false;
         }
         // Chip presente com OSF ativo e relogio ainda nao configurado: preservar OSF ate o utilizador acertar a hora
+        _lastReadMs = millis();
         if (_isValidDateTime(initialUtc)) {
             _copyToState(utcToLocal(initialUtc));
             gState.now.unix = initialUtc.unixtime();
+            _anchorMs = _lastReadMs;
+            _anchorUnix = gState.now.unix;
+            _lastKnownUnix = gState.now.unix;
         } else {
-            _copyToState(utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK)));
-            gState.now.unix = UNIX_DEFAULT_FALLBACK;
+            ensureFallbackTime();
         }
-        _lastReadMs = millis();
-        _anchorMs = _lastReadMs;
-        _anchorUnix = gState.now.unix;
-        _lastKnownUnix = gState.now.unix;
         return true;
     }
 
