@@ -1255,6 +1255,42 @@ static void test_watering_live_countdown_queue_step_and_clear_backoff(void) {
     TEST_ASSERT_EQUAL_UINT8(0, wateringCtrl._recoveryClearRetries);
 }
 
+static void test_watering_partial_recovery_history_deduplicates_across_failed_clear_reboots(void) {
+    // Finding #17: if NVS recovery-clear fails after recording a partial-recovery entry,
+    // subsequent reboots must NOT append duplicate identical history rows.
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.mode = AppMode::MEDIO;
+    gState.now = { 2026, 6, 15, 10, 0, 0, 1, RTClock::localToUtc(DateTime(2026, 6, 15, 10, 0, 0)).unixtime() };
+    history.clear();
+
+    RecoveryState rs = {};
+    rs.active = true;
+    rs.retry_count = MAX_RECOVERY_RETRIES; // triggers immediate abort + recordPartialRecovery + _clearRecoveryState
+    rs.start_unix_time = gState.now.unix - 600UL;
+    rs.queueLen = 1;
+    rs.queuePos = 0;
+    rs.queue[0] = { 0, 5UL * 60000UL };
+    rs.zone_dur_min[0] = 4;
+    rs.trigger = WaterTrigger::MANUAL;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
+
+    // Reboot #1 with NVS writeFail active -> records partial history once, _clearRecoveryState fails
+    Preferences::writeFail = true;
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    TEST_ASSERT_TRUE(wateringCtrl.hasPendingRecoveryClear());
+
+    // Reboot #2 (NVS still holds same RecoveryState) -> must NOT append a duplicate row!
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    Preferences::writeFail = false;
+}
+
 };
 
 int main(void) {
@@ -1284,5 +1320,6 @@ int main(void) {
     RUN_UT(test_watering_retries_failed_recovery_clear_even_after_test_run);
     RUN_UT(test_watering_recovery_blocked_on_config_failure_incomplete_setup_and_disabled_auto);
     RUN_UT(test_watering_live_countdown_queue_step_and_clear_backoff);
+    RUN_UT(test_watering_partial_recovery_history_deduplicates_across_failed_clear_reboots);
     return UNITY_END();
 }

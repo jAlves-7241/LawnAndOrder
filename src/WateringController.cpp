@@ -123,6 +123,21 @@ void WateringController::begin() {
             entry.min     = startDT.minute();
             entry.trigger = rec.trigger;
             memcpy(entry.zone_dur, rec.zone_dur_min, sizeof(entry.zone_dur));
+
+            // Deduplicate against latest recorded entry so a failed NVS recovery-clear
+            // (or power cut between LittleFS and NVS) cannot append duplicate rows across reboots.
+            HistoryEntry last = {};
+            if (history.readLast(1, &last) == 1 &&
+                last.year == entry.year &&
+                last.month == entry.month &&
+                last.day == entry.day &&
+                last.hour == entry.hour &&
+                last.min == entry.min &&
+                last.trigger == entry.trigger &&
+                memcmp(last.zone_dur, entry.zone_dur, sizeof(entry.zone_dur)) == 0) {
+                return;
+            }
+
             history.record(entry, false);
         };
 

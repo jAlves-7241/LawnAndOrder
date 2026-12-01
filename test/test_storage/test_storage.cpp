@@ -943,6 +943,26 @@ static void test_storage_triggers_retry_exponential_backoff_and_flush(void) {
     TEST_ASSERT_EQUAL_UINT32(1781540000UL, loaded[2]);
 }
 
+static void test_storage_unopened_nvs_surfaces_persistent_save_error(void) {
+    // Finding #8: when prefs.begin() fails at boot (_ready == false), Storage::update()
+    // returns early without incrementing retry counters, so hasPersistentSaveError() must
+    // still report true whenever a config or triggers save is pending on !_ready.
+    Storage unready;
+    TEST_ASSERT_FALSE(unready._ready);
+    TEST_ASSERT_FALSE(unready.hasPersistentSaveError());
+
+    TEST_ASSERT_FALSE(unready.save());
+    TEST_ASSERT_TRUE(unready.hasPendingSave());
+    TEST_ASSERT_TRUE(unready.hasPersistentSaveError());
+
+    // Same for triggers save pending on !_ready
+    Storage unreadyTrig;
+    uint32_t tr[MAX_SLOTS_PER_MODE] = { 1781500000UL, 0, 0, 0 };
+    unreadyTrig.saveLastTriggers(tr, MAX_SLOTS_PER_MODE);
+    TEST_ASSERT_TRUE(unreadyTrig.hasPendingTriggersSave());
+    TEST_ASSERT_TRUE(unreadyTrig.hasPersistentSaveError());
+}
+
 };
 
 void setUp(void) {
@@ -980,5 +1000,6 @@ int main(void) {
     RUN_UT(test_storage_disabled_mode_clears_suspension_on_load_and_import);
     RUN_UT(test_storage_retry_exponential_backoff_and_recovery_log);
     RUN_UT(test_storage_triggers_retry_exponential_backoff_and_flush);
+    RUN_UT(test_storage_unopened_nvs_surfaces_persistent_save_error);
     return UNITY_END();
 }

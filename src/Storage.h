@@ -122,6 +122,7 @@ public:
     bool hasPendingSave() const { return _savePending; }
     bool hasPendingTriggersSave() const { return _triggersSavePending; }
     bool hasPersistentSaveError() const {
+        if (!_ready && (_savePending || _triggersSavePending)) return true;
         return (_savePending && _saveRetryAttempts > 0) ||
                (_triggersSavePending && _triggersRetryAttempts > 0);
     }
