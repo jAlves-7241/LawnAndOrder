@@ -1289,6 +1289,39 @@ static void test_watering_partial_recovery_history_deduplicates_across_failed_cl
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
     Preferences::writeFail = false;
+
+    // 2. Stale pre-completion checkpoint subsumed by a completed cycle row:
+    //    cycle completed with {5, 5, 0, 0} in history, but NVS recovery-clear failed leaving
+    //    stale checkpoint {5, 0, 0, 0} -> reboot must NOT append a ghost partial row.
+    history.clear();
+    const uint32_t startUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime();
+    HistoryEntry completed = { 2026, 6, 15, 8, 0, { 5, 5, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(completed);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+
+    RecoveryState stale = {};
+    stale.active = true;
+    stale.retry_count = 0;
+    stale.start_unix_time = startUtc;
+    stale.queueLen = 2;
+    stale.queuePos = 1;
+    stale.queue[0] = { 0, 5UL * 60000UL };
+    stale.queue[1] = { 1, 5UL * 60000UL };
+    stale.zone_dur_min[0] = 5;
+    stale.zone_dur_min[1] = 0;
+    stale.trigger = WaterTrigger::AUTO;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(stale));
+
+    // Reboot after RECOVERY_MAX_AGE_S (expired) -> must NOT append ghost {5,0,0,0} row
+    gState.now = { 2026, 6, 15, 11, 0, 0, 1, RTClock::localToUtc(DateTime(2026, 6, 15, 11, 0, 0)).unixtime() };
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    HistoryEntry last = {};
+    TEST_ASSERT_EQUAL_UINT8(1, history.readLast(1, &last));
+    TEST_ASSERT_EQUAL_UINT8(5, last.zone_dur[0]);
+    TEST_ASSERT_EQUAL_UINT8(5, last.zone_dur[1]);
 }
 
 static void test_watering_max_retry_abort_stamps_auto_slot_and_wait_overhead_safety_gap(void) {

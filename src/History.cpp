@@ -487,6 +487,15 @@ bool History::clear(bool forceFormat, bool persistNvs) {
                 _ready = LittleFS.format() && LittleFS.begin(false);
             }
             if (!_ready) {
+                _lineCount = 0;
+                _cacheCount = 0;
+                _rotCorruptLines = 0;
+                _rotFailAttempts = 0;
+                _lastRotFailMs = 0;
+                _defHead = 0;
+                _defTail = 0;
+                _revision++;
+                for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FORMAT_FAIL);
                 return false;
             }

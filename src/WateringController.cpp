@@ -124,8 +124,9 @@ void WateringController::begin() {
             entry.trigger = rec.trigger;
             memcpy(entry.zone_dur, rec.zone_dur_min, sizeof(entry.zone_dur));
 
-            // Deduplicate against latest recorded entry so a failed NVS recovery-clear
-            // (or power cut between LittleFS and NVS) cannot append duplicate rows across reboots.
+            // Deduplicate against latest recorded entry (including stale pre-completion
+            // checkpoints subsumed by a completed cycle row) so a failed NVS recovery-clear
+            // or power cut between LittleFS and NVS cannot append duplicate/ghost rows.
             HistoryEntry last = {};
             if (history.readLast(1, &last) == 1 &&
                 last.year == entry.year &&
@@ -133,9 +134,17 @@ void WateringController::begin() {
                 last.day == entry.day &&
                 last.hour == entry.hour &&
                 last.min == entry.min &&
-                last.trigger == entry.trigger &&
-                memcmp(last.zone_dur, entry.zone_dur, sizeof(entry.zone_dur)) == 0) {
-                return;
+                last.trigger == entry.trigger) {
+                bool subsumed = true;
+                for (uint8_t z = 0; z < NUM_ZONES; z++) {
+                    if (last.zone_dur[z] < entry.zone_dur[z]) {
+                        subsumed = false;
+                        break;
+                    }
+                }
+                if (subsumed) {
+                    return;
+                }
             }
 
             history.record(entry, false);

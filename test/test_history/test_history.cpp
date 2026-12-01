@@ -1747,6 +1747,22 @@ static void test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_exp
     guard = 500;
     while (history.isRotating() && guard-- > 0) history.update();
     TEST_ASSERT_EQUAL_UINT8(0, history._rotFailAttempts);
+
+    // 6. Forced clear() whose fallback format() fails must zero RAM count/cache rather than leaking stale entryCount()
+    history.clear();
+    HistoryEntry preFail = { 2026, 10, 8, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(preFail);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    const uint32_t revBefore = history.revision();
+    LittleFS.removeFail = true;
+    LittleFS.formatFail = true;
+    TEST_ASSERT_FALSE(history.clear(true, false));
+    LittleFS.removeFail = false;
+    LittleFS.formatFail = false;
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_EQUAL_UINT8(0, history._cacheCount);
+    TEST_ASSERT_TRUE(history.revision() != revBefore);
 }
 
 };
