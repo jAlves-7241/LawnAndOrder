@@ -19,11 +19,14 @@ public:
     bool startTest(int8_t zone_idx);
     void stop();
     void deenergizeRelays();
+    void flushPendingRecoveryClear();
     void update();
 
-    bool         isActive()      const { return _active; }
-    uint8_t      currentZone()   const { return _zoneIdx; }
-    WaterTrigger activeTrigger() const { return _runTrigger; }
+    bool         isActive()                        const { return _active; }
+    uint8_t      currentZone()                     const { return _zoneIdx; }
+    WaterTrigger activeTrigger()                   const { return _runTrigger; }
+    bool         hasPendingRecoveryClear()         const { return _recoveryClearPending; }
+    bool         hasPersistentRecoveryClearError() const { return _recoveryClearPending && _recoveryClearRetries > 0; }
 
 private:
     UNIT_TEST_FRIEND

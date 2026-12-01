@@ -388,6 +388,12 @@ void WateringController::deenergizeRelays() {
     _deactivateAll();
 }
 
+void WateringController::flushPendingRecoveryClear() {
+    if (!_active && _recoveryClearPending) {
+        _clearRecoveryState(true);
+    }
+}
+
 // ─────────────────────────────────────────────────────────
 // update()
 // ─────────────────────────────────────────────────────────

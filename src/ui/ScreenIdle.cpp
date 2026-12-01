@@ -7,6 +7,7 @@
 #include "../RTClock.h"
 #include "../History.h"
 #include "../Storage.h"
+#include "../WateringController.h"
 #include <RTClib.h>
 
 static const char* monthAbbrev(uint8_t month) {
@@ -41,7 +42,7 @@ void ScreenIdle::onEnter(UI& ui) {
     _lastSkippedSlot = !scheduler.hasSkippedSlot();
     _lastSkippedHour = 0xFF;
     _lastSkippedMin = 0xFF;
-    _lastNvsSaveErr = !storage.hasPersistentSaveError();
+    _lastNvsSaveErr = !(storage.hasPersistentSaveError() || wateringCtrl.hasPersistentRecoveryClearError());
     render(ui);
 }
 
@@ -86,7 +87,8 @@ void ScreenIdle::update(UI& ui) {
                               _lastSkippedMin != scheduler.skippedMin()))) {
         needsRender = true;
     }
-    if (_lastNvsSaveErr != storage.hasPersistentSaveError()) needsRender = true;
+    const bool curNvsSaveErr = storage.hasPersistentSaveError() || wateringCtrl.hasPersistentRecoveryClearError();
+    if (_lastNvsSaveErr != curNvsSaveErr) needsRender = true;
 
     if (needsRender) {
         render(ui);
@@ -126,7 +128,7 @@ void ScreenIdle::fullRender(UI& ui) {
     _lastSkippedSlot = skippedSlot;
     _lastSkippedHour = scheduler.skippedHour();
     _lastSkippedMin = scheduler.skippedMin();
-    const bool nvsSaveErr = storage.hasPersistentSaveError();
+    const bool nvsSaveErr = storage.hasPersistentSaveError() || wateringCtrl.hasPersistentRecoveryClearError();
     _lastNvsSaveErr = nvsSaveErr;
 
     char b0[LCD_COLS+1], b1[LCD_COLS+1], b2[LCD_COLS+1], b3[LCD_COLS+1];

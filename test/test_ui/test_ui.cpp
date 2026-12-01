@@ -1834,6 +1834,24 @@ static void test_ui_setup_completion_saves_immediately_despite_pending_backup_an
     TEST_ASSERT_FALSE(storage.hasPersistentSaveError());
     testUi.update();
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) == nullptr);
+
+    // 3. Persistent WateringController recovery-clear error also surfaces TXT_IDLE_NVS_ERR on Idle
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 5);
+    wateringCtrl.update();
+    Preferences::writeFail = true;
+    wateringCtrl.stop();
+    advanceMockMillis(5000UL);
+    wateringCtrl.update();
+    TEST_ASSERT_TRUE(wateringCtrl.hasPersistentRecoveryClearError());
+    testUi.update();
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) != nullptr);
+
+    Preferences::writeFail = false;
+    wateringCtrl.flushPendingRecoveryClear();
+    TEST_ASSERT_FALSE(wateringCtrl.hasPersistentRecoveryClearError());
+    testUi.update();
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_NVS_ERR) == nullptr);
 }
 
 };

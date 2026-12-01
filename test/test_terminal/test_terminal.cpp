@@ -1273,6 +1273,53 @@ static void test_terminal_reboot_flushes_pending_triggers(void) {
     TEST_ASSERT_EQUAL_UINT32(1781510400UL, loaded[0]);
 }
 
+static void test_terminal_reboot_flushes_pending_recovery_clear_and_status(void) {
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Entrada", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+    rtclock.set(2026, 6, 15, 10, 0, 0);
+
+    // 1. Start watering (persists active RecoveryState), then fail NVS clear on stop()
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 5);
+    wateringCtrl.update();
+    Preferences::writeFail = true;
+    wateringCtrl.stop();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_TRUE(wateringCtrl.hasPendingRecoveryClear());
+    TEST_ASSERT_FALSE(wateringCtrl.hasPersistentRecoveryClearError());
+
+    // After first failed 5 s retry -> status surfaces TXT_TERM_STAT_NVS_PEND
+    advanceMockMillis(5000UL);
+    wateringCtrl.update();
+    TEST_ASSERT_TRUE(wateringCtrl.hasPersistentRecoveryClearError());
+    Serial.reset();
+    Serial.feedInput("status\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_NVS_PEND) != std::string::npos);
+
+    // 2. When NVS recovers before reboot, `reboot` flushes the stale active RecoveryState so
+    //    the stopped cycle cannot resume and double-water after restart
+    Preferences::writeFail = false;
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_FALSE(wateringCtrl.hasPendingRecoveryClear());
+    RecoveryState rs = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(rs));
+    TEST_ASSERT_FALSE(rs.active);
+
+    // Confirm a simulated boot does not resume the stopped cycle
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+}
+
 };
 
 int main(void) {
@@ -1316,5 +1363,6 @@ int main(void) {
     RUN_UT(test_terminal_enhanced_status_diagnostics_and_wrap_safe_uptime);
     RUN_UT(test_terminal_clear_history_rejected_while_watering_active);
     RUN_UT(test_terminal_reboot_flushes_pending_triggers);
+    RUN_UT(test_terminal_reboot_flushes_pending_recovery_clear_and_status);
     return UNITY_END();
 }

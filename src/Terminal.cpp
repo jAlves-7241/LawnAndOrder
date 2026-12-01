@@ -769,7 +769,7 @@ void Terminal::_cmdStatus(char* /*args*/) {
     if (storage.configLoadFailed()) {
         Serial.println(TXT_TERM_STAT_CFG_LOST);
     }
-    if (storage.hasPersistentSaveError()) {
+    if (storage.hasPersistentSaveError() || wateringCtrl.hasPersistentRecoveryClearError()) {
         Serial.println(TXT_TERM_STAT_NVS_PEND);
     }
     if (ui.hasDisplayBusFault()) {
@@ -996,6 +996,7 @@ void Terminal::_cmdClearHistory(char* args) {
 void Terminal::_cmdReboot(char* /*args*/) {
     LOG_I(TXT_LOG_TAG_TERM, TXT_LOG_TERM_REBOOT);
     wateringCtrl.deenergizeRelays();
+    wateringCtrl.flushPendingRecoveryClear();
     history.flushDeferredBeforeReboot();
     if (!ui.inSetup()) {
         ui.goIdle();
