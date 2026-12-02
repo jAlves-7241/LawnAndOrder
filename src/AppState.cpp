@@ -26,6 +26,8 @@ static_assert(SCHED_CUSTOM_SLOTS >= 1 && SCHED_CUSTOM_SLOTS <= MAX_SLOTS_PER_MOD
               "SCHED_CUSTOM_SLOTS must be within 1..MAX_SLOTS_PER_MODE");
 static_assert(SCHED_CUSTOM_INTERVAL >= 1 && SCHED_CUSTOM_INTERVAL <= 14,
               "SCHED_CUSTOM_INTERVAL must be within 1..14 days");
+static_assert(TIMEZONE_OFFSET >= -12 && TIMEZONE_OFFSET <= 14,
+              "TIMEZONE_OFFSET must be within -12..+14 hours");
 
 AppState gState;
 
@@ -122,7 +124,7 @@ uint16_t computeMinCustomSpacing() {
     uint16_t total = 0;
     uint8_t enCount = 0;
     for (int z = 0; z < NUM_ZONES; z++) {
-        if (gState.zones[z].enabled) {
+        if (gState.zones[z].enabled && gState.zones[z].duration_min > 0) {
             total += gState.zones[z].duration_min;
             enCount++;
         }
@@ -218,7 +220,6 @@ void initAppState() {
 
     // ── Watering ─────────────────────────────────────────
     gState.watering = { false, false, 0, 0, 0, 0, 0 };
-    resetI2cRecoveryCount();
 
     // ── Custom run defaults ──────────────────────────────
     for (int i = 0; i < NUM_ZONES; i++) gState.custom_sel[i] = false;

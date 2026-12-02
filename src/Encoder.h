@@ -17,7 +17,8 @@ public:
 
     void begin();
 
-    // Returns accumulated rotation delta since last call (clamped to ±127). Resets on read.
+    // Drains up to ±127 detents from the accumulated rotation delta since the last call
+    // (any overflow remainder stays queued for subsequent calls).
     int8_t getRotation();
 
     // Returns true exactly once per physical click (debounced).

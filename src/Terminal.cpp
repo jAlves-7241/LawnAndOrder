@@ -258,6 +258,7 @@ void Terminal::_drainInput() {
     _ansiStartMs = 0;
     _ignore_rest = false;
     _tailDirty = false;
+    _last_c = 0;
 }
 
 // Feed a character into the ANSI sequence accumulator.
@@ -903,8 +904,13 @@ void Terminal::_cmdSetTime(char *args) {
         return;
     }
 
-    // Atualizar o scheduler e editores de relogio imediatamente (hardware ou fallback software)
-    scheduler.onModeChanged(false);
+    // Atualizar o scheduler e editores de relogio imediatamente (hardware ou fallback software).
+    // Evitar gravacao prematura de sched_tr na NVS enquanto o assistente inicial nao concluiu.
+    if (gState.setup_done && !ui.inSetup()) {
+        scheduler.onModeChanged(false);
+    } else {
+        scheduler.refreshNext();
+    }
     ui.refreshClockEditors();
 
     if (hwSaved) {

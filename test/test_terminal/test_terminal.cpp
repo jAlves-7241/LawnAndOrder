@@ -1364,6 +1364,40 @@ static void test_terminal_no_arg_commands_reject_trailing_arguments(void) {
     wateringCtrl.stop();
 }
 
+static void test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard(void) {
+    // 1. [F18] _drainInput() during export_history must clear _last_c so a bare '\n' after export
+    //    is not swallowed by stale '\r' from CRLF "export_history\r\n".
+    gState.rtc_valid = true;
+    HistoryEntry e = { 2026, 6, 15, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e);
+    Serial.reset();
+    Serial.feedInput("export_history\r\n");
+    terminal.update();
+    // Drain export completely
+    int guard = 100;
+    while (history.isExporting() && guard-- > 0) {
+        terminal.update();
+        history.update();
+    }
+    TEST_ASSERT_FALSE(history.isExporting());
+    TEST_ASSERT_EQUAL_CHAR(0, terminal._last_c);
+
+    // 2. [F18] set_time via Serial while setup_done == false must NOT write sched_tr to NVS
+    Preferences::resetStorage();
+    storage = Storage();
+    storage.begin();
+    gState.setup_done = false;
+    _ui_in_setup = true;
+    Serial.reset();
+    Serial.feedInput("set_time 2026-06-15 09:00:00\r\n");
+    terminal.update();
+    Preferences pCheck;
+    TEST_ASSERT_TRUE(pCheck.begin("rega", true));
+    TEST_ASSERT_EQUAL(0, (int)pCheck.getBytesLength("sched_tr"));
+    pCheck.end();
+    _ui_in_setup = false;
+}
+
 };
 
 int main(void) {
@@ -1409,5 +1443,6 @@ int main(void) {
     RUN_UT(test_terminal_reboot_flushes_pending_triggers);
     RUN_UT(test_terminal_reboot_flushes_pending_recovery_clear_and_status);
     RUN_UT(test_terminal_no_arg_commands_reject_trailing_arguments);
+    RUN_UT(test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard);
     return UNITY_END();
 }

@@ -26,7 +26,7 @@
 #include "Terminal.h"
 #include "i18n.h"
 
-Display display;
+static Display display;
 static Encoder encoder(PIN_CLK, PIN_DT, PIN_SW);
 UI             ui(display, encoder);
 
@@ -69,7 +69,7 @@ static void espErrDesc(esp_err_t err, char* buf, size_t len) {
 
 static I2CRecoveryState gI2cRecState;
 
-void recoverI2C() {
+static void recoverI2C() {
     recoverI2CWith(display, rtclock, gI2cRecState);
 }
 
