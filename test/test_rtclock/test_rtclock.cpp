@@ -151,12 +151,13 @@ static void test_rtclock_throttle_after_internal_set(void) {
     rtclock.begin();
     gState.rtc_valid = true;
     setMockMillis(100000);
-    rtclock._lastReadMs = 100000;
+    rtclock._lastReadMs = 50000;
 
     uint32_t nowMs = millis();
-    rtclock.set(gState.now.year, gState.now.month, gState.now.day,
-                gState.now.hour, gState.now.min, gState.now.sec);
-    rtclock._lastReadMs = nowMs;
+    TEST_ASSERT_TRUE(rtclock.set(gState.now.year, gState.now.month, gState.now.day,
+                                 gState.now.hour, gState.now.min, gState.now.sec));
+    // set() itself must refresh _lastReadMs to throttle subsequent periodic reads
+    TEST_ASSERT_EQUAL_UINT32(nowMs, rtclock._lastReadMs);
 
     advanceMockMillis(10000);
     uint32_t savedMs = rtclock._lastReadMs;
@@ -331,7 +332,8 @@ static void test_rtclock_battery_warning_dedup_export_deferral_and_hotplug_logs(
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_RTC_BAT_FAIL_REC) != std::string::npos);
 #endif
 
-    // 3. Hotplug with software-valid clock and lostPower restores time to RTC, bumps revision, and logs HOT_RESTORED
+    // 3. Hotplug with software-valid clock and lostPower restores RAM time to RTC without
+    //    spuriously bumping revision (zero jump) and logs HOT_RESTORED
     rtclock._found = false;
     rtclock._rtc.mockPresent = true;
     rtclock._rtc.mockLostPower = true;
@@ -339,7 +341,7 @@ static void test_rtclock_battery_warning_dedup_export_deferral_and_hotplug_logs(
     advanceMockMillis(31000);
     Serial.reset();
     rtclock.update();
-    TEST_ASSERT_EQUAL_UINT32(revBefore + 1, rtclock.revision());
+    TEST_ASSERT_EQUAL_UINT32(revBefore, rtclock.revision());
 #if LOG_LEVEL >= LVL_INFO
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_RTC_HOT_RESTORED) != std::string::npos);
 #endif
@@ -510,10 +512,10 @@ static void test_rtclock_manual_revision_only_tracks_valid_sets(void) {
     TEST_ASSERT_TRUE(gState.rtc_valid);
     TEST_ASSERT_EQUAL_UINT32(2, rtclock.manualRevision());
 
-    // Hotplug sync bumps revision() but NOT manualRevision(), and logs TIME_JUMP on >300s drift
+    // Hotplug sync with >300s drift bumps revision() but NOT manualRevision()
     rtclock._found = false;
     rtclock._rtc.mockPresent = true;
-    rtclock._rtc.adjust(DateTime(2026, 6, 15, 9, 10, 0));
+    rtclock._rtc.adjust(DateTime(2026, 6, 15, 9, 20, 0));
     uint32_t revBefore = rtclock.revision();
     advanceMockMillis(31000);
     rtclock.update();
@@ -530,13 +532,23 @@ static void test_rtclock_manual_revision_only_tracks_valid_sets(void) {
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_RTC_TIME_JUMP) != std::string::npos);
 #endif
 
-    // Hotplug OSF restore bumps revision() but NOT manualRevision()
+    // Hotplug OSF RAM restore keeps revision() and manualRevision() unchanged (zero jump)
     rtclock._found = false;
     rtclock._rtc.mockLostPower = true;
     revBefore = rtclock.revision();
     advanceMockMillis(31000);
     rtclock.update();
-    TEST_ASSERT_EQUAL_UINT32(revBefore + 1, rtclock.revision());
+    TEST_ASSERT_EQUAL_UINT32(revBefore, rtclock.revision());
+    TEST_ASSERT_EQUAL_UINT32(2, rtclock.manualRevision());
+
+    // Zero-drift hotplug sync while already valid also avoids spurious revision() bump
+    rtclock._found = false;
+    rtclock._rtc.mockLostPower = false;
+    advanceMockMillis(31000);
+    rtclock._rtc.adjust(DateTime(gState.now.unix + 31UL));
+    revBefore = rtclock.revision();
+    rtclock.update();
+    TEST_ASSERT_EQUAL_UINT32(revBefore, rtclock.revision());
     TEST_ASSERT_EQUAL_UINT32(2, rtclock.manualRevision());
 
     // >300s hardware clock drift bumps revision() but NOT manualRevision()
@@ -926,15 +938,33 @@ static void test_rtclock_osf_out_of_range_bcd_begin_fallthrough_and_local_to_utc
     TEST_ASSERT_TRUE(rtclock.begin());
     TEST_ASSERT_FALSE(gState.rtc_valid);
 
-    // 3. [L-9] localToUtc() does not underflow uint32_t on epoch-zero input, and refreshLocalTime()
-    //    guards UNIX_MAX_VALID
+    // 3. [L-9 / F20] localToUtc() clamps to SECONDS_FROM_1970_TO_2000 (avoiding RTClib year-2106 underflow)
+    //    and refreshLocalTime() guards UNIX_MAX_VALID
     DateTime clamped = RTClock::localToUtc(DateTime(0UL));
-    TEST_ASSERT_LESS_OR_EQUAL_UINT32(86400UL, clamped.unixtime());
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)SECONDS_FROM_1970_TO_2000, clamped.unixtime());
+    TEST_ASSERT_EQUAL_UINT16(2000, clamped.year());
 
     gState.now.unix = UNIX_MAX_VALID + 100UL;
     gState.now.year = 2026;
     rtclock.refreshLocalTime();
     TEST_ASSERT_EQUAL_UINT16(2026, gState.now.year);
+
+    // 4. [F14] begin() must NOT clear _batteryLow when an all-zero corrupt read fails _isValidDateTime()
+    rtclock = RTClock();
+    rtclock._rtc.mockPresent = true;
+    rtclock._rtc.mockLostPower = true;
+    gState.rtc_valid = false;
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_TRUE(rtclock.isBatteryLow());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+
+    rtclock._rtc.mockRawOverride = true;
+    rtclock._rtc.mockRawStatus = 0x00; // OSF=0
+    memset(rtclock._rtc.mockRawTime, 0x00, sizeof(rtclock._rtc.mockRawTime)); // month=0, day=0 (corrupt)
+    TEST_ASSERT_FALSE(rtclock.begin());
+    TEST_ASSERT_TRUE(rtclock.isBatteryLow());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+    rtclock._rtc.mockRawOverride = false;
 }
 
 };

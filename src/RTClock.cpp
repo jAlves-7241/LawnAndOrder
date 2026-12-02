@@ -90,7 +90,7 @@ bool RTClock::begin() {
         return false;
     }
 
-    auto commitUtc = [&](const DateTime& dt) -> bool {
+    auto commitUtc = [&](const DateTime& dt, bool clearBatteryLow = false) -> bool {
         if (!_isValidDateTime(dt)) {
             LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
                   (int)dt.year(), (int)dt.month(), (int)dt.day(),
@@ -105,6 +105,12 @@ bool RTClock::begin() {
             }
             return false;
         }
+
+        if (clearBatteryLow) {
+            _batRecoveryWarned = false;
+            if (!wasValid) _batteryLow = false;
+        }
+        gState.rtc_valid = true;
 
         DateTime localDt = utcToLocal(dt);
         _copyToState(localDt);
@@ -156,29 +162,15 @@ bool RTClock::begin() {
                 return false;
             }
             _lostPower = false;
-            gState.rtc_valid = true;
-            return commitUtc(verifiedUtc);
+            return commitUtc(verifiedUtc, false);
         } else {
             LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_LOW);
             gState.rtc_valid = false;
         }
-    } else {
-        _batRecoveryWarned = false;
-        if (!wasValid) _batteryLow = false;
-        gState.rtc_valid = true;
     }
-    
+
     // Proteger o arranque contra barramento I2C preso ou corrompido
     if (_lostPower) {
-        if (initialUtc.month() < 1 || initialUtc.month() > 12 || initialUtc.day() < 1 || initialUtc.day() > 31) {
-            LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
-                  (int)initialUtc.year(), (int)initialUtc.month(), (int)initialUtc.day(),
-                  (int)initialUtc.hour(), (int)initialUtc.minute(), (int)initialUtc.second());
-            _found = false;
-            gState.rtc_valid = false;
-            ensureFallbackTime();
-            return false;
-        }
         // Chip presente com OSF ativo e relogio ainda nao configurado: preservar OSF ate o utilizador acertar a hora
         _lastReadMs = millis();
         if (_isValidDateTime(initialUtc)) {
@@ -193,7 +185,7 @@ bool RTClock::begin() {
         return true;
     }
 
-    return commitUtc(initialUtc);
+    return commitUtc(initialUtc, true);
 }
 
 bool RTClock::probe() {
@@ -238,11 +230,13 @@ void RTClock::update() {
                     _batRecoveryWarned = false;
                     if (!wasValid) _batteryLow = false;
                     const uint32_t newUnix = utcDt.unixtime();
+                    bool jumped = !wasValid;
                     if (wasValid && _anchorUnix >= UNIX_MIN_VALID) {
                         uint32_t elapsedSec = (nowMs - _anchorMs) / 1000UL;
                         uint32_t expectedUnix = _anchorUnix + elapsedSec;
                         int64_t drift = (int64_t)newUnix - (int64_t)expectedUnix;
                         if (drift > 300 || drift < -300) {
+                            jumped = true;
                             LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_TIME_JUMP);
                         }
                     }
@@ -253,7 +247,7 @@ void RTClock::update() {
                     _anchorMs = nowMs;
                     _anchorUnix = gState.now.unix;
                     _lastKnownUnix = gState.now.unix;
-                    _revision++;
+                    if (jumped) _revision++;
                     LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_SYNC,
                           (int)gState.now.year, (int)gState.now.month, (int)gState.now.day,
                           (int)gState.now.hour, (int)gState.now.min, (int)gState.now.sec);
@@ -285,7 +279,6 @@ void RTClock::update() {
                         _anchorMs = nowMs;
                         _anchorUnix = gState.now.unix;
                         _lastKnownUnix = gState.now.unix;
-                        _revision++;
                         LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_RESTORED);
                     } else {
                         _found = false;
@@ -299,14 +292,7 @@ void RTClock::update() {
                 } else {
                     _batteryLow = true;
                     gState.rtc_valid = false;
-                    if (utcDt.month() < 1 || utcDt.month() > 12 || utcDt.day() < 1 || utcDt.day() > 31) {
-                        LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
-                              (int)utcDt.year(), (int)utcDt.month(), (int)utcDt.day(),
-                              (int)utcDt.hour(), (int)utcDt.minute(), (int)utcDt.second());
-                        _found = false;
-                    } else {
-                        LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_LOW);
-                    }
+                    LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_LOW);
                 }
             }
         }
@@ -739,12 +725,14 @@ DateTime RTClock::utcToLocal(const DateTime& utcDt) {
 
 DateTime RTClock::localToUtc(const DateTime& localDt, uint32_t afterUtc) {
     int64_t stdSigned = (int64_t)localDt.unixtime() - (int64_t)TIMEZONE_OFFSET * 3600LL;
-    uint32_t stdUtcUnix = (stdSigned > 0) ? (uint32_t)stdSigned : 0UL;
+    uint32_t stdUtcUnix = (stdSigned > (int64_t)SECONDS_FROM_1970_TO_2000)
+        ? (uint32_t)stdSigned : (uint32_t)SECONDS_FROM_1970_TO_2000;
     if (!gState.auto_dst) {
         return DateTime(stdUtcUnix);
     }
 
-    uint32_t dstUtcUnix = (stdUtcUnix >= 3600UL) ? (stdUtcUnix - 3600UL) : 0UL;
+    uint32_t dstUtcUnix = (stdUtcUnix >= (uint32_t)SECONDS_FROM_1970_TO_2000 + 3600UL)
+        ? (stdUtcUnix - 3600UL) : (uint32_t)SECONDS_FROM_1970_TO_2000;
     bool dstAtDst = _isEU_DST(DateTime(dstUtcUnix));
     bool dstAtStd = _isEU_DST(DateTime(stdUtcUnix));
 
