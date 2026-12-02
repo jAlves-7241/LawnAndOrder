@@ -40,7 +40,8 @@ public:
     void update();
 
     // Call this whenever the active mode changes (from UI dispatch) or schedule must recompute.
-    // Clears persisted DST trigger guards and recomputes next_* immediately so the IDLE screen updates.
+    // Preserves matching (hour, min) DST trigger guards, stamps recently elapsed slots within
+    // SCHED_CATCHUP_WINDOW_S, and recomputes next_* immediately so the IDLE screen updates.
     void onModeChanged(bool announceMode = true);
 
     // Recompute next_* immediately without clearing persisted DST fall-back trigger guards
@@ -94,6 +95,7 @@ private:
                           uint8_t& outIdx, uint8_t& outHour, uint8_t& outMin);
     void _handleSlotCollision(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix);
     bool _tryCatchUp(const SystemTime& t, bool allowExactSecond = false);
+    void _ensureTriggersLoaded();
     bool _isSlotDup(uint8_t slotIdx, uint32_t ts) const;
     static uint32_t _resolveSlotUtc(const DateTime& slotLocal, uint32_t afterUtc, bool* outDstSkipped = nullptr);
 
