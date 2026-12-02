@@ -901,7 +901,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
     TEST_ASSERT_EQUAL_UINT32(DateTime(2026, 10, 25, 0, 15, 0).unixtime(), dstTrig);
     wateringCtrl.stop();
 
-    // Simulate RTC drop + hotplug OSF restore at 00:30 UTC -> bumps revision(), not manualRevision()
+    // Simulate RTC drop + hotplug OSF restore at 00:30 UTC (preserves revision() and manualRevision())
     rtclock._found = false;
     rtclock._rtc.mockLostPower = true;
     advanceMockMillis(900000UL); // +15 min -> 00:30 UTC

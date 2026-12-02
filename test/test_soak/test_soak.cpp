@@ -948,7 +948,7 @@ static void test_soak_transient_rtc_disconnect_preserves_triggers(void) {
     wateringCtrl.stop();
 
     // Transient RTC disconnect (3 failed polls -> _found=false) + I2C hotplug reconnect
-    // (bumps rtclock.revision(), NOT manualRevision())
+    // (zero-drift reconnect preserves revision(); >300 s drift bumps revision(), never manualRevision())
     rtclock._rtc.mockPresent = false;
     utc += 29;
     rtclock._rtc.adjust(DateTime(utc));

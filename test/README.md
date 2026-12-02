@@ -97,7 +97,7 @@ test/
 * `test_rtclock_refresh_local_time_on_dst_toggle`: Verifies immediate local hour recalculation when `auto_dst` is toggled.
 * `test_rtclock_initial_lost_power_preserves_osf_and_rejects_invalid_set`: Verifies initial boot preserves DS3231 OSF when RAM is invalid and `set()` validates calendar bounds & hardware presence.
 * `test_rtclock_hotplug_validates_reading_and_tracks_revision`: Verifies hotplug keeps `rtc_valid` false on invalid hardware dates and `set()` increments `revision()`.
-* `test_rtclock_battery_warning_dedup_export_deferral_and_hotplug_logs`: Verifies `_batRecoveryWarned` deduplication across repeated 30s polls with persistent `lostPower()`, hardware poll deferral while CSV export is active (`_log_suspended`), hotplug `revision()` increment and `HOT_RESTORED`/`BAT_LOW` logs, and deduplicated `set()` logs.
+* `test_rtclock_battery_warning_dedup_export_deferral_and_hotplug_logs`: Verifies `_batRecoveryWarned` deduplication across repeated 30s polls with persistent `lostPower()`, hardware poll deferral while CSV export is active (`_log_suspended`), zero-drift hotplug `revision()` preservation and `HOT_RESTORED`/`BAT_LOW` logs, and deduplicated `set()` logs.
 * `test_rtclock_manual_revision_only_tracks_valid_sets`: Verifies `manualRevision()` increments only on valid `set()` calls (hardware and RAM fallback) and stays invariant on invalid dates, `begin()`, hotplug sync/OSF restore, and >300s clock drift.
 * `test_rtclock_i2c_read_fail_blocks_spurious_adjust_and_hotplug_corrupt_guard`: Verifies failed I2C status/time reads do not trigger spurious `adjust()` writes or corrupt hotplug overwrites.
 * `test_rtclock_battery_low_latch_periodic_recheck_and_clear`: Verifies `isBatteryLow()` latches on OSF, re-checks periodically, and clears cleanly once time is saved to hardware.
@@ -148,6 +148,8 @@ test/
 * `test_scheduler_explicit_stop_cancels_deferred_collision_catchup`: Verifies manual `stop()` cancels any deferred collision catch-up, sets the skipped-slot indicator, and stamps the slot against reboot catch-up.
 * `test_scheduler_mode_change_stamps_recent_slots_and_preserves_custom_dst_guard`: Verifies `onModeChanged()` stamps recently elapsed slots and carries over per-slot `(hour, min)` DST guards across unrelated custom edits and mode switches.
 * `test_scheduler_cross_midnight_dup_and_dst_mid_hour_suspension_expiry`: Verifies cross-midnight `_isSlotDup()` checks on `dayOffset == 1`, DST fall-back mid-hour suspension expiry suppressing Pass-1 boot catch-up while still allowing Pass 2 to fire, and no NVS `sched_tr` writes on clock set while `!setup_done`.
+* `test_scheduler_dst_fallback_pass2_catchup_after_outage_and_custom_ref_midnight`: Verifies Pass-2 boot catch-up after an outage spanning DST fall-back suspension expiry and `custom_ref_day` midnight anchoring across `EVERY_X_DAYS` schedules.
+* `test_scheduler_compute_next_custom_1day_dup_skip_cycle_expired_and_collisions`: Verifies `computeNext()` skips duplicate 1-day custom slots across midnight, `isCycleExpired()` guards, and consecutive collision handling.
 
 ### `test_storage`
 * `test_storage_export_hex_length_and_format`: Verifies exported string length equals `sizeof(AppConfigBlob) * 2` (72 hex chars for NVS v5 + CRC16) with valid uppercase hexadecimal representation.
@@ -176,6 +178,7 @@ test/
 * `test_storage_disabled_mode_clears_suspension_on_load_and_import`: Verifies `DESATIVADO` mode clears stale `suspended`/`suspended_until` state on NVS load and hex import.
 * `test_storage_triggers_retry_exponential_backoff_and_flush`: Verifies failed `sched_tr` writes retry with exponential backoff in `Storage::update()` and flush immediately via `flushPendingTriggers()`.
 * `test_storage_unopened_nvs_surfaces_persistent_save_error`: Verifies unopened NVS (`!_ready`) immediately surfaces `hasPersistentSaveError()` and retries reopening the namespace on backoff.
+* `test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_history`: Verifies deferred NVS reopen avoids `uint32_t` backoff underflow when flash ops advance `millis()`, seeds `_configSeq` from existing flash slots, and fails closed on history cache queries when NVS is unopened.
 
 ### `test_history`
 * `test_history_entry_to_line_format`: Validates ISO 8601 formatting (`YYYY-MM-DDTHH:MM,<trigger>,d0,d1,d2,d3`) across `AUTO` ('A'), `MANUAL` ('M'), and `CUSTOM` ('C') triggers.
@@ -213,6 +216,7 @@ test/
 * `test_history_rotation_preserves_duplicate_newline_in_merge_and_fallback`: Verifies tail-overlap dedup never consumes a newly appended `newLine` matching the tail of `/history.csv` during rotation merge or rename-failure fallback.
 * `test_history_reboot_flush_reclaims_tmp_before_journaling_and_skips_doomed_rotation`: Verifies `flushDeferredBeforeReboot()` unlinks `/hist_tmp.csv` before journaling pending entries on tight flash and avoids starting doomed rotations at capacity.
 * `test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_export_and_rot_backoff`: Verifies `>8` pending entry dedup via `prevValidPend`, RAM cache resync after corrupt-line scrubbing, canonical CSV export formatting, rotation failure backoff, and zeroing RAM state when forced-clear `format()` fails.
+* `test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_closed_nvs`: Verifies `clear(true)` on an unready FS still wipes/reformats mountable LittleFS and handles fail-closed unopened NVS safely.
 
 ### `test_terminal`
 * `test_terminal_help_command`: Help menu formatting and command presence.
@@ -230,7 +234,7 @@ test/
 * `test_terminal_unknown_and_case_insensitive_commands`: Verifies unknown command dispatch, case insensitivity (`HeLp`), and whitespace tolerance.
 * `test_terminal_set_time_rejects_trailing_garbage_and_plus_sign`: Verifies `set_time` rejects trailing characters, `+` prefixes, and >4-digit years.
 * `test_terminal_status_truthful_when_rtc_invalid`: Verifies `status` reports suspended/awaiting-RTC states truthfully when `!gState.rtc_valid`.
-* `test_terminal_reboot_deenergizes_active_relays_preserving_recovery`: Verifies `reboot` forces active relay pins `HIGH` (OFF) while preserving NVS `RecoveryState`.
+* `test_terminal_reboot_deenergizes_active_relays_preserving_recovery`: Verifies `reboot` forces active relay pins to `RELAY_OFF` while preserving NVS `RecoveryState`.
 * `test_terminal_pending_clear_expires_and_ctrl_c_clears_overflow`: Verifies 30s expiration of pending `clear_history` prompts and Ctrl+C recovery from overflow ignore mode.
 * `test_terminal_import_active_guard_setup_sync_and_set_time_strict`: Verifies active-watering `import_config` rejection, `syncSetupState()` dispatch, strict `set_time` syntax parsing, and `refreshClockEditors()`.
 * `test_terminal_midline_batch_coalesces_tail_redraw`: Verifies contiguous mid-line inserts coalesce into a single `\033[K` tail redraw.
@@ -256,6 +260,7 @@ test/
 * `test_terminal_reboot_flushes_pending_triggers`: Verifies `reboot` flushes pending `sched_tr` trigger guard writes before restarting.
 * `test_terminal_reboot_flushes_pending_recovery_clear_and_status`: Verifies `reboot` flushes pending NVS recovery-clear writes and `status` surfaces persistent recovery-clear errors and `DESATIVADO` priority over stale suspension.
 * `test_terminal_no_arg_commands_reject_trailing_arguments`: Verifies all zero-argument CLI commands reject unexpected trailing arguments with `TXT_TERM_ERR_NO_ARGS`.
+* `test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard`: Verifies post-export input drain resets `_lastWasCr` cleanly and `set_time` respects `!setup_done` scheduler guards.
 
 ### `test_ui`
 * `test_display_delta_rows_and_nullptr_preservation_across_refresh`: Verifies shadow-buffer delta writes, `nullptr` row preservation across `recover()` and 60s full refreshes, and absence of `0xFF` corruption bytes.
@@ -293,12 +298,14 @@ test/
 * `test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards`: Verifies `ScreenIdle` prioritizes persistent NVS errors over skipped-slot notices and `DESATIVADO` over suspension, while hiding/blocking `Suspend` in `MenuID::PROG`, `dispatchAction()`, and `ScreenDurPick`.
 * `test_display_transient_fault_resyncs_4bit_init`: Verifies transient LCD I2C faults arm `_initNeeded` for full 4-bit HD44780 re-init and throttle cooldown retries to 1 Hz.
 * `test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_triggers`: Verifies `cancel_susp` stamps suppressed slots via `markSlotsSuppressedUntil()` and no-op mode/time edits preserve triggers without writing NVS.
+* `test_ui_display_off_fault_recovery_and_noop_edits_preserve_backoff`: Verifies display-off I2C fault recovery and that no-op edits preserve NVS retry backoff.
+* `test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards`: Verifies DST Pass-2 `cancel_susp`, single-write `PERSONALIZADO` anchoring and config-before-trigger persistence order on mode switch, active-watering menu guards, `MENU_WRAP_AROUND` boundaries, and `ScreenDateEdit` year clamping.
 
 ### `test_watering`
 * `test_watering_general_builds_queue_and_skips_disabled`: Queue compilation validating that disabled zones and zones with `duration_min == 0` are excluded.
 * `test_watering_custom_selection`: Selective zone execution with runtime duration overrides.
-* `test_watering_dead_time_and_relay_activation`: Verifies relay dead-time enforcement (20ms where all pins remain `HIGH`) before activating zone relay (`LOW`).
-* `test_watering_emergency_stop`: Immediate hardware deactivation (all pins forced `HIGH`), queue purging, and state synchronization.
+* `test_watering_dead_time_and_relay_activation`: Verifies relay dead-time enforcement (20ms where all pins remain `RELAY_OFF`) before activating zone relay (`RELAY_ON`).
+* `test_watering_emergency_stop`: Immediate hardware deactivation (all pins forced `RELAY_OFF`), queue purging, and state synchronization.
 * `test_watering_test_run_does_not_log_to_history`: Verifies zone test runs are excluded from persistent history logging.
 * `test_watering_blackout_recovery_resumes_interrupted_cycle`: Verifies reboot recovery loads persisted `RecoveryState`, validates expiration window, and resumes from interrupted queue position.
 * `test_watering_multi_zone_sequence_and_history_logging`: Verifies full end-to-end multi-zone execution: dead-time, valve activation, inter-zone delay (`ZONE_WAIT_DELAY_MS` = 5000ms), subsequent zone execution, cycle completion, history record logging, and recovery state clearance.
