@@ -1,0 +1,14 @@
+{
+  "name": "LiquidCrystal_I2C",
+  "version": "1.1.4-lawnandorder",
+  "description": "Vendored I2C LCD driver with fast-abort I2C probe and error tracking.",
+  "frameworks": "arduino",
+  "platforms": "*",
+  "build": {
+    "flags": [
+      "-Wall",
+      "-Wextra",
+      "-Werror"
+    ]
+  }
+}

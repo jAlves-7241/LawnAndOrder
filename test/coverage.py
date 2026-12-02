@@ -10,6 +10,7 @@ Usage:
     $env:PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov"; pio test -e native
     python test/coverage.py
 """
+import argparse
 import glob
 import json
 import os
@@ -19,8 +20,17 @@ from collections import defaultdict
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Aggregate gcov coverage across native unit tests.")
+    parser.add_argument(
+        "--min-line-pct",
+        type=float,
+        default=None,
+        help="Fail with exit code 2 if compiled src/ line coverage falls below this percentage.",
+    )
+    args = parser.parse_args()
+
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    prod_files = sorted(
+    prod_cpp = sorted(
         os.path.relpath(p, repo_root).replace("\\", "/")
         for p in (
             glob.glob(os.path.join(repo_root, "src", "**", "*.cpp"), recursive=True)
@@ -61,7 +71,7 @@ def main() -> int:
                 rel = os.path.relpath(norm, repo_root).replace("\\", "/")
             except ValueError:
                 continue
-            if not rel.endswith(".cpp"):
+            if not (rel.endswith(".cpp") or rel.endswith(".h")):
                 continue
             if not (rel.startswith("src/") or rel.startswith("lib/")):
                 continue
@@ -73,6 +83,12 @@ def main() -> int:
                 fn_counts[rel][name] = max(
                     fn_counts[rel].get(name, 0), fn["execution_count"]
                 )
+
+    compiled_headers = sorted(
+        rel for rel, lmap in line_counts.items()
+        if rel.endswith(".h") and len(lmap) > 0
+    )
+    prod_files = sorted(set(prod_cpp) | set(compiled_headers))
 
     print(f"Aggregated {len(gcda_files)} native test suites\n")
     print("| File | Lines | Line % | Functions | Func % |")
@@ -109,11 +125,12 @@ def main() -> int:
                 f"{n_fn_exec} / {n_fns} | {fpct:.1f}% |"
             )
 
+    src_lpct = (100.0 * src_exec / src_lines) if src_lines else 0.0
     if src_lines:
         src_fpct = (100.0 * src_fn_exec / src_fns) if src_fns else 100.0
         print(
             f"| **Total `src/` (compiled)** | **{src_exec} / {src_lines}** | "
-            f"**{100.0 * src_exec / src_lines:.1f}%** | "
+            f"**{src_lpct:.1f}%** | "
             f"**{src_fn_exec} / {src_fns}** | **{src_fpct:.1f}%** |"
         )
     if tot_lines:
@@ -123,6 +140,11 @@ def main() -> int:
             f"**{100.0 * tot_exec / tot_lines:.1f}%** | "
             f"**{tot_fn_exec} / {tot_fns}** | **{tot_fpct:.1f}%** |"
         )
+    if args.min_line_pct is not None and src_lpct < args.min_line_pct:
+        sys.stderr.write(
+            f"ERROR: compiled src/ line coverage {src_lpct:.1f}% is below threshold {args.min_line_pct:.1f}%\n"
+        )
+        return 2
     return 0
 
 
