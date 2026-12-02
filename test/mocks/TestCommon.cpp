@@ -9,9 +9,14 @@ int64_t  _mock_esp_timer_us = 1000000LL;
 uint8_t _mock_gpio[64] = {};
 uint8_t _mock_gpio_mode[64] = {};
 bool    _mock_gpio_configured[64] = {};
+bool    _mock_gpio_ext_low[64] = {};
 bool    _mock_gpio_glitch_low[64] = {};
+bool    _mock_gpio_glitch_high[64] = {};
 bool    _mock_enforce_periman = false;
 void (*_mock_gpio_write_hook)(uint8_t pin, uint8_t prevVal, uint8_t newVal) = nullptr;
+bool    _mock_isr_attached[64] = {};
+int     _mock_isr_mode[64] = {};
+void (*_mock_isr_fn[64])() = {};
 MockSerial Serial;
 MockLittleFS LittleFS;
 
@@ -30,9 +35,14 @@ void resetAllTestMocks() {
     memset(_mock_gpio, HIGH, sizeof(_mock_gpio));
     memset(_mock_gpio_mode, 0, sizeof(_mock_gpio_mode));
     memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
+    memset(_mock_gpio_ext_low, 0, sizeof(_mock_gpio_ext_low));
     memset(_mock_gpio_glitch_low, 0, sizeof(_mock_gpio_glitch_low));
+    memset(_mock_gpio_glitch_high, 0, sizeof(_mock_gpio_glitch_high));
     _mock_enforce_periman = false;
     _mock_gpio_write_hook = nullptr;
+    memset(_mock_isr_attached, 0, sizeof(_mock_isr_attached));
+    memset(_mock_isr_mode, 0, sizeof(_mock_isr_mode));
+    memset(_mock_isr_fn, 0, sizeof(_mock_isr_fn));
     Serial.reset();
     LittleFS.reset();
     Preferences::resetStorage();
@@ -43,6 +53,9 @@ void resetAllTestMocks() {
     _log_suppressed_warn_err = 0;
     _mock_wdt_delete_calls = 0;
     _mock_wdt_add_calls = 0;
+    _mock_wdt_reset_calls = 0;
+    _mock_wdt_reset_while_paused = 0;
     _mock_wdt_paused = false;
+    resetI2cRecoveryCount();
     initAppState();
 }

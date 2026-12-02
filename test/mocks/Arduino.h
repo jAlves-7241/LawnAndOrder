@@ -82,20 +82,34 @@ inline void advanceMockMillis(uint32_t ms) {
 }
 inline void setMockMicros(uint32_t us) {
     _mock_micros = us;
-    _mock_esp_timer_us = (int64_t)us;
 }
 inline void advanceMockMicros(uint32_t us) {
     _mock_micros += us;
     _mock_esp_timer_us += (int64_t)us;
 }
 
-// Interrupt stubs
+// Interrupt tracking stubs
 #define FALLING 2
 #define RISING 3
 #define CHANGE 4
+extern bool _mock_isr_attached[64];
+extern int  _mock_isr_mode[64];
+extern void (*_mock_isr_fn[64])();
 inline int digitalPinToInterrupt(int pin) { return pin; }
-inline void attachInterrupt(int pin, void (*isr)(), int mode) { (void)pin; (void)isr; (void)mode; }
-inline void detachInterrupt(int pin) { (void)pin; }
+inline void attachInterrupt(int pin, void (*isr)(), int mode) {
+    if (pin >= 0 && pin < 64) {
+        _mock_isr_attached[pin] = true;
+        _mock_isr_mode[pin] = mode;
+        _mock_isr_fn[pin] = isr;
+    }
+}
+inline void detachInterrupt(int pin) {
+    if (pin >= 0 && pin < 64) {
+        _mock_isr_attached[pin] = false;
+        _mock_isr_mode[pin] = 0;
+        _mock_isr_fn[pin] = nullptr;
+    }
+}
 
 // ESP-IDF Critical Section Mocks
 typedef int portMUX_TYPE;
@@ -109,16 +123,21 @@ typedef int portMUX_TYPE;
 extern uint8_t _mock_gpio[64];
 extern uint8_t _mock_gpio_mode[64];
 extern bool    _mock_gpio_configured[64];
+extern bool    _mock_gpio_ext_low[64];
 extern bool    _mock_gpio_glitch_low[64];
+extern bool    _mock_gpio_glitch_high[64];
 extern bool    _mock_enforce_periman;
 extern void (*_mock_gpio_write_hook)(uint8_t pin, uint8_t prevVal, uint8_t newVal);
 inline void pinMode(uint8_t pin, uint8_t mode) {
     if (pin < 64) {
         _mock_gpio_mode[pin] = mode;
         _mock_gpio_configured[pin] = true;
-        if ((mode == OUTPUT || (mode & OUTPUT_OPEN_DRAIN) == OUTPUT_OPEN_DRAIN) &&
-            _mock_gpio[pin] == LOW) {
-            _mock_gpio_glitch_low[pin] = true;
+        if (mode == OUTPUT || (mode & OUTPUT_OPEN_DRAIN) == OUTPUT_OPEN_DRAIN) {
+            if (_mock_gpio[pin] == LOW) {
+                _mock_gpio_glitch_low[pin] = true;
+            } else {
+                _mock_gpio_glitch_high[pin] = true;
+            }
         }
     }
 }
@@ -135,7 +154,9 @@ inline void digitalWrite(uint8_t pin, uint8_t val) {
     }
 }
 inline int digitalRead(uint8_t pin) {
-    return (pin < 64) ? _mock_gpio[pin] : 0;
+    if (pin >= 64) return 0;
+    if (_mock_gpio_ext_low[pin]) return LOW;
+    return _mock_gpio[pin];
 }
 
 // Math macros / functions

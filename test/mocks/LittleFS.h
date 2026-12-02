@@ -48,9 +48,12 @@ public:
                 writeFail = false;
                 partialWriteFail = false;
                 readFail = false;
+                readFailAfter = -1;
                 removeFail = false;
                 removeFailPath.clear();
                 renameFail = false;
+                bufferedSize = false;
+                maxTotalBytes = 0;
                 mounted = true;
                 return true;
             }
@@ -69,9 +72,12 @@ public:
         writeFail = false;
         partialWriteFail = false;
         readFail = false;
+        readFailAfter = -1;
         removeFail = false;
         removeFailPath.clear();
         renameFail = false;
+        bufferedSize = false;
+        maxTotalBytes = 0;
         return true;
     }
 
@@ -109,6 +115,7 @@ public:
         if (!mounted || !from || !to || from[0] != '/' || to[0] != '/' || renameFail) return false;
         auto it = files.find(from);
         if (it == files.end()) return false;
+        if (std::string(from) == std::string(to)) return true;
         files[to] = it->second;
         files.erase(it);
         return true;

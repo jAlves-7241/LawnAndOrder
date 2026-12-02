@@ -12,11 +12,13 @@ public:
     static std::map<std::string, std::map<std::string, std::vector<uint8_t>>> _storage;
     static bool beginFail;
     static bool writeFail;
+    static int  writeFailAfter;
 
     static void resetStorage() {
         _storage.clear();
         beginFail = false;
         writeFail = false;
+        writeFailAfter = -1;
     }
 
     bool begin(const char* name, bool readOnly = false) {
@@ -40,7 +42,11 @@ public:
     }
 
     size_t putBytes(const char* key, const void* value, size_t len) {
-        if (_currentNs.empty() || _readOnly || !key || key[0] == '\0' || strlen(key) > 15U || !value || writeFail) return 0;
+        if (_currentNs.empty() || _readOnly || !key || key[0] == '\0' || strlen(key) > 15U || !value || len == 0 || writeFail) return 0;
+        if (writeFailAfter >= 0) {
+            if (writeFailAfter == 0) return 0;
+            writeFailAfter--;
+        }
         const uint8_t* p = (const uint8_t*)value;
         _storage[_currentNs][key] = std::vector<uint8_t>(p, p + len);
         return len;
@@ -108,3 +114,4 @@ private:
 inline std::map<std::string, std::map<std::string, std::vector<uint8_t>>> Preferences::_storage;
 inline bool Preferences::beginFail = false;
 inline bool Preferences::writeFail = false;
+inline int  Preferences::writeFailAfter = -1;

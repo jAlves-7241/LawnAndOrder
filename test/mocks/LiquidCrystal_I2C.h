@@ -108,23 +108,26 @@ public:
             _i2cErr = mockI2cError;
             return;
         }
-        cursorCol = col;
+        cursorCol = (col < _cols) ? col : _cols;
         cursorRow = (row < 4) ? row : 3;
     }
 
-    void print(const char* s) {
-        if (_i2cErr != 0) return;
+    size_t print(const char* s) {
+        if (_i2cErr != 0) return 0;
         if (mockI2cError != 0) {
             _i2cErr = mockI2cError;
             printCalls++;
-            return;
+            return 0;
         }
         printCalls++;
-        if (!s || cursorRow >= 4) return;
+        if (!s || cursorRow >= 4) return 0;
+        size_t written = 0;
         for (size_t i = 0; s[i] != '\0' && cursorCol < 20; i++) {
             screen[cursorRow][cursorCol++] = s[i];
+            written++;
         }
         screen[cursorRow][20] = '\0';
+        return written;
     }
 
     const char* getRow(uint8_t row) const {

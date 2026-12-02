@@ -206,18 +206,30 @@ static void test_encoder_begin_resets_isr_and_accepts_early_boot_pulse(void) {
     }
     TEST_ASSERT_EQUAL_PTR(&encoder, Encoder::_inst);
 
-    // Active temporary Encoder's destructor clears _inst safely without leaving a dangling pointer
+    // Verify attachInterrupt registered both quadrature pins with CHANGE mode
+    TEST_ASSERT_TRUE(_mock_isr_attached[PIN_CLK]);
+    TEST_ASSERT_TRUE(_mock_isr_attached[PIN_DT]);
+    TEST_ASSERT_EQUAL_INT(CHANGE, _mock_isr_mode[PIN_CLK]);
+    TEST_ASSERT_EQUAL_INT(CHANGE, _mock_isr_mode[PIN_DT]);
+
+    // Active temporary Encoder's destructor clears _inst safely and detaches both interrupts
     digitalWrite(PIN_SW, HIGH);
     {
         Encoder tempEnc(PIN_CLK, PIN_DT, PIN_SW);
         tempEnc.begin();
         TEST_ASSERT_EQUAL_PTR(&tempEnc, Encoder::_inst);
         TEST_ASSERT_TRUE(tempEnc._attached);
+        TEST_ASSERT_TRUE(_mock_isr_attached[PIN_CLK]);
+        TEST_ASSERT_TRUE(_mock_isr_attached[PIN_DT]);
     }
     TEST_ASSERT_NULL(Encoder::_inst);
+    TEST_ASSERT_FALSE(_mock_isr_attached[PIN_CLK]);
+    TEST_ASSERT_FALSE(_mock_isr_attached[PIN_DT]);
     Encoder::_isr(); // must be a safe no-op when _inst == nullptr
     encoder.begin();
     TEST_ASSERT_EQUAL_PTR(&encoder, Encoder::_inst);
+    TEST_ASSERT_TRUE(_mock_isr_attached[PIN_CLK]);
+    TEST_ASSERT_TRUE(_mock_isr_attached[PIN_DT]);
 }
 
 };

@@ -2,6 +2,8 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <map>
+#include <utility>
 #include <vector>
 
 class TwoWire {
@@ -12,16 +14,30 @@ public:
     std::vector<uint8_t> detectedAddresses;
     uint32_t beginCalls = 0;
     bool beginFail = false;
+    bool initialized = false;
+    bool enforceInitialized = false;
+    uint16_t lastTimeoutMs = 0;
 
-    bool begin() { beginCalls++; return !beginFail; }
-    bool begin(int sda, int scl) { (void)sda; (void)scl; beginCalls++; return !beginFail; }
-    void end() {}
-    void setTimeOut(uint16_t ms) { (void)ms; }
+    bool begin() {
+        beginCalls++;
+        initialized = !beginFail;
+        return initialized;
+    }
+    bool begin(int sda, int scl) {
+        (void)sda; (void)scl;
+        beginCalls++;
+        initialized = !beginFail;
+        return initialized;
+    }
+    void end() { initialized = false; }
+    void setTimeOut(uint16_t ms) { lastTimeoutMs = ms; }
 
     void setSlaveHandlers(uint8_t addr, TxHandler tx, RxHandler rx) {
-        _slaveAddr = addr;
-        _txHandler = tx;
-        _rxHandler = rx;
+        if (!tx && !rx) {
+            _slaves.erase(addr);
+        } else {
+            _slaves[addr] = std::make_pair(tx, rx);
+        }
     }
 
     void beginTransmission(uint8_t addr) {
@@ -41,8 +57,12 @@ public:
     }
 
     uint8_t endTransmission() {
-        if (!_txBuf.empty() && _txHandler && _lastAddr == _slaveAddr) {
-            return _txHandler(_lastAddr, _txBuf.data(), _txBuf.size());
+        if (enforceInitialized && !initialized) return 4;
+        if (!_txBuf.empty()) {
+            auto it = _slaves.find(_lastAddr);
+            if (it != _slaves.end() && it->second.first) {
+                return it->second.first(_lastAddr, _txBuf.data(), _txBuf.size());
+            }
         }
         for (uint8_t a : detectedAddresses) {
             if (a == _lastAddr) return 0;
@@ -53,9 +73,11 @@ public:
     size_t requestFrom(uint8_t addr, size_t qty) {
         _rxBuf.clear();
         _rxPos = 0;
-        if (_rxHandler && addr == _slaveAddr && qty > 0) {
+        if (enforceInitialized && !initialized) return 0;
+        auto it = _slaves.find(addr);
+        if (it != _slaves.end() && it->second.second && qty > 0) {
             _rxBuf.resize(qty);
-            size_t got = _rxHandler(addr, _rxBuf.data(), qty);
+            size_t got = it->second.second(addr, _rxBuf.data(), qty);
             _rxBuf.resize(got);
             return got;
         }
@@ -73,6 +95,9 @@ public:
         detectedAddresses.clear();
         beginCalls = 0;
         beginFail = false;
+        initialized = false;
+        enforceInitialized = false;
+        lastTimeoutMs = 0;
         _txBuf.clear();
         _rxBuf.clear();
         _rxPos = 0;
@@ -81,9 +106,7 @@ public:
 
 private:
     uint8_t _lastAddr = 0;
-    uint8_t _slaveAddr = 0;
-    TxHandler _txHandler = nullptr;
-    RxHandler _rxHandler = nullptr;
+    std::map<uint8_t, std::pair<TxHandler, RxHandler>> _slaves;
     std::vector<uint8_t> _txBuf;
     std::vector<uint8_t> _rxBuf;
     size_t _rxPos = 0;

@@ -30,6 +30,7 @@ void test_init_app_state_defaults(void) {
     TEST_ASSERT_FALSE(gState.rtc_valid);
     TEST_ASSERT_FALSE(gState.watering.active);
     TEST_ASSERT_EQUAL_UINT32(120000UL, gState.backlight_timeout_ms);
+    TEST_ASSERT_EQUAL(AUTO_DST_DEFAULT, gState.auto_dst);
 
     // Verify zones
     for (int i = 0; i < NUM_ZONES; i++) {

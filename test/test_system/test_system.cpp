@@ -67,9 +67,11 @@ void tearDown(void) {
 
 struct UnitTestAccess {
 static void test_init_relay_pins_safe_core3_periman(void) {
-    memset(_mock_gpio, LOW, sizeof(_mock_gpio));
+    // Pre-seed GPIO latch to active state (RELAY_ON) so a glitch onto OUTPUT would be caught
+    memset(_mock_gpio, RELAY_ON, sizeof(_mock_gpio));
     memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
     memset(_mock_gpio_glitch_low, 0, sizeof(_mock_gpio_glitch_low));
+    memset(_mock_gpio_glitch_high, 0, sizeof(_mock_gpio_glitch_high));
     _mock_enforce_periman = true;
 
     initRelayPinsSafe();
@@ -81,7 +83,8 @@ static void test_init_relay_pins_safe_core3_periman(void) {
         TEST_ASSERT_TRUE(_mock_gpio_configured[pins[i]]);
         TEST_ASSERT_EQUAL_UINT8(OUTPUT, _mock_gpio_mode[pins[i]]);
         TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(pins[i]));
-        TEST_ASSERT_FALSE(_mock_gpio_glitch_low[pins[i]]);
+        TEST_ASSERT_FALSE((RELAY_ON == LOW) ? _mock_gpio_glitch_low[pins[i]]
+                                            : _mock_gpio_glitch_high[pins[i]]);
     }
     _mock_enforce_periman = false;
 }
@@ -317,20 +320,36 @@ static void test_boot_system_full_order_and_recovery_invariants(void) {
 }
 
 static void test_clear_i2c_bus_stuck_sda_runs_nine_clocks(void) {
+    // 1. Permanently stuck-LOW SDA (externally clamped) runs all 9 clocks and returns false
     memset(_mock_gpio, LOW, sizeof(_mock_gpio));
     memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
+    memset(_mock_gpio_ext_low, 0, sizeof(_mock_gpio_ext_low));
     memset(_mock_gpio_glitch_low, 0, sizeof(_mock_gpio_glitch_low));
-    _mock_gpio[PIN_SDA] = LOW;
+    _mock_gpio_ext_low[PIN_SDA] = true;
     _mock_enforce_periman = true;
+    Serial.reset();
 
     uint32_t usBefore = micros();
     bool ok = clearI2CBus();
 
-    TEST_ASSERT_TRUE(ok);
+    TEST_ASSERT_FALSE(ok);
     TEST_ASSERT_FALSE(_mock_gpio_glitch_low[PIN_SCL]);
     // 25 us settle + 9 * 50 us SCL clocks + 75 us STOP + 2000 us settle = 2550 us
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(2550UL, micros() - usBefore);
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_I2C_SDA_STUCK) != std::string::npos);
+#endif
 
+    // 2. Permanently stuck-LOW SCL also returns false and logs TXT_LOG_I2C_SCL_STUCK
+    _mock_gpio_ext_low[PIN_SDA] = false;
+    _mock_gpio_ext_low[PIN_SCL] = true;
+    Serial.reset();
+    TEST_ASSERT_FALSE(clearI2CBus());
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_I2C_SCL_STUCK) != std::string::npos);
+#endif
+
+    _mock_gpio_ext_low[PIN_SCL] = false;
     _mock_enforce_periman = false;
 }
 
