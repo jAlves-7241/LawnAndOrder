@@ -428,18 +428,20 @@ void UI::dispatchAction(const char* action) {
             goMenu(MenuID::PROG);
             return;
         }
-        if (!_inSetup) {
-            // Let scheduler anchor custom_ref_day first so switching to PERSONALIZADO
-            // with unset custom_ref_day persists once instead of two back-to-back NVS writes.
-            const uint32_t refBefore = gState.custom_ref_day;
-            scheduler.onModeChanged();
-            if (gState.custom_ref_day == refBefore) {
-                flagConfigChanged();
-            } else {
-                clearConfigChanged();
+        if (!_inSetup && gState.mode == AppMode::PERSONALIZADO &&
+            gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid && gState.setup_done) {
+            const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+            if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
+                DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
+                gState.custom_ref_day = localDate.unixtime() / 86400UL;
             }
-        } else {
-            flagConfigChanged();
+        }
+        // Persist new mode (and pre-anchored custom_ref_day) BEFORE onModeChanged()
+        // updates/wipes sched_tr so a crash or NVS failure between writes cannot reload
+        // the previous mode with wiped trigger guards.
+        flagConfigChanged();
+        if (!_inSetup) {
+            scheduler.onModeChanged();
         }
         
         if (_inSetup) {

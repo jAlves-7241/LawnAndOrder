@@ -2266,7 +2266,8 @@ static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
     TEST_ASSERT_EQUAL_UINT16(DATE_YEAR_MAX, testUi.getScreenDateEdit()._deYear);
     TEST_ASSERT_EQUAL_UINT8(28, testUi.getScreenDateEdit()._deDay);
 
-    // 6. [F17] Switching to PERSONALIZADO with unset custom_ref_day performs single NVS save (seq + 1)
+    // 6. [F17] Switching to PERSONALIZADO with unset custom_ref_day performs single NVS save (seq + 1),
+    //    and mode switches persist KEY_CFG BEFORE onModeChanged() overwrites/wipes KEY_SCHED_TR.
     cs.day_pattern = DayPattern::EVERY_X_DAYS;
     cs.interval_days = 1;
     gState.mode = AppMode::MEDIO;
@@ -2278,6 +2279,31 @@ static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
     TEST_ASSERT_EQUAL(AppMode::PERSONALIZADO, gState.mode);
     TEST_ASSERT_TRUE(gState.custom_ref_day != 0xFFFFFFFFUL);
     TEST_ASSERT_EQUAL_UINT32(seqBefore + 1UL, storage._configSeq);
+
+    // Switching MEDIO -> DESATIVADO with a 1-write NVS budget must persist DESATIVADO first
+    // so a crash/failure before sched_tr is written cannot reload MEDIO with wiped triggers.
+    gState.mode = AppMode::MEDIO;
+    const uint32_t trigUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime();
+    gState.now = { 2026, 6, 15, 8, 10, 0, 1, trigUtc + 600UL };
+    TEST_ASSERT_TRUE(storage.save());
+    scheduler._lastTriggerUnix[0] = trigUtc;
+    scheduler._lastTriggerSlot[0] = { 8, 0 };
+    storage.saveLastTriggers(scheduler._lastTriggerUnix, MAX_SLOTS_PER_MODE);
+    Preferences::writeFailAfter = 1;
+    testUi.dispatchAction("sel:3");
+    Preferences::writeFailAfter = -1;
+    TEST_ASSERT_EQUAL(AppMode::DESATIVADO, gState.mode);
+    {
+        Storage rebootSt;
+        TEST_ASSERT_TRUE(rebootSt.begin());
+        initAppState();
+        TEST_ASSERT_TRUE(rebootSt.load());
+        TEST_ASSERT_EQUAL(AppMode::DESATIVADO, gState.mode);
+    }
+    // Restore live fixture state for step 7
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.mode = AppMode::DESATIVADO;
 
     // 7. ScreenMenu rotation boundary behavior under MENU_WRAP_AROUND (1=wrap, 0=clamp)
     testUi.goMenu(MenuID::MAIN);
