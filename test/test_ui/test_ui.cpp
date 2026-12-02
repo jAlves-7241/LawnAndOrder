@@ -381,11 +381,12 @@ static void test_display_i2c_fault_abort_cooldown_and_recovery_callback(void) {
     TEST_ASSERT_TRUE(testDisp.hasBusFault());
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_LCD_COMM_ERR) == std::string::npos);
 
-    // Wake/sleep helpers preserve _busFault while _initNeeded is still pending; setRows() runs 4-bit re-init and clears fault
+    // Wake/sleep helpers preserve _busFault and keep _displayOn=true while _initNeeded is still pending;
+    // setRows() runs 4-bit re-init and clears fault
     testDisp._lcd.mockI2cError = 0;
     TEST_ASSERT_TRUE(testDisp._initNeeded);
     testDisp.displayOff();
-    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+    TEST_ASSERT_TRUE(testDisp.isDisplayOn());
     TEST_ASSERT_TRUE(testDisp.hasBusFault());
     testDisp.displayOn();
     TEST_ASSERT_TRUE(testDisp.isDisplayOn());

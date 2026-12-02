@@ -171,8 +171,10 @@ void LiquidCrystal_I2C::begin(uint8_t cols, uint8_t lines, uint8_t dotsize, bool
 	if (_i2cErr != 0) return;
 
 	if (displayOn) {
+		uint8_t prev = _displaycontrol;
 		_displaycontrol = LCD_DISPLAYON | LCD_CURSOROFF | LCD_BLINKOFF;
 		command(LCD_DISPLAYCONTROL | _displaycontrol);
+		if (_i2cErr != 0) _displaycontrol = prev;
 	}
 }
 

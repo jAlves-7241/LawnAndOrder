@@ -145,6 +145,15 @@ void Display::backlightOff() {
 void Display::displayOn() {
     if (_displayOn && !_displaySyncNeeded) return;
     _displayOffFailed = false;
+    if (_initNeeded) {
+        // Controller is not cleanly initialized in 4-bit mode; defer display-on to full
+        // 4-bit re-init in setRows()/sync() rather than sending a raw 4-bit command now.
+        _displaySyncNeeded = true;
+        _busFault = true;
+        _displayOn = true;
+        _invalidateShadow();
+        return;
+    }
     _lcd.clearError();
     _lcd.display();
     const bool err = (_lcd.lastError() != 0);
@@ -162,12 +171,11 @@ void Display::displayOff() {
     if (!_displayOn) return;
     if (_displayOffFailed && _busFault) return;
     if (_initNeeded) {
-        // Controller is not cleanly initialized in 4-bit mode; avoid sending 4-bit noDisplay().
-        // wake() will perform a full 4-bit re-init when the display wakes up.
-        _displayOffFailed = false;
-        _displaySyncNeeded = false;
-        _displayOn = false;
+        // Controller is not cleanly initialized in 4-bit mode; avoid sending 4-bit noDisplay()
+        // and keep _displayOn=true so sync() continues throttled recovery until re-init succeeds.
+        _displayOffFailed = true;
         _busFault = true;
+        _invalidateShadow();
         return;
     }
     _lcd.clearError();
@@ -263,15 +271,6 @@ void Display::setRows(const char* r0, const char* r1,
             _backlightSyncNeeded = false;
             _invalidateShadow();
             _lastPeriodicRecoverMs = millis();
-        }
-    }
-    if (!frameError && _displaySyncNeeded && _displayOn) {
-        wroteAny = true;
-        _lcd.display();
-        if (_lcd.lastError() != 0) {
-            frameError = true;
-        } else {
-            _displaySyncNeeded = false;
         }
     }
     if (!frameError && _backlightSyncNeeded && _backlightOn) {

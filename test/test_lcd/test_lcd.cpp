@@ -340,6 +340,31 @@ void test_lcd_state_rollback_on_i2c_error_preserves_backlight_and_display(void) 
     for (uint8_t b : gPcf.rawBytes) {
         TEST_ASSERT_TRUE((b & LCD_BACKLIGHT) == 0);
     }
+
+    // 4. [F16] Failed final LCD_DISPLAYON inside begin() must roll back _displaycontrol to LCD_DISPLAYOFF
+    LiquidCrystal_I2C lcd2(TEST_LCD_ADDR, 20, 4);
+    gPcf.reset();
+    lcd2.init(false, true);
+    TEST_ASSERT_EQUAL_UINT8(0, lcd2.lastError());
+    const uint32_t totalInitTx = gPcf.txCount;
+    TEST_ASSERT_GREATER_THAN_UINT32(6, totalInitTx);
+
+    // Fail on the very last I2C byte of begin(displayOn=true) (inside final LCD_DISPLAYON command)
+    LiquidCrystal_I2C lcd3(TEST_LCD_ADDR, 20, 4);
+    gPcf.reset();
+    gPcf.failAfterTx = totalInitTx;
+    gPcf.failCode = 4;
+    lcd3.init(false, true);
+    TEST_ASSERT_EQUAL_UINT8(4, lcd3.lastError());
+
+    // Subsequent cursor() must send LCD_DISPLAYOFF (rolled back) rather than stale LCD_DISPLAYON
+    gPcf.reset();
+    lcd3.clearError();
+    lcd3.cursor();
+    TEST_ASSERT_EQUAL_UINT8(0, lcd3.lastError());
+    auto rbCmds = decodeBytesFrom(decodeLatchedNibbles(gPcf.rawBytes), 0);
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)rbCmds.size());
+    TEST_ASSERT_EQUAL_HEX8(LCD_DISPLAYCONTROL | LCD_DISPLAYOFF | LCD_CURSORON | LCD_BLINKOFF, rbCmds[0].second);
 }
 
 int main(void) {
