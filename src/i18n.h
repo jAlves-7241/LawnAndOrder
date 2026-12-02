@@ -232,7 +232,7 @@
 #define TXT_TZ_FIXED "Fuso Horario: Fixo"
 #define TXT_FIRMWARE_VER "Versao Firmware"
 #define TXT_FACTORY_RESET "Reset Fabrica"
-#define TXT_TEST_ALL_FMT "Testar Todas (%ds)"
+#define TXT_TEST_ALL_FMT "Testar Tudo (%ds)"
 #define TXT_TEST_ZONE_ITEM_FMT "Z%d %-8s  %2ds"
 #define TXT_HIST_TRIG_AUTO "AUTO"
 #define TXT_HIST_TRIG_MANUAL "GERAL"

@@ -57,8 +57,6 @@ public:
     void handleClick(UI& ui) override;
     void render(UI& ui) override;
 
-    void setBackMenu(MenuID back) { _backMenu = back; }
-
 private:
     UNIT_TEST_FRIEND
     char _rows[4][LCD_COLS + 1] = {};

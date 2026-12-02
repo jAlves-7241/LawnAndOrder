@@ -54,6 +54,10 @@ void ScreenDurPick::handleClick(UI& ui) {
         if (_durZoneIdx >= NUM_ZONES) return;
         uint8_t old_dur = gState.zones[_durZoneIdx].duration_min;
         bool    old_en  = gState.zones[_durZoneIdx].enabled;
+        if (_durValue == old_dur && (_durValue > 0) == old_en) {
+            ui.goMenu(_backMenu);
+            return;
+        }
         
         gState.zones[_durZoneIdx].enabled      = (_durValue > 0);
         gState.zones[_durZoneIdx].duration_min = _durValue;
@@ -152,8 +156,7 @@ void ScreenDurPick::handleClick(UI& ui) {
         ui.flagConfigChanged();
         char msg[21];
         snprintf(msg, sizeof(msg), TXT_PAUSE_DAYS, _durValue);
-        ui.getScreenDone().setup(TXT_SUSPENDED_TITLE, msg);
-        ui.getScreenDone().setBackMenu(MenuID::MAIN);
+        ui.getScreenDone().setup(TXT_SUSPENDED_TITLE, msg, MenuID::MAIN);
         ui.changeScreen(&ui.getScreenDone());
         return;
     }
@@ -180,7 +183,7 @@ void ScreenDurPick::handleClick(UI& ui) {
         }
         char dstr[LCD_COLS + 1];
         snprintf(dstr, sizeof(dstr), TXT_DUR_MIN_FMT, _durValue);
-        ui.getScreenConfirm().setup(zstr, dstr, MenuID::MANUAL, "custom");
+        ui.getScreenConfirm().setup(zstr, dstr, MenuID::CUSTOM_ZONAS, "custom");
         ui.changeScreen(&ui.getScreenConfirm());
         return;
     }
@@ -219,9 +222,15 @@ void ScreenDurPick::render(UI& ui) {
 // ScreenDateEdit
 // ─────────────────────────────────────────────────────────
 void ScreenDateEdit::setup(MenuID backMenu) {
-    _deDay   = gState.rtc_valid ? gState.now.day : 1;
-    _deMonth = gState.rtc_valid ? gState.now.month : 1;
     _deYear  = gState.rtc_valid ? gState.now.year : 2026;
+    if (_deYear < DATE_YEAR_MIN) _deYear = DATE_YEAR_MIN;
+    if (_deYear > DATE_YEAR_MAX) _deYear = DATE_YEAR_MAX;
+    _deMonth = gState.rtc_valid ? gState.now.month : 1;
+    if (_deMonth < 1 || _deMonth > 12) _deMonth = 1;
+    _deDay   = gState.rtc_valid ? gState.now.day : 1;
+    uint8_t maxDay = daysInMonth(_deYear, _deMonth);
+    if (_deDay < 1) _deDay = 1;
+    if (_deDay > maxDay) _deDay = maxDay;
     _deField = 0; // começar no ano (Ano -> Mes -> Dia) para evitar clamp prematuro do dia
     _backMenu = backMenu;
 }
@@ -397,8 +406,7 @@ void ScreenTimeEdit::handleClick(UI& ui) {
 
         char saved[LCD_COLS + 1];
         snprintf(saved, sizeof(saved), TXT_TIME_FMT, (int)gState.now.hour, (int)gState.now.min);
-        ui.getScreenDone().setup(saved, TXT_RTC_UPDATED);
-        ui.getScreenDone().setBackMenu(MenuID::DEF);
+        ui.getScreenDone().setup(saved, TXT_RTC_UPDATED, MenuID::DEF);
         ui.changeScreen(&ui.getScreenDone());
     } else {
         ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];

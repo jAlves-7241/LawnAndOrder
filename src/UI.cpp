@@ -102,6 +102,16 @@ void UI::goIdle() {
 }
 
 void UI::goMenu(MenuID mid, bool preserveCursor) {
+    if (gState.watering.active || wateringCtrl.isActive()) {
+        if (mid == MenuID::MANUAL || mid == MenuID::CUSTOM_ZONAS) {
+            _showWateringActiveInfo(MenuID::MAIN);
+            return;
+        }
+        if (mid == MenuID::TESTES) {
+            _showWateringActiveInfo(MenuID::DEF);
+            return;
+        }
+    }
     _screenMenu.setup(mid, preserveCursor);
     changeScreen(&_screenMenu);
 }
@@ -270,7 +280,12 @@ void UI::_showWateringActiveInfo(MenuID backMenu) {
 }
 
 bool UI::executeConfirmed(const char* tag) {
-    if (!tag) return false;
+    if (!tag) {
+        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "(null)");
+        _screenInfo.setup(TXT_ERR_TITLE, TXT_UNKNOWN, "", "", MenuID::MAIN);
+        changeScreen(&_screenInfo);
+        return true;
+    }
     LOG_D(TXT_LOG_TAG_UI, TXT_LOG_UI_CONFIRM_TAG, tag);
 
     if (!strcmp(tag, "reset")) {
@@ -413,9 +428,18 @@ void UI::dispatchAction(const char* action) {
             goMenu(MenuID::PROG);
             return;
         }
-        flagConfigChanged();
         if (!_inSetup) {
+            // Let scheduler anchor custom_ref_day first so switching to PERSONALIZADO
+            // with unset custom_ref_day persists once instead of two back-to-back NVS writes.
+            const uint32_t refBefore = gState.custom_ref_day;
             scheduler.onModeChanged();
+            if (gState.custom_ref_day == refBefore) {
+                flagConfigChanged();
+            } else {
+                clearConfigChanged();
+            }
+        } else {
+            flagConfigChanged();
         }
         
         if (_inSetup) {
@@ -457,6 +481,15 @@ void UI::dispatchAction(const char* action) {
     if (strncmp(action, "dur_pick:", 9) == 0) {
         const char* type = action + 9;
         if (!strcmp(type, "custom")) {
+            bool anySel = false;
+            for (uint8_t i = 0; i < NUM_ZONES; i++) {
+                if (gState.custom_sel[i]) { anySel = true; break; }
+            }
+            if (!anySel) {
+                _screenInfo.setup(TXT_ATTENTION, TXT_SELECT_AT_LEAST, TXT_ONE_ZONE, "", MenuID::CUSTOM_ZONAS);
+                changeScreen(&_screenInfo);
+                return;
+            }
             _screenDurPick.setup(gState.custom_dur_min > 0 ? gState.custom_dur_min : 5, DurContext::CUSTOM_RUN, 0, MenuID::CUSTOM_ZONAS);
         } else if (!strcmp(type, "suspend")) {
             if (gState.mode == AppMode::DESATIVADO) {
@@ -524,6 +557,13 @@ void UI::dispatchAction(const char* action) {
             LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
             return;
         }
+        if (gState.backlight_timeout_ms == (uint32_t)ms) {
+            _d.displayOn();
+            _d.backlightOn();
+            _lastActivity = millis();
+            goMenu(MenuID::DEF_AVANCADO);
+            return;
+        }
         gState.backlight_timeout_ms = (uint32_t)ms;
         if (gState.backlight_timeout_ms == BACKLIGHT_TIMEOUT_NEVER) {
             LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_BL_NEVER);
@@ -541,15 +581,21 @@ void UI::dispatchAction(const char* action) {
 
     if (!strcmp(action, "stop_now")) {
         wateringCtrl.stop();                 // no-op if already inactive
-        _screenDone.setup(TXT_WATERING_STOPPED, "");
-        _screenDone.setBackMenu(MenuID::MAIN);
+        _screenDone.setup(TXT_WATERING_STOPPED, "", MenuID::MAIN);
         changeScreen(&_screenDone);
         return;
     }
 
     if (!strcmp(action, "cancel_susp")) {
-        if (gState.rtc_valid && gState.suspended) {
-            const uint32_t supUntil = (gState.suspended_until > 0) ? gState.suspended_until : gState.now.unix;
+        if (!gState.suspended) {
+            goMenu(MenuID::PROG);
+            return;
+        }
+        if (gState.rtc_valid) {
+            const uint32_t cancelEnd = (gState.now.unix <= UNIX_MAX_VALID - 60UL)
+                ? (gState.now.unix + 60UL) : UNIX_MAX_VALID;
+            const uint32_t supUntil = (gState.suspended_until > 0 && gState.suspended_until < cancelEnd)
+                ? gState.suspended_until : cancelEnd;
             scheduler.markSlotsSuppressedUntil(gState.now.unix, supUntil);
         }
         gState.suspended = false;
@@ -557,8 +603,7 @@ void UI::dispatchAction(const char* action) {
         LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_CANCELED);
         flagConfigChanged();
         scheduler.refreshNext();
-        _screenDone.setup(TXT_PAUSE_CANCELED, "");
-        _screenDone.setBackMenu(MenuID::MAIN);
+        _screenDone.setup(TXT_PAUSE_CANCELED, "", MenuID::MAIN);
         changeScreen(&_screenDone);
         return;
     }

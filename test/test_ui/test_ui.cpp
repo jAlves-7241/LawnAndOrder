@@ -2147,6 +2147,155 @@ static void test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_t
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenIdle(), testUi._currentScreen);
 }
 
+static void test_ui_display_off_fault_recovery_and_noop_edits_preserve_backoff(void) {
+    // 1. [F9] Display::displayOff() while _initNeeded == true must keep _displayOn = true
+    //    so sync() continues throttled recovery instead of deadlocking with physical LCD ON.
+    initUiIdleFixture();
+    testDisp._lcd.mockI2cError = 1;
+    testDisp.setRows("A", "B", "C", "D"); // sets _initNeeded = true, _busFault = true
+    TEST_ASSERT_TRUE(testDisp._initNeeded);
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
+
+    testDisp.backlightOff(); // fails while bus faulted -> keeps _backlightOn = true
+    TEST_ASSERT_TRUE(testDisp.isBacklightOn());
+    testDisp.displayOff();   // must keep _displayOn = true (not deadlock recovery)
+    TEST_ASSERT_TRUE(testDisp.isDisplayOn());
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
+
+    // [F16] displayOn() while _initNeeded == true must NOT transmit raw 4-bit display()
+    testDisp._lcd.mockI2cError = 0;
+    testDisp._lcd.displayState = false;
+    testDisp.displayOn();
+    TEST_ASSERT_FALSE(testDisp._lcd.displayState); // deferred to 4-bit init inside sync()
+
+    // Once bus clears, sync() re-runs 4-bit init and clears fault, then sleep succeeds cleanly
+    advanceMockMillis(1000UL);
+    testDisp.sync();
+    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testDisp._initNeeded);
+    testDisp.backlightOff();
+    testDisp.displayOff();
+    TEST_ASSERT_FALSE(testDisp.isBacklightOn());
+    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+
+    // 2. [F10] No-op CFG_ZONE and bl: edits must NOT call storage.save() or reset retry backoff
+    initUiIdleFixture();
+    Preferences::writeFail = true;
+    TEST_ASSERT_FALSE(storage.save());
+    advanceMockMillis(5000UL);
+    storage.update(); // increments _saveRetryAttempts to 1
+    TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
+
+    // Click CFG_ZONE without changing duration
+    testUi.getScreenDurPick().setup(gState.zones[0].duration_min, DurContext::CFG_ZONE, 0, MenuID::CFG_ZONAS);
+    testUi.changeScreen(&testUi.getScreenDurPick());
+    testUi.getScreenDurPick().handleClick(testUi);
+    TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
+
+    // Dispatch bl: with unchanged backlight_timeout_ms
+    char sameBl[32];
+    snprintf(sameBl, sizeof(sameBl), "bl:%lu", (unsigned long)gState.backlight_timeout_ms);
+    testUi.dispatchAction(sameBl);
+    TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
+    Preferences::writeFail = false;
+}
+
+static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
+    // 1. [F6] Manual cancel_susp between EU DST fall-back Pass 1 and Pass 2 must NOT block Pass 2
+    initUiIdleFixture();
+    gState.auto_dst = true;
+    gState.zones[0] = { "Z1", true, 5 };
+    const DateTime pass1Utc(2026, 10, 25, 0, 15, 0);
+    const DateTime pass2Utc(2026, 10, 25, 1, 15, 0);
+    const DateTime pass1Loc = RTClock::utcToLocal(pass1Utc);
+    gState.mode = AppMode::PERSONALIZADO;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { pass1Loc.hour(), pass1Loc.minute() };
+    scheduler.clearLastTriggers();
+
+    // Cancel suspension at 00:30 UTC (between Pass 1 and Pass 2) with suspended_until 3 days ahead
+    const uint32_t cancelUtc = pass1Utc.unixtime() + 900UL;
+    const DateTime cancelLoc = RTClock::utcToLocal(DateTime(cancelUtc));
+    gState.now = { cancelLoc.year(), cancelLoc.month(), cancelLoc.day(),
+                   cancelLoc.hour(), cancelLoc.minute(), 0,
+                   cancelLoc.dayOfTheWeek(), cancelUtc };
+    gState.suspended = true;
+    gState.suspended_until = cancelUtc + 3UL * 86400UL;
+    testUi.dispatchAction("cancel_susp");
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._lastTriggerUnix[0]); // Pass 1 not stamped -> Pass 2 runs!
+
+    // Advance to Pass 2 -> slot must fire normally
+    const DateTime pass2Loc = RTClock::utcToLocal(pass2Utc);
+    gState.now = { pass2Loc.year(), pass2Loc.month(), pass2Loc.day(),
+                   pass2Loc.hour(), pass2Loc.minute(), 0,
+                   pass2Loc.dayOfTheWeek(), pass2Utc.unixtime() };
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.stop();
+
+    // 2. [F17] cancel_susp when suspension already auto-expired is a clean no-op (returns to PROG)
+    gState.suspended = false;
+    testUi.dispatchAction("cancel_susp");
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::PROG, testUi.getScreenMenu()._mid);
+
+    // 3. [F17] goMenu() enforces active-watering guard on MANUAL, CUSTOM_ZONAS, and TESTES
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.goMenu(MenuID::MANUAL);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    testUi.goMenu(MenuID::CUSTOM_ZONAS);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    testUi.goMenu(MenuID::TESTES);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    wateringCtrl.stop();
+
+    // 4. [F17] dur_pick:custom validates >=1 selected zone BEFORE opening ScreenDurPick
+    for (uint8_t i = 0; i < NUM_ZONES; i++) gState.custom_sel[i] = false;
+    testUi.dispatchAction("dur_pick:custom");
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+
+    // 5. [F17] ScreenDateEdit::setup() clamps out-of-range local year (e.g. TZ boundary 2100/2019)
+    gState.rtc_valid = true;
+    gState.now.year = 2100;
+    gState.now.month = 2;
+    gState.now.day = 31;
+    testUi.getScreenDateEdit().setup(MenuID::DEF);
+    TEST_ASSERT_EQUAL_UINT16(DATE_YEAR_MAX, testUi.getScreenDateEdit()._deYear);
+    TEST_ASSERT_EQUAL_UINT8(28, testUi.getScreenDateEdit()._deDay);
+
+    // 6. [F17] Switching to PERSONALIZADO with unset custom_ref_day performs single NVS save (seq + 1)
+    cs.day_pattern = DayPattern::EVERY_X_DAYS;
+    cs.interval_days = 1;
+    gState.mode = AppMode::MEDIO;
+    gState.custom_ref_day = 0xFFFFFFFFUL;
+    gState.now = { 2026, 6, 15, 10, 0, 0, 1, RTClock::localToUtc(DateTime(2026, 6, 15, 10, 0, 0)).unixtime() };
+    storage.save();
+    const uint32_t seqBefore = storage._configSeq;
+    testUi.dispatchAction("sel:4");
+    TEST_ASSERT_EQUAL(AppMode::PERSONALIZADO, gState.mode);
+    TEST_ASSERT_TRUE(gState.custom_ref_day != 0xFFFFFFFFUL);
+    TEST_ASSERT_EQUAL_UINT32(seqBefore + 1UL, storage._configSeq);
+
+    // 7. ScreenMenu rotation boundary behavior under MENU_WRAP_AROUND (1=wrap, 0=clamp)
+    testUi.goMenu(MenuID::MAIN);
+    ScreenMenu& sm = testUi.getScreenMenu();
+    TEST_ASSERT_GREATER_THAN_UINT8(1, sm._itemCount);
+    TEST_ASSERT_EQUAL_UINT8(0, sm._cur);
+    sm.handleRotation(testUi, -1);
+#if MENU_WRAP_AROUND
+    TEST_ASSERT_EQUAL_UINT8(sm._itemCount - 1, sm._cur);
+    sm.handleRotation(testUi, 1);
+    TEST_ASSERT_EQUAL_UINT8(0, sm._cur);
+#else
+    TEST_ASSERT_EQUAL_UINT8(0, sm._cur);
+    for (uint8_t k = 0; k < sm._itemCount + 2; k++) sm.handleRotation(testUi, 1);
+    TEST_ASSERT_EQUAL_UINT8(sm._itemCount - 1, sm._cur);
+#endif
+}
+
 };
 
 void setUp(void) {
@@ -2245,5 +2394,7 @@ int main(void) {
     RUN_UT(test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards);
     RUN_UT(test_display_transient_fault_resyncs_4bit_init);
     RUN_UT(test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_triggers);
+    RUN_UT(test_ui_display_off_fault_recovery_and_noop_edits_preserve_backoff);
+    RUN_UT(test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards);
     return UNITY_END();
 }

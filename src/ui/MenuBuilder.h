@@ -19,6 +19,7 @@ public:
     // Utilities moved from UI
     static MenuID parseMenuID(const char* s);
     static const char* modeName(uint8_t m);
+    static const char* monthAbbrev(uint8_t month);
     static void modeHours(uint8_t m, char* dest, size_t maxLen);
     
 private:

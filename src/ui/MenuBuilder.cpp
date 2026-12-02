@@ -135,13 +135,9 @@ void MenuBuilder::build(MenuID mid, MenuItem* items, uint8_t& itemCount) {
         } else {
             for (int8_t i = (int8_t)n - 1; i >= 0; i--) {
                 const HistoryEntry& e = entries[i];
-                static const char* MON[] = {
-                    "", TXT_MONTH_JAN, TXT_MONTH_FEB, TXT_MONTH_MAR, TXT_MONTH_APR, TXT_MONTH_MAY, TXT_MONTH_JUN,
-                    TXT_MONTH_JUL, TXT_MONTH_AUG, TXT_MONTH_SEP, TXT_MONTH_OCT, TXT_MONTH_NOV, TXT_MONTH_DEC
-                };
                 uint8_t m = (e.month <= 12) ? e.month : 0;
                 snprintf(lbuf, sizeof(lbuf), "%02d%s %02d:%02d %s",
-                         e.day, MON[m], e.hour, e.min,
+                         e.day, monthAbbrev(m), e.hour, e.min,
                          e.trigger == WaterTrigger::AUTO ? TXT_HIST_TRIG_AUTO :
                          (e.trigger == WaterTrigger::CUSTOM ? TXT_HIST_TRIG_CUSTOM : TXT_HIST_TRIG_MANUAL));
 
@@ -291,6 +287,14 @@ const char* MenuBuilder::modeName(uint8_t m) {
         case AppMode::PERSONALIZADO: return TXT_CUSTOM;
         default:                     return "?";
     }
+}
+
+const char* MenuBuilder::monthAbbrev(uint8_t month) {
+    static const char* const MON[13] = {
+        "", TXT_MONTH_JAN, TXT_MONTH_FEB, TXT_MONTH_MAR, TXT_MONTH_APR, TXT_MONTH_MAY, TXT_MONTH_JUN,
+        TXT_MONTH_JUL, TXT_MONTH_AUG, TXT_MONTH_SEP, TXT_MONTH_OCT, TXT_MONTH_NOV, TXT_MONTH_DEC
+    };
+    return (month >= 1 && month <= 12) ? MON[month] : MON[0];
 }
 
 void MenuBuilder::modeHours(uint8_t m, char* dest, size_t maxLen) {

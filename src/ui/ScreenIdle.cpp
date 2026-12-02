@@ -8,15 +8,8 @@
 #include "../History.h"
 #include "../Storage.h"
 #include "../WateringController.h"
+#include "MenuBuilder.h"
 #include <RTClib.h>
-
-static const char* monthAbbrev(uint8_t month) {
-    static const char* MON[] = {
-        "", TXT_MONTH_JAN, TXT_MONTH_FEB, TXT_MONTH_MAR, TXT_MONTH_APR, TXT_MONTH_MAY, TXT_MONTH_JUN,
-        TXT_MONTH_JUL, TXT_MONTH_AUG, TXT_MONTH_SEP, TXT_MONTH_OCT, TXT_MONTH_NOV, TXT_MONTH_DEC
-    };
-    return (month >= 1 && month <= 12) ? MON[month] : MON[0];
-}
 
 void ScreenIdle::onEnter(UI& ui) {
     _lastWateringActive = false;
@@ -175,7 +168,7 @@ void ScreenIdle::fullRender(UI& ui) {
             if (history.readLast(1, &lastEntry) == 1) {
                 char lstr[LCD_COLS + 1];
                 snprintf(lstr, sizeof(lstr), TXT_IDLE_LAST_FMT,
-                         (int)lastEntry.day, monthAbbrev(lastEntry.month),
+                         (int)lastEntry.day, MenuBuilder::monthAbbrev(lastEntry.month),
                          (int)lastEntry.hour, (int)lastEntry.min);
                 lastLine = ui.getDisplay().cx(b2, lstr);
             }
@@ -209,7 +202,7 @@ void ScreenIdle::fullRender(UI& ui) {
                 } else {
                     DateTime nextDt(nextDay1970 * 86400UL);
                     snprintf(dateBuf, sizeof(dateBuf), "%02d%s",
-                             (int)nextDt.day(), monthAbbrev(nextDt.month()));
+                             (int)nextDt.day(), MenuBuilder::monthAbbrev(nextDt.month()));
                     dayStr = dateBuf;
                 }
                 snprintf(nxstr, sizeof(nxstr), TXT_NEXT_DAY_TIME, dayStr, h, m);
