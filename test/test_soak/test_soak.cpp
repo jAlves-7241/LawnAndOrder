@@ -74,8 +74,14 @@ static void resetSystem() {
 static void simulateReboot(uint32_t rtcUtcAtBoot, bool rtcPresent = true, bool rtcLostPower = false) {
     _mock_millis = 0;
     _mock_micros = 0;
+    _mock_esp_timer_us = 0LL;
     _soakI2cState = {};
-    memset(_mock_gpio, HIGH, sizeof(_mock_gpio));
+    memset(_mock_gpio, LOW, sizeof(_mock_gpio));
+    memset(_mock_gpio_mode, 0, sizeof(_mock_gpio_mode));
+    memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
+    memset(_mock_gpio_ext_low, 0, sizeof(_mock_gpio_ext_low));
+    memset(_mock_gpio_glitch_low, 0, sizeof(_mock_gpio_glitch_low));
+    memset(_mock_gpio_glitch_high, 0, sizeof(_mock_gpio_glitch_high));
     digitalWrite(PIN_CLK, HIGH);
     digitalWrite(PIN_DT, HIGH);
     digitalWrite(PIN_SW, HIGH);
@@ -203,6 +209,24 @@ static void test_wraparound_49_day_millis_all_subsystems(void) {
     driveQuad(1, 1);
     TEST_ASSERT_EQUAL_INT8(1, encoder.getRotation());
     (void)encoder.getRotation();
+
+    // Verify Encoder::getRotation() 100 ms idle detent resync across 32-bit millis() wraparound
+    setMockMillis(0xFFFFFFC0UL);
+    (void)encoder.getRotation();
+    driveQuad(1, 0);
+    driveQuad(0, 0);
+    driveQuad(1, 0);
+    driveQuad(1, 1); // back at rest state 0x03
+    // Simulate a stray half-detent leaving _qem_accum != 0 at rest state 0x03
+    encoder._qem_accum = 2;
+    (void)encoder.getRotation(); // records _last_seq_ms = 0xFFFFFFC0
+    advanceMockMillis(50UL);     // wraps to 0xFFFFFFF2 (< 100 ms elapsed)
+    (void)encoder.getRotation();
+    TEST_ASSERT_EQUAL_INT8(2, encoder._qem_accum);
+    advanceMockMillis(70UL);     // wraps past 0xFFFFFFFF -> 0x00000038 (>= 100 ms elapsed)
+    (void)encoder.getRotation();
+    TEST_ASSERT_EQUAL_INT8(0, encoder._qem_accum);
+    setMockMillis(0xFFFFFF00UL);
 
     digitalWrite(PIN_SW, LOW);
     TEST_ASSERT_FALSE(encoder.getClick());
@@ -522,15 +546,19 @@ static void test_soak_520_days_regular_usage_all_modes_dst_leap_and_rotations(vo
             storage.save();
             scheduler.onModeChanged(false);
         } else if (dayNum == 330 && gState.mode == AppMode::FRACO) {
-            // Switch to PERSONALIZADO: 4 cycles/day daily, including 01:30 (hits Oct 2028 fall-back!)
+            // Switch to PERSONALIZADO: 4 cycles/day every 1 day, anchored to the Oct 2028 EU DST fall-back
+            // repeated local hour (00:30 UTC -> 01:30 at TZ=0, 02:30 at TZ=+1, 00:30 at TZ=-1).
             ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+            const DateTime fallbackLoc = RTClock::utcToLocal(DateTime(2028, 10, 29, 0, 30, 0));
+            const uint8_t baseH = fallbackLoc.hour();
             cs.slot_count = 4;
             cs.interval_days = 1;
-            cs.day_pattern = DayPattern::DAILY;
-            cs.slots[0] = { 1, 30 };
-            cs.slots[1] = { 7, 30 };
-            cs.slots[2] = { 13, 30 };
-            cs.slots[3] = { 19, 30 };
+            cs.day_pattern = DayPattern::EVERY_X_DAYS;
+            cs.slots[0] = { baseH, 30 };
+            cs.slots[1] = { (uint8_t)((baseH + 6U) % 24U), 30 };
+            cs.slots[2] = { (uint8_t)((baseH + 12U) % 24U), 30 };
+            cs.slots[3] = { (uint8_t)((baseH + 18U) % 24U), 30 };
+            sortCustomSlots(cs);
             gState.mode = AppMode::PERSONALIZADO;
             storage.save();
             scheduler.onModeChanged(false);
@@ -939,6 +967,16 @@ static void test_soak_transient_rtc_disconnect_preserves_triggers(void) {
     uint32_t manBefore = rtclock.manualRevision();
     rtclock._rtc.mockPresent = true;
     utc += 30;
+    rtclock._rtc.adjust(DateTime(utc));
+    stepLoopOnce(30000UL);
+    TEST_ASSERT_TRUE(rtclock.isPresent());
+    // Zero-drift hotplug reconnect preserves revision() and triggers without spurious re-eval
+    TEST_ASSERT_EQUAL_UINT32(revBefore, rtclock.revision());
+    TEST_ASSERT_EQUAL_UINT32(manBefore, rtclock.manualRevision());
+
+    // >300s hardware jump on reconnect bumps revision() without touching manualRevision() or triggers
+    rtclock._found = false;
+    utc += 360;
     rtclock._rtc.adjust(DateTime(utc));
     stepLoopOnce(30000UL);
     TEST_ASSERT_TRUE(rtclock.isPresent());

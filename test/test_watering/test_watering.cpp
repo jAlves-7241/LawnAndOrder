@@ -84,20 +84,20 @@ static void test_watering_dead_time_and_relay_activation(void) {
     wateringCtrl.startGeneral(WaterTrigger::MANUAL);
     TEST_ASSERT_TRUE(wateringCtrl._active);
 
-    // During dead-time (first 20ms), relay must be OFF (HIGH)
+    // During dead-time (first 20ms), relay must be OFF
     TEST_ASSERT_TRUE(wateringCtrl._isRelayDeadTimeWaiting);
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
 
     // Advance time past dead-time (e.g. +60ms) and call update()
     advanceMockMillis(60);
     wateringCtrl.update();
 
-    // Dead-time elapsed -> Relay 1 must be ON (LOW)!
+    // Dead-time elapsed -> Relay 1 must be ON!
     TEST_ASSERT_FALSE(wateringCtrl._isRelayDeadTimeWaiting);
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_1));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_2));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_3));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_4));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_2));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_3));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_4));
 }
 
 static void test_watering_emergency_stop(void) {
@@ -107,18 +107,18 @@ static void test_watering_emergency_stop(void) {
     wateringCtrl.startGeneral(WaterTrigger::MANUAL);
     advanceMockMillis(60);
     wateringCtrl.update();
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_1)); // Actively watering
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1)); // Actively watering
 
     // Emergency stop
     wateringCtrl.stop();
 
     TEST_ASSERT_FALSE(wateringCtrl._active);
     TEST_ASSERT_FALSE(gState.watering.active);
-    // All relays must immediately be OFF (HIGH)
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_1));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_2));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_3));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_4));
+    // All relays must immediately be OFF
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_2));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_3));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_4));
 }
 
 static void test_watering_test_run_does_not_log_to_history(void) {
@@ -143,9 +143,11 @@ static void test_watering_test_run_does_not_log_to_history(void) {
 
 static void test_watering_blackout_recovery_resumes_interrupted_cycle(void) {
     // 1. Prepare interrupted state in storage
-    // Slot 0 for MEDIO is 08:00 local time (SCHED_MEDIO_SLOT0_H). In June 2026, DST is active (UTC = 07:00)
+    // Slot 0 for MEDIO is 08:00 local time (SCHED_MEDIO_SLOT0_H).
+    gState.mode = AppMode::MEDIO;
+    gState.auto_dst = true;
     DateTime slotDT(2026, 6, 15, SCHED_MEDIO_SLOT0_H, SCHED_MEDIO_SLOT0_M, 0);
-    uint32_t startUnix = slotDT.unixtime() - 3600;
+    uint32_t startUnix = RTClock::localToUtc(slotDT).unixtime();
 
     RecoveryState rs = {};
     rs.version = NVS_VERSION;
@@ -161,9 +163,10 @@ static void test_watering_blackout_recovery_resumes_interrupted_cycle(void) {
     storage.saveRecoveryState(rs);
 
     // 2. Set current clock 5 minutes after start (08:05 local, still well before 20:00 next slot)
-    gState.mode = AppMode::MEDIO;
-    gState.auto_dst = true;
-    gState.now = { 2026, 6, 15, SCHED_MEDIO_SLOT0_H, (uint8_t)(SCHED_MEDIO_SLOT0_M + 5), 0, 1, startUnix + 300 };
+    DateTime nowLocal = RTClock::utcToLocal(DateTime(startUnix + 300UL));
+    gState.now = { nowLocal.year(), nowLocal.month(), nowLocal.day(),
+                   nowLocal.hour(), nowLocal.minute(), nowLocal.second(),
+                   nowLocal.dayOfTheWeek(), startUnix + 300UL };
 
     // 3. Re-initialize controller (simulating reboot)
     wateringCtrl.begin();
@@ -199,20 +202,20 @@ static void test_watering_multi_zone_sequence_and_history_logging(void) {
     advanceMockMillis(60);
     wateringCtrl.update();
     TEST_ASSERT_FALSE(wateringCtrl._isRelayDeadTimeWaiting);
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_1)); // Zone 0 ON
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1)); // Zone 0 ON
 
     // 2. Complete Zone 0 duration (1 min = 60000 ms)
     advanceMockMillis(60000);
     wateringCtrl.update();
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_1)); // Zone 0 OFF
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1)); // Zone 0 OFF
     TEST_ASSERT_TRUE(wateringCtrl._isWaiting); // Waiting ZONE_WAIT_DELAY_MS
 
     // 3. During inter-zone delay (ZONE_WAIT_DELAY_MS = 5000ms), all relays must remain OFF
     advanceMockMillis(2500);
     wateringCtrl.update();
     TEST_ASSERT_TRUE(wateringCtrl._isWaiting);
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_1));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_3));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_3));
 
     // 4. Complete inter-zone delay (another 2600ms > 5000ms total)
     advanceMockMillis(2600);
@@ -224,7 +227,7 @@ static void test_watering_multi_zone_sequence_and_history_logging(void) {
     advanceMockMillis(60);
     wateringCtrl.update();
     TEST_ASSERT_FALSE(wateringCtrl._isRelayDeadTimeWaiting);
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_3)); // Zone 2 ON
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_3)); // Zone 2 ON
 
     // 6. Complete Zone 2 duration (2 min = 120000 ms)
     advanceMockMillis(120000);
@@ -233,7 +236,7 @@ static void test_watering_multi_zone_sequence_and_history_logging(void) {
     // 7. Verify cycle finished and relays OFF
     TEST_ASSERT_FALSE(wateringCtrl._active);
     TEST_ASSERT_FALSE(gState.watering.active);
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_3));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_3));
 
     // 8. Verify History recorded
     TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
@@ -370,13 +373,13 @@ static void test_watering_deenergize_relays_preserves_recovery_state(void) {
     wateringCtrl.startGeneral(WaterTrigger::MANUAL);
     advanceMockMillis(60);
     wateringCtrl.update();
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
 
     wateringCtrl.deenergizeRelays();
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_1));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_2));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_3));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_4));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_2));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_3));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_4));
 
     RecoveryState rs = {};
     TEST_ASSERT_TRUE(storage.loadRecoveryState(rs));
@@ -497,7 +500,7 @@ static void test_watering_invalid_custom_duration_preserves_active_cycle(void) {
     advanceMockMillis(60);
     wateringCtrl.update();
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
 
     bool sel[NUM_ZONES] = { false, true, false, false };
     wateringCtrl.startCustom(sel, 0);
@@ -505,8 +508,8 @@ static void test_watering_invalid_custom_duration_preserves_active_cycle(void) {
     wateringCtrl.startCustom(nullptr, 5);
 
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_1));
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_2));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_2));
 }
 
 static void test_watering_logs_seconds_for_test_and_clean_stop_during_deadtime(void) {
@@ -897,6 +900,8 @@ static void test_watering_mid_cycle_rtc_set_and_aborted_recovery_history(void) {
 #endif
 
     // Resumed zone with 4 prior min stopped early after 20s logs cumulative 4 min (not "20s")
+    // Use a distinct start minute so F4 completed-cycle dedup does not subsume it into the run above
+    srs.start_unix_time += 60UL;
     storage.saveRecoveryState(srs);
     wateringCtrl = WateringController();
     wateringCtrl.begin();
@@ -914,18 +919,19 @@ static void test_watering_mid_cycle_rtc_set_and_aborted_recovery_history(void) {
 }
 
 static void test_watering_begin_core3_periman_glitch_free_relay_off(void) {
-    // Simulate ESP32 hardware reset state: GPIO.out == 0 (LOW == RELAY_ON) and Core 3.x periman active
-    memset(_mock_gpio, LOW, sizeof(_mock_gpio));
+    // Pre-seed GPIO latch to RELAY_ON so a glitch onto OUTPUT would be detected for either polarity
+    memset(_mock_gpio, RELAY_ON, sizeof(_mock_gpio));
     memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
     memset(_mock_gpio_glitch_low, 0, sizeof(_mock_gpio_glitch_low));
+    memset(_mock_gpio_glitch_high, 0, sizeof(_mock_gpio_glitch_high));
     _mock_enforce_periman = true;
 
     // Verify periman mock genuinely rejects digitalWrite() before pinMode()
     digitalWrite(PIN_RELAY_1, RELAY_OFF);
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
 
     // WateringController::begin() must pre-load RELAY_OFF via gpio_set_level() before pinMode(OUTPUT)
-    // so no relay pin glitches LOW (RELAY_ON) during boot!
+    // so no relay pin glitches RELAY_ON during boot!
     wateringCtrl = WateringController();
     wateringCtrl.begin();
 
@@ -934,7 +940,8 @@ static void test_watering_begin_core3_periman_glitch_free_relay_off(void) {
         TEST_ASSERT_TRUE(_mock_gpio_configured[pins[i]]);
         TEST_ASSERT_EQUAL_UINT8(OUTPUT, _mock_gpio_mode[pins[i]]);
         TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(pins[i]));
-        TEST_ASSERT_FALSE(_mock_gpio_glitch_low[pins[i]]);
+        TEST_ASSERT_FALSE((RELAY_ON == LOW) ? _mock_gpio_glitch_low[pins[i]]
+                                            : _mock_gpio_glitch_high[pins[i]]);
     }
     _mock_enforce_periman = false;
 }

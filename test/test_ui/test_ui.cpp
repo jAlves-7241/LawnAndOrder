@@ -299,11 +299,11 @@ static void test_ui_actions_dst_refresh_custom_respace_zero_dur_and_reset_safety
     wateringCtrl.startGeneral(WaterTrigger::MANUAL);
     advanceMockMillis(60);
     wateringCtrl.update();
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
 
     testUi.executeConfirmed("reset");
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
     TEST_ASSERT_TRUE(ESP.rebooted);
 }
 

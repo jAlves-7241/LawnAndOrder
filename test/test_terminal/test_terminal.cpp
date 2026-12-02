@@ -361,14 +361,14 @@ static void test_terminal_reboot_deenergizes_active_relays_preserving_recovery(v
     wateringCtrl.startGeneral(WaterTrigger::MANUAL);
     advanceMockMillis(60);
     wateringCtrl.update();
-    TEST_ASSERT_EQUAL_UINT8(LOW, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
 
     Serial.reset();
     Serial.feedInput("reboot\r\n");
     terminal.update();
 
     TEST_ASSERT_TRUE(ESP.rebooted);
-    TEST_ASSERT_EQUAL_UINT8(HIGH, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
 
     RecoveryState rs = {};
     TEST_ASSERT_TRUE(storage.loadRecoveryState(rs));
@@ -1332,7 +1332,7 @@ static void test_terminal_reboot_flushes_pending_recovery_clear_and_status(void)
     Serial.feedInput("status\r\n");
     terminal.update();
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_INACTIVE) != std::string::npos);
-    TEST_ASSERT_TRUE(Serial.outputBuffer.find("SUSPENDED") == std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_SUSP_NO_RTC) == std::string::npos);
     gState.suspended = false;
     gState.suspended_until = 0;
 }
