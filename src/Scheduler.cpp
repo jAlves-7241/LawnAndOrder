@@ -397,7 +397,7 @@ void Scheduler::_handleSlotCollision(uint8_t slotIdx, uint8_t hour, uint8_t min,
             _hasSkippedSlot = true;
             _skippedHour = _collisionHour;
             _skippedMin  = _collisionMin;
-            if (_collisionSlotIdx < MAX_SLOTS_PER_MODE) {
+            if (_collisionSlotIdx < MAX_SLOTS_PER_MODE && _collisionSlotIdx != slotIdx) {
                 _lastTriggerUnix[_collisionSlotIdx] = nowUnix;
                 if ((uint8_t)gState.mode < (uint8_t)AppMode::_COUNT) {
                     const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
