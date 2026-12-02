@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Arduino.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -13,15 +14,18 @@ public:
     static bool beginFail;
     static bool writeFail;
     static int  writeFailAfter;
+    static uint32_t opDelayMs;
 
     static void resetStorage() {
         _storage.clear();
         beginFail = false;
         writeFail = false;
         writeFailAfter = -1;
+        opDelayMs = 0;
     }
 
     bool begin(const char* name, bool readOnly = false) {
+        if (opDelayMs > 0) advanceMockMillis(opDelayMs);
         if (!_currentNs.empty() || beginFail || !name || name[0] == '\0' || strlen(name) > 15U) return false;
         _currentNs = name;
         _readOnly = readOnly;
@@ -42,6 +46,7 @@ public:
     }
 
     size_t putBytes(const char* key, const void* value, size_t len) {
+        if (opDelayMs > 0) advanceMockMillis(opDelayMs);
         if (_currentNs.empty() || _readOnly || !key || key[0] == '\0' || strlen(key) > 15U || !value || len == 0 || writeFail) return 0;
         if (writeFailAfter >= 0) {
             if (writeFailAfter == 0) return 0;
@@ -115,3 +120,4 @@ inline std::map<std::string, std::map<std::string, std::vector<uint8_t>>> Prefer
 inline bool Preferences::beginFail = false;
 inline bool Preferences::writeFail = false;
 inline int  Preferences::writeFailAfter = -1;
+inline uint32_t Preferences::opDelayMs = 0;

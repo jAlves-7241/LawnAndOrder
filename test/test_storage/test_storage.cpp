@@ -991,10 +991,11 @@ static void test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_h
     // Reopen succeeds but putBytes fails; simulate wall clock advancing during reopen/write
     Preferences::beginFail = false;
     Preferences::writeFail = true;
+    Preferences::opDelayMs = 2;
     advanceMockMillis(5000UL);
-    // Capture _lastSaveRetryMs advancement inside _saveInternal() by ensuring millis() moves forward
     st._lastSaveRetryMs = millis() - 5000UL;
     st.update();
+    Preferences::opDelayMs = 0;
     TEST_ASSERT_TRUE(st._ready);
     TEST_ASSERT_TRUE(st.hasPendingSave());
     TEST_ASSERT_EQUAL_UINT8(1, st._saveRetryAttempts);
