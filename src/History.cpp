@@ -432,11 +432,29 @@ bool History::clear(bool forceFormat, bool persistNvs) {
             LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_NOT_READY);
             return false;
         }
+        bool formatted = false;
         {
             ScopedWdtPause wdtPause;
-            _ready = LittleFS.begin(true);
+            // Unconditionally format rather than LittleFS.begin(true): begin(true) only formats
+            // when mount fails, so a transiently unmounted partition would mount without wiping files.
+            formatted = LittleFS.format();
+            _ready = formatted && LittleFS.begin(false);
         }
         if (!_ready) {
+            if (formatted) {
+                _lineCount = 0;
+                _cacheCount = 0;
+                _rotCorruptLines = 0;
+                _rotFailAttempts = 0;
+                _lastRotFailMs = 0;
+                _defHead = 0;
+                _defTail = 0;
+                _revision++;
+                for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
+                if (persistNvs) {
+                    storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, 0);
+                }
+            }
             LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FORMAT_FAIL);
             return false;
         }

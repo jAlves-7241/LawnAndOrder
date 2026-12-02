@@ -1765,6 +1765,49 @@ static void test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_exp
     TEST_ASSERT_TRUE(history.revision() != revBefore);
 }
 
+static void test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_closed_nvs(void) {
+    // 1. [F1] When !_ready (e.g. preserved after transient boot mount failure) and LittleFS is now
+    //    mountable, history.clear(true) must unconditionally format and wipe existing files rather
+    //    than mounting cleanly via LittleFS.begin(true) and leaving /history.csv intact.
+    gState.rtc_valid = true;
+    HistoryEntry e = { 2026, 6, 10, 8, 0, { 10, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    TEST_ASSERT_TRUE(LittleFS.exists("/history.csv"));
+
+    // Simulate transient mount failure at boot while NVS knows history exists -> _ready == false
+    LittleFS.end();
+    LittleFS.mountFail = true;
+    history = History();
+    TEST_ASSERT_FALSE(history.begin(true));
+    TEST_ASSERT_FALSE(history.isReady());
+
+    // Transient fault clears before user invokes Factory Reset / clear_history force
+    LittleFS.mountFail = false;
+    TEST_ASSERT_TRUE(history.clear(true, false));
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_FALSE(LittleFS.exists("/history.csv"));
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_pend.txt"));
+
+    // Reboot: history must remain empty (no resurrected rows)
+    history = History();
+    TEST_ASSERT_TRUE(history.begin(true));
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+
+    // 2. [F5] When NVS is unavailable (!_ready), History::begin(true) must preserve LittleFS
+    //    on mount failure instead of formatting destructively.
+    LittleFS.files["/history.csv"] = "2026-06-10,08:00,AUTO,10,0,0,0\n";
+    LittleFS.end();
+    LittleFS.mountFail = true;
+    storage = Storage(); // !_ready
+    history = History();
+    TEST_ASSERT_FALSE(history.begin(true));
+    TEST_ASSERT_FALSE(history.isReady());
+    // Underlying file must survive for later remount
+    TEST_ASSERT_TRUE(LittleFS.files.find("/history.csv") != LittleFS.files.end());
+}
+
 };
 
 int main(void) {
@@ -1804,5 +1847,6 @@ int main(void) {
     RUN_UT(test_history_rotation_preserves_duplicate_newline_in_merge_and_fallback);
     RUN_UT(test_history_reboot_flush_reclaims_tmp_before_journaling_and_skips_doomed_rotation);
     RUN_UT(test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_export_and_rot_backoff);
+    RUN_UT(test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_closed_nvs);
     return UNITY_END();
 }

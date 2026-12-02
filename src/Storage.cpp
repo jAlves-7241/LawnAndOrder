@@ -523,16 +523,56 @@ bool Storage::_saveInternal(bool isRetry) {
     return true;
 }
 
+void Storage::_seedSlotMetadata() {
+    if (!_ready) return;
+    AppConfigBlob blobA = {}, blobB = {};
+    uint32_t seqA = 0, seqB = 0;
+    bool envA = false, envB = false;
+    ConfigLoadResult errA = ConfigLoadResult::EMPTY, errB = ConfigLoadResult::EMPTY;
+    const bool okA = _readConfigSlot(KEY_CFG,   blobA, seqA, envA, errA);
+    const bool okB = _readConfigSlot(KEY_CFG_B, blobB, seqB, envB, errB);
+    if (!okA && !okB) return;
+
+    uint8_t bestIdx = 0;
+    if (okA && okB) {
+        if (envA != envB) {
+            bestIdx = envB ? 1 : 0;
+        } else if ((int32_t)(seqB - seqA) > 0) {
+            bestIdx = 1;
+        } else {
+            bestIdx = 0;
+        }
+    } else {
+        bestIdx = okA ? 0 : 1;
+    }
+
+    const bool slotOk[2] = { okA, okB };
+    const uint32_t slotSeq[2] = { seqA, seqB };
+    uint32_t maxSeq = slotSeq[bestIdx];
+    const uint8_t other = (uint8_t)(1U - bestIdx);
+    if (slotOk[other] && slotSeq[other] != 0 &&
+        (maxSeq == 0 || (int32_t)(slotSeq[other] - maxSeq) > 0)) {
+        maxSeq = slotSeq[other];
+    }
+    _activeSlot = bestIdx;
+    _configSeq = maxSeq;
+    _backupSeeded = false;
+}
+
 void Storage::update() {
     uint32_t nowMs = millis();
     if (!_ready) {
         // Retry opening NVS namespace on backoff if a save or trigger write is pending
+        bool triedSave = false;
+        bool triedTriggers = false;
         if (_savePending && (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
+            triedSave = true;
             _lastSaveRetryMs = nowMs;
             prefs.end();
             _ready = prefs.begin(NVS_NS, false);
             if (_ready) {
                 LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_READY);
+                _seedSlotMetadata();
                 if (!_saveInternal(true)) {
                     if (_saveRetryAttempts < 255) _saveRetryAttempts++;
                 }
@@ -542,11 +582,13 @@ void Storage::update() {
         }
         if (!_ready && _triggersSavePending &&
             (nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
+            triedTriggers = true;
             _lastTriggersRetryMs = nowMs;
             prefs.end();
             _ready = prefs.begin(NVS_NS, false);
             if (_ready) {
                 LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_READY);
+                _seedSlotMetadata();
                 if (!_saveLastTriggersInternal(true)) {
                     if (_triggersRetryAttempts < 255) _triggersRetryAttempts++;
                 }
@@ -555,6 +597,24 @@ void Storage::update() {
             }
         }
         if (!_ready) return;
+        // Refresh nowMs after blocking prefs.begin()/putBytes() and avoid re-running the
+        // branch just attempted (preventing uint32_t underflow when _last*RetryMs > old nowMs).
+        nowMs = millis();
+        if (!triedSave && _savePending &&
+            (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
+            _lastSaveRetryMs = nowMs;
+            if (!_saveInternal(true)) {
+                if (_saveRetryAttempts < 255) _saveRetryAttempts++;
+            }
+        }
+        if (!triedTriggers && _triggersSavePending &&
+            (nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
+            _lastTriggersRetryMs = nowMs;
+            if (!_saveLastTriggersInternal(true)) {
+                if (_triggersRetryAttempts < 255) _triggersRetryAttempts++;
+            }
+        }
+        return;
     }
     if (_savePending && (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
         _lastSaveRetryMs = nowMs;
@@ -671,24 +731,28 @@ void Storage::saveHistoryCache(const void* src, size_t size, uint16_t lineCount,
 }
 
 bool Storage::hasHistoryData() {
-    if (!_ready) return false;
+    // Fail closed whenever NVS is unavailable or an existing hblob fails validation
+    // (corrupt CRC/size or NVS_VERSION upgrade), so History::begin() never destructively
+    // formats LittleFS on a transient mount error when history may exist on flash.
+    if (!_ready) return true;
     uint8_t buf[sizeof(HistoryNvsHeader) + HIST_CACHE_MAX_BYTES + sizeof(uint16_t)];
     const size_t storedLen = prefs.getBytesLength(KEY_HBLOB);
+    if (storedLen == 0) return false;
     if (storedLen < sizeof(HistoryNvsHeader) + sizeof(uint16_t) || storedLen > sizeof(buf)) {
-        return false;
+        return true;
     }
     size_t readBytes = prefs.getBytes(KEY_HBLOB, buf, sizeof(buf));
-    if (readBytes != storedLen) return false;
+    if (readBytes != storedLen) return true;
 
     HistoryNvsHeader hdr = {};
     memcpy(&hdr, buf, sizeof(hdr));
-    if (hdr.version != NVS_VERSION || hdr.dataSize > HIST_CACHE_MAX_BYTES) return false;
+    if (hdr.version != NVS_VERSION || hdr.dataSize > HIST_CACHE_MAX_BYTES) return true;
     size_t expectedLen = sizeof(HistoryNvsHeader) + hdr.dataSize + sizeof(uint16_t);
-    if (readBytes != expectedLen) return false;
+    if (readBytes != expectedLen) return true;
 
     uint16_t storedCrc = 0;
     memcpy(&storedCrc, buf + sizeof(hdr) + hdr.dataSize, sizeof(storedCrc));
-    if (storedCrc != _crc16(buf, sizeof(hdr) + hdr.dataSize)) return false;
+    if (storedCrc != _crc16(buf, sizeof(hdr) + hdr.dataSize)) return true;
 
     return (hdr.lineCount > 0 || hdr.fileSize > 0);
 }

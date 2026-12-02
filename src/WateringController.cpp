@@ -100,7 +100,30 @@ void WateringController::begin() {
             }
         }
 
-        auto recordPartialRecovery = [](const RecoveryState& rec) {
+        auto isSubsumedByLatestHistory = [](const RecoveryState& rec) -> bool {
+            if (rec.trigger == WaterTrigger::TEST) return false;
+            if (rec.start_unix_time < UNIX_MIN_VALID || rec.start_unix_time > UNIX_MAX_VALID) return false;
+            DateTime startDT = RTClock::utcToLocal(DateTime(rec.start_unix_time));
+            if (startDT.year() < DATE_YEAR_MIN || startDT.year() > DATE_YEAR_MAX) return false;
+            HistoryEntry last = {};
+            if (history.readLast(1, &last) != 1) return false;
+            if (last.year != startDT.year() ||
+                last.month != startDT.month() ||
+                last.day != startDT.day() ||
+                last.hour != startDT.hour() ||
+                last.min != startDT.minute() ||
+                last.trigger != rec.trigger) {
+                return false;
+            }
+            for (uint8_t z = 0; z < NUM_ZONES; z++) {
+                if (last.zone_dur[z] < rec.zone_dur_min[z]) {
+                    return false;
+                }
+            }
+            return true;
+        };
+
+        auto recordPartialRecovery = [&](const RecoveryState& rec) {
             // rec.start_unix_time was persisted only while _cycleStartValid == true;
             // preserve genuine pre-blackout watering minutes even if RTC failed on reboot.
             if (rec.trigger == WaterTrigger::TEST) return;
@@ -115,6 +138,8 @@ void WateringController::begin() {
             if (!anyRun) return;
             DateTime startDT = RTClock::utcToLocal(DateTime(rec.start_unix_time));
             if (startDT.year() < DATE_YEAR_MIN || startDT.year() > DATE_YEAR_MAX) return;
+            if (isSubsumedByLatestHistory(rec)) return;
+
             HistoryEntry entry = {};
             entry.year    = startDT.year();
             entry.month   = startDT.month();
@@ -123,32 +148,25 @@ void WateringController::begin() {
             entry.min     = startDT.minute();
             entry.trigger = rec.trigger;
             memcpy(entry.zone_dur, rec.zone_dur_min, sizeof(entry.zone_dur));
-
-            // Deduplicate against latest recorded entry (including stale pre-completion
-            // checkpoints subsumed by a completed cycle row) so a failed NVS recovery-clear
-            // or power cut between LittleFS and NVS cannot append duplicate/ghost rows.
-            HistoryEntry last = {};
-            if (history.readLast(1, &last) == 1 &&
-                last.year == entry.year &&
-                last.month == entry.month &&
-                last.day == entry.day &&
-                last.hour == entry.hour &&
-                last.min == entry.min &&
-                last.trigger == entry.trigger) {
-                bool subsumed = true;
-                for (uint8_t z = 0; z < NUM_ZONES; z++) {
-                    if (last.zone_dur[z] < entry.zone_dur[z]) {
-                        subsumed = false;
-                        break;
-                    }
-                }
-                if (subsumed) {
-                    return;
-                }
-            }
-
             history.record(entry, false);
         };
+
+        // If a completed/stopped cycle already reached history but its NVS recovery clear failed
+        // before reboot, do not re-energize valves or append a duplicate history entry.
+        // For MANUAL/CUSTOM require at least one recorded minute so a back-to-back manual run
+        // started in the same calendar minute is not falsely suppressed.
+        bool recHasRecordedDur = false;
+        for (uint8_t z = 0; z < NUM_ZONES; z++) {
+            if (rs.zone_dur_min[z] > 0) {
+                recHasRecordedDur = true;
+                break;
+            }
+        }
+        if ((rs.trigger == WaterTrigger::AUTO || recHasRecordedDur) &&
+            isSubsumedByLatestHistory(rs)) {
+            _clearRecoveryState();
+            return;
+        }
 
         if (rs.retry_count >= MAX_RECOVERY_RETRIES) {
             LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_MAX_RETRY, (unsigned)rs.retry_count);
@@ -662,6 +680,10 @@ void WateringController::_finishCycle() {
         if (_zoneDurMin[i] > 0) anyRun = true;
     }
 
+    // Limpar estado de recuperacao na NVS ANTES de escrever no LittleFS (apenas se nao for teste)
+    // para que uma falha de energia durante escrita/rotacao lenta nunca reative valvulas ja paradas.
+    _saveRecoveryState(false);
+
     if (anyRun && _runTrigger != WaterTrigger::TEST)
         scheduler.onWateringDone();
 
@@ -682,9 +704,6 @@ void WateringController::_finishCycle() {
             history.record(entry);
         }
     }
-
-    // Limpar estado de recuperacao na NVS (apenas se nao for teste)
-    _saveRecoveryState(false);
 }
 
 bool WateringController::_clearRecoveryState(bool isRetry) {

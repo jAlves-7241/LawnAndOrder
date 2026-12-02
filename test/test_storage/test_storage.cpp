@@ -108,13 +108,20 @@ static void test_storage_import_rejects_invalid_inputs(void) {
     std::string invalidHex(sizeof(AppConfigBlob) * 2, 'G');
     TEST_ASSERT_FALSE(storage.importConfigHex(invalidHex.c_str()));
 
-    // 4. Invalid mode byte (> _COUNT)
+    // 4. Invalid mode byte (> _COUNT) with recomputed valid CRC must be rejected by _validateImportBlob()
     char hex[128] = {};
     storage.exportConfigHex(hex, sizeof(hex));
     // Blob byte 1 is mode (chars 2 and 3 in hex string)
     hex[2] = 'F';
     hex[3] = 'F'; // Mode 255
+    recomputeHexCrc(hex);
+    Serial.reset();
     TEST_ASSERT_FALSE(storage.importConfigHex(hex));
+#if LOG_LEVEL >= LVL_WARN
+    char expectedModeErr[64];
+    snprintf(expectedModeErr, sizeof(expectedModeErr), TXT_LOG_NVS_IMP_INV_MODE, 255);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(expectedModeErr) != std::string::npos);
+#endif
 }
 
 static void test_storage_recovery_state_roundtrip(void) {
@@ -970,6 +977,97 @@ static void test_storage_unopened_nvs_surfaces_persistent_save_error(void) {
     TEST_ASSERT_FALSE(unready.hasPersistentSaveError());
 }
 
+static void test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_history(void) {
+    // 1. [F2] Deferred reopen where putBytes() fails after >=1 ms elapsed must NOT underflow uint32_t
+    //    (nowMs - _lastSaveRetryMs) or double-increment _saveRetryAttempts in the same tick.
+    Preferences::resetStorage();
+    Storage st;
+    Preferences::beginFail = true;
+    TEST_ASSERT_FALSE(st.begin());
+    TEST_ASSERT_FALSE(st.save());
+    TEST_ASSERT_TRUE(st.hasPendingSave());
+    TEST_ASSERT_EQUAL_UINT8(0, st._saveRetryAttempts);
+
+    // Reopen succeeds but putBytes fails; simulate wall clock advancing during reopen/write
+    Preferences::beginFail = false;
+    Preferences::writeFail = true;
+    advanceMockMillis(5000UL);
+    // Capture _lastSaveRetryMs advancement inside _saveInternal() by ensuring millis() moves forward
+    st._lastSaveRetryMs = millis() - 5000UL;
+    st.update();
+    TEST_ASSERT_TRUE(st._ready);
+    TEST_ASSERT_TRUE(st.hasPendingSave());
+    TEST_ASSERT_EQUAL_UINT8(1, st._saveRetryAttempts);
+    Preferences::writeFail = false;
+
+    // 2. [F11] Deferred NVS reopen seeds _configSeq from existing flash slots so a partial mirror
+    //    failure cannot regress sequence below an existing slot.
+    Preferences::resetStorage();
+    storage = Storage();
+    storage.begin();
+    gState.mode = AppMode::INTENSO;
+    TEST_ASSERT_TRUE(storage.save());
+    gState.mode = AppMode::MEDIO;
+    TEST_ASSERT_TRUE(storage.save()); // seq >= 2 in NVS
+    const uint32_t seqBeforeOutage = storage._configSeq;
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(2UL, seqBeforeOutage);
+
+    Storage deferred;
+    Preferences::beginFail = true;
+    TEST_ASSERT_FALSE(deferred.begin());
+    gState.mode = AppMode::FRACO;
+    TEST_ASSERT_FALSE(deferred.save());
+
+    // Reopen succeeds; allow primary write (1 putBytes) to succeed and fail the mirror write
+    Preferences::beginFail = false;
+    Preferences::writeFailAfter = 1;
+    advanceMockMillis(5000UL);
+    deferred.update();
+    Preferences::writeFailAfter = -1;
+    TEST_ASSERT_TRUE(deferred._ready);
+    TEST_ASSERT_FALSE(deferred.hasPendingSave());
+    TEST_ASSERT_GREATER_THAN_UINT32(seqBeforeOutage, deferred._configSeq);
+
+    // Reboot: load() must pick the newer FRACO slot rather than reverting to MEDIO
+    Storage afterReboot;
+    afterReboot.begin();
+    initAppState();
+    TEST_ASSERT_TRUE(afterReboot.load());
+    TEST_ASSERT_EQUAL(AppMode::FRACO, gState.mode);
+
+    // 3. [F5] hasHistoryData() fails closed when !_ready, version mismatches, or CRC is corrupt
+    Preferences::resetStorage();
+    storage = Storage();
+    // Unready NVS -> fail closed (true)
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+
+    storage.begin();
+    // Empty NVS -> false (safe to format fresh flash)
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+
+    // Save valid empty cache (0 lines, 0 bytes) -> false
+    HistoryEntry empty[HISTORY_DISPLAY] = {};
+    storage.saveHistoryCache(empty, sizeof(empty), 0, 0);
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+
+    // Corrupt hblob CRC -> fail closed (true) so History::begin() preserves LittleFS
+    uint8_t raw[128] = {};
+    Preferences p;
+    p.begin("rega", false);
+    size_t sz = p.getBytes("hblob", raw, sizeof(raw));
+    TEST_ASSERT_GREATER_THAN_UINT32(4, sz);
+    raw[sz - 1] ^= 0xFF;
+    p.putBytes("hblob", raw, sz);
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+
+    // Version mismatch in hblob (simulating firmware upgrade) -> fail closed (true)
+    raw[sz - 1] ^= 0xFF; // restore CRC
+    raw[0] = (uint8_t)(NVS_VERSION + 1);
+    p.putBytes("hblob", raw, sz);
+    p.end();
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+}
+
 };
 
 void setUp(void) {
@@ -1008,5 +1106,6 @@ int main(void) {
     RUN_UT(test_storage_retry_exponential_backoff_and_recovery_log);
     RUN_UT(test_storage_triggers_retry_exponential_backoff_and_flush);
     RUN_UT(test_storage_unopened_nvs_surfaces_persistent_save_error);
+    RUN_UT(test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_history);
     return UNITY_END();
 }

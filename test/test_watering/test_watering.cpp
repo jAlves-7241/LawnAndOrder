@@ -1388,6 +1388,62 @@ static void test_watering_max_retry_abort_stamps_auto_slot_and_wait_overhead_saf
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
+static void test_watering_completed_cycle_with_failed_nvs_clear_does_not_rewater_on_reboot(void) {
+    // [F4] If a cycle completes and records to history while NVS recovery-clear fails,
+    // rebooting within RECOVERY_MAX_AGE_S must NOT re-energize valves or append a duplicate row.
+    history.clear();
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.mode = AppMode::DESATIVADO;
+    gState.zones[0] = { "Z1", true, 3 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+
+    const DateTime startUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 10, 0, 0));
+    const DateTime startLoc = RTClock::utcToLocal(startUtc);
+    gState.now = { startLoc.year(), startLoc.month(), startLoc.day(),
+                   startLoc.hour(), startLoc.minute(), 0,
+                   startLoc.dayOfTheWeek(), startUtc.unixtime() };
+
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 10);
+    wateringCtrl.update();
+    // Advance past 2-minute checkpoint so rs.zone_dur_min[0] == 2 in NVS
+    advanceMockMillis(2UL * 60000UL + 100UL);
+    wateringCtrl.update();
+
+    // Fail NVS write during _finishCycle() while allowing LittleFS history.record() to succeed
+    Preferences::writeFail = true;
+    advanceMockMillis(1UL * 60000UL);
+    wateringCtrl.update();
+    Preferences::writeFail = false;
+
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    // Stale active recovery state remains in NVS because NVS write failed
+    RecoveryState stale = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(stale));
+    TEST_ASSERT_TRUE(stale.active);
+
+    // Reboot 1 minute later: begin() must recognize the cycle is already recorded in history,
+    // clear KEY_RECV, NOT re-energize relays, and NOT duplicate the history row.
+    const uint32_t bootUtc = startUtc.unixtime() + 240UL;
+    const DateTime bootLoc = RTClock::utcToLocal(DateTime(bootUtc));
+    gState.now = { bootLoc.year(), bootLoc.month(), bootLoc.day(),
+                   bootLoc.hour(), bootLoc.minute(), bootLoc.second(),
+                   bootLoc.dayOfTheWeek(), bootUtc };
+
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    RecoveryState cleared = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(cleared));
+    TEST_ASSERT_FALSE(cleared.active);
+}
+
 };
 
 int main(void) {
@@ -1419,5 +1475,6 @@ int main(void) {
     RUN_UT(test_watering_live_countdown_queue_step_and_clear_backoff);
     RUN_UT(test_watering_partial_recovery_history_deduplicates_across_failed_clear_reboots);
     RUN_UT(test_watering_max_retry_abort_stamps_auto_slot_and_wait_overhead_safety_gap);
+    RUN_UT(test_watering_completed_cycle_with_failed_nvs_clear_does_not_rewater_on_reboot);
     return UNITY_END();
 }

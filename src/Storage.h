@@ -169,6 +169,7 @@ private:
     bool     _backupSeeded = false;
 
     static uint32_t _retryBackoffMs(uint8_t attempts);
+    void _seedSlotMetadata();
     bool _saveInternal(bool isRetry);
     bool _saveLastTriggersInternal(bool isRetry);
     static uint16_t _crc16(const uint8_t* data, size_t len);
