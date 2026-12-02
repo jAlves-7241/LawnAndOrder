@@ -166,7 +166,7 @@ static void test_watering_blackout_recovery_resumes_interrupted_cycle(void) {
     DateTime nowLocal = RTClock::utcToLocal(DateTime(startUnix + 300UL));
     gState.now = { nowLocal.year(), nowLocal.month(), nowLocal.day(),
                    nowLocal.hour(), nowLocal.minute(), nowLocal.second(),
-                   nowLocal.dayOfTheWeek(), startUnix + 300UL };
+                   nowLocal.dayOfTheWeek(), (uint32_t)(startUnix + 300UL) };
 
     // 3. Re-initialize controller (simulating reboot)
     wateringCtrl.begin();

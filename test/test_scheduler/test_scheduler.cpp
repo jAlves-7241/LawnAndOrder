@@ -2028,7 +2028,7 @@ static void test_scheduler_compute_next_custom_1day_dup_skip_cycle_expired_and_c
     const DateTime t821Loc = RTClock::utcToLocal(DateTime(t820 + 61UL));
     gState.now = { t821Loc.year(), t821Loc.month(), t821Loc.day(),
                    t821Loc.hour(), t821Loc.minute(), t821Loc.second(),
-                   t821Loc.dayOfTheWeek(), t820 + 61UL };
+                   t821Loc.dayOfTheWeek(), (uint32_t)(t820 + 61UL) };
     scheduler.update();
     TEST_ASSERT_FALSE(scheduler._collisionCatchUpPending);
     TEST_ASSERT_TRUE(scheduler.hasSkippedSlot());

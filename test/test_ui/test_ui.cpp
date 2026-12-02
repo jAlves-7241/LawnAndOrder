@@ -2284,7 +2284,7 @@ static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
     // so a crash/failure before sched_tr is written cannot reload MEDIO with wiped triggers.
     gState.mode = AppMode::MEDIO;
     const uint32_t trigUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime();
-    gState.now = { 2026, 6, 15, 8, 10, 0, 1, trigUtc + 600UL };
+    gState.now = { 2026, 6, 15, 8, 10, 0, 1, (uint32_t)(trigUtc + 600UL) };
     TEST_ASSERT_TRUE(storage.save());
     scheduler._lastTriggerUnix[0] = trigUtc;
     scheduler._lastTriggerSlot[0] = { 8, 0 };
