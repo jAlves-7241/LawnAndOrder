@@ -190,7 +190,7 @@ void MenuBuilder::build(MenuID mid, MenuItem* items, uint8_t& itemCount) {
                 break;
         }
         add_item(blLabel,           "go:blsel");
-        add_item(TXT_FIRMWARE_VER, "info:FIRMWARE|" FW_VERSION "|" FW_BUILD_DATE "|ESP32 rev1.0|def_avancado");
+        add_item(TXT_FIRMWARE_VER, "info:FIRMWARE|" FW_VERSION "|" FW_BUILD_DATE "|ESP32|def_avancado");
         add_item(TXT_FACTORY_RESET,   TXT_ACT_CONFIRM_RESET);
         add_item(TXT_BACK,       "go:def");
         break;

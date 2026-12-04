@@ -286,24 +286,7 @@ bool WateringController::startGeneral(WaterTrigger trigger) {
         return false;
     }
 
-    _queueLen = candidateLen;
-    for (uint8_t i = 0; i < _queueLen; i++) {
-        _queue[i] = candidate[i];
-    }
-
-    _runTrigger    = trigger;
-    _cycleStart = gState.now;
-    _cycleStartValid = gState.rtc_valid;
-    memset(_zoneDurMin, 0, sizeof(_zoneDurMin));
-    _queuePos   = 0;
-    _active     = true;
-    _isWaiting  = false;
-    _isRelayDeadTimeWaiting = false;
-    _recoveryRetryCount = 0;
-    _checkpointedMin = 0;
-    
-    // Gravacao inicial do recovery state (unica vez por ciclo)
-    _saveRecoveryState(true);
+    _activateQueue(candidate, candidateLen, trigger);
 
     LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_START_GEN,
           serialTriggerName(trigger), (unsigned)_queueLen, (unsigned long)totalMin);
@@ -390,8 +373,9 @@ void WateringController::stop() {
             // Se correu menos de 30s, registar 0 min (evita "1 min" para interrupcoes imediatas)
             uint8_t ran_min = 0;
             if (elapsed >= 30000UL) {
+                const uint32_t effMs = _effectiveZoneDurationMs();
                 uint32_t raw_min = (uint32_t)(((uint64_t)elapsed + 30000ULL) / 60000ULL);
-                uint32_t max_min = (_zoneDurationMs >= 60000UL) ? (_zoneDurationMs / 60000UL) : 255UL;
+                uint32_t max_min = (effMs >= 60000UL) ? (effMs / 60000UL) : 255UL;
                 if (raw_min > max_min) raw_min = max_min;
                 ran_min = (raw_min > 255UL) ? 255 : (uint8_t)raw_min;
             }
@@ -629,6 +613,29 @@ uint32_t WateringController::_effectiveZoneDurationMs() const {
     return (_zoneDurationMs <= maxZoneMs) ? _zoneDurationMs : maxZoneMs;
 }
 
+void WateringController::_activateQueue(const QueueEntry* candidate,
+                                        uint8_t candidateLen,
+                                        WaterTrigger trigger) {
+    _queueLen = candidateLen;
+    for (uint8_t i = 0; i < _queueLen; i++) {
+        _queue[i] = candidate[i];
+    }
+
+    _runTrigger             = trigger;
+    _cycleStart             = gState.now;
+    _cycleStartValid        = gState.rtc_valid;
+    memset(_zoneDurMin, 0, sizeof(_zoneDurMin));
+    _queuePos               = 0;
+    _active                 = true;
+    _isWaiting              = false;
+    _isRelayDeadTimeWaiting = false;
+    _recoveryRetryCount     = 0;
+    _checkpointedMin        = 0;
+
+    // Gravacao inicial do recovery state (unica vez por ciclo)
+    _saveRecoveryState(true);
+}
+
 bool WateringController::_buildQueue(const bool zones[NUM_ZONES],
                                      uint32_t dur_ms,
                                      WaterTrigger trigger) {
@@ -644,24 +651,7 @@ bool WateringController::_buildQueue(const bool zones[NUM_ZONES],
     }
     if (candidateLen == 0) return false;
 
-    _queueLen = candidateLen;
-    for (uint8_t i = 0; i < _queueLen; i++) {
-        _queue[i] = candidate[i];
-    }
-
-    _runTrigger    = trigger;
-    _cycleStart = gState.now;
-    _cycleStartValid = gState.rtc_valid;
-    memset(_zoneDurMin, 0, sizeof(_zoneDurMin));
-    _queuePos   = 0;
-    _active     = true;
-    _isWaiting  = false;
-    _isRelayDeadTimeWaiting = false;
-    _recoveryRetryCount = 0;
-    _checkpointedMin = 0;
-
-    // Gravacao inicial do recovery state (unica vez por ciclo)
-    _saveRecoveryState(true);
+    _activateQueue(candidate, candidateLen, trigger);
     return true;
 }
 

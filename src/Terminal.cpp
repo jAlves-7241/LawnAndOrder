@@ -74,6 +74,7 @@ void terminalAwareLog(const char* msg) {
         if (back > 0) {
             Serial.printf("\033[%dD", back);
         }
+        terminal._tailDirty = false;
     } else {
         Serial.println(msg);
         Serial.println();
@@ -1020,6 +1021,11 @@ void Terminal::_cmdReboot(char* args) {
         Serial.println(TXT_TERM_ERR_NO_ARGS);
         return;
     }
+    RecoveryState activeRec = {};
+    const bool willResume = wateringCtrl.isActive() &&
+                            wateringCtrl.activeTrigger() != WaterTrigger::TEST &&
+                            storage.loadRecoveryState(activeRec) &&
+                            activeRec.active;
     LOG_I(TXT_LOG_TAG_TERM, TXT_LOG_TERM_REBOOT);
     wateringCtrl.deenergizeRelays();
     wateringCtrl.flushPendingRecoveryClear();
@@ -1031,6 +1037,9 @@ void Terminal::_cmdReboot(char* args) {
         }
     }
     storage.flushPendingTriggers();
+    if (willResume) {
+        Serial.println(TXT_TERM_REBOOT_ACTIVE);
+    }
     Serial.println(TXT_TERM_REBOOT);
     Serial.println();
     Serial.flush();

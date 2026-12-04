@@ -1451,6 +1451,31 @@ static void test_watering_completed_cycle_with_failed_nvs_clear_does_not_rewater
     TEST_ASSERT_FALSE(cleared.active);
 }
 
+static void test_watering_stop_respects_effective_zone_cap(void) {
+    // Even if _zoneDurationMs in RAM were somehow inflated past the 20-min hard cap,
+    // stop() must bound ran_min against _effectiveZoneDurationMs() (matching update()).
+    history.clear();
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 10);
+    wateringCtrl.update();
+    wateringCtrl._zoneDurationMs = 90UL * 60000UL; // artificially inflated past 20 min cap
+
+    advanceMockMillis(25UL * 60000UL);
+    wateringCtrl.stop();
+
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    HistoryEntry last = {};
+    TEST_ASSERT_EQUAL_UINT8(1, history.readLast(1, &last));
+    TEST_ASSERT_EQUAL_UINT8(20, last.zone_dur[0]);
+}
+
 };
 
 int main(void) {
@@ -1483,5 +1508,6 @@ int main(void) {
     RUN_UT(test_watering_partial_recovery_history_deduplicates_across_failed_clear_reboots);
     RUN_UT(test_watering_max_retry_abort_stamps_auto_slot_and_wait_overhead_safety_gap);
     RUN_UT(test_watering_completed_cycle_with_failed_nvs_clear_does_not_rewater_on_reboot);
+    RUN_UT(test_watering_stop_respects_effective_zone_cap);
     return UNITY_END();
 }

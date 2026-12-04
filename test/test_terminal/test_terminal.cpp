@@ -1398,6 +1398,61 @@ static void test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard(v
     _ui_in_setup = false;
 }
 
+static void test_terminal_reboot_active_notice_and_log_clears_tail_dirty(void) {
+    // 1. reboot while a recoverable MANUAL cycle is active prints TXT_TERM_REBOOT_ACTIVE
+    wateringCtrl.begin();
+    gState.rtc_valid = true;
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 10);
+    wateringCtrl.update();
+
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) != std::string::npos);
+    wateringCtrl.stop();
+
+    // 2. reboot while a non-recoverable TEST cycle is active (even if stale active recovery
+    //    remains in NVS from an earlier failed clear) must omit TXT_TERM_REBOOT_ACTIVE
+    RecoveryState staleRec = {};
+    staleRec.active = true;
+    staleRec.trigger = WaterTrigger::MANUAL;
+    staleRec.queueLen = 1;
+    staleRec.queue[0] = { 0, 5UL * 60000UL };
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(staleRec));
+    TEST_ASSERT_TRUE(wateringCtrl.startTest(0));
+    advanceMockMillis(RELAY_DEADTIME_MS + 10);
+    wateringCtrl.update();
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) == std::string::npos);
+    wateringCtrl.stop();
+
+    // 3. terminalAwareLog() redraws partial mid-line buffer cleanly and clears _tailDirty
+    //    so the next update() does not emit a redundant tail redraw.
+    Serial.reset();
+    Serial.feedInput("ab\033[D");
+    terminal.update();
+    // Simulate mid-line edit dirtied before flush
+    terminal._insertChar('X');
+    TEST_ASSERT_TRUE(terminal._tailDirty);
+    Serial.reset();
+    terminalAwareLog("test log");
+    TEST_ASSERT_FALSE(terminal._tailDirty);
+    Serial.reset();
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("\033[K") == std::string::npos);
+}
+
 };
 
 int main(void) {
@@ -1444,5 +1499,6 @@ int main(void) {
     RUN_UT(test_terminal_reboot_flushes_pending_recovery_clear_and_status);
     RUN_UT(test_terminal_no_arg_commands_reject_trailing_arguments);
     RUN_UT(test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard);
+    RUN_UT(test_terminal_reboot_active_notice_and_log_clears_tail_dirty);
     return UNITY_END();
 }

@@ -613,6 +613,8 @@
 #define TXT_TERM_ERR_CLEAR_ACTIVE                                              \
   "Error: Cannot clear history while watering is active. Stop watering first."
 #define TXT_TERM_REBOOT "Restarting Lawn & Order controller..."
+#define TXT_TERM_REBOOT_ACTIVE                                                 \
+  "Note: Active watering paused for reboot and will resume automatically (use 'stop' to cancel)."
 #define TXT_TERM_STOP_OK "Watering stopped successfully."
 #define TXT_TERM_STOP_IDLE "No watering currently active."
 #define TXT_TERM_I2C_FOUND "Device found at 0x%02X (%s)\r\n"
@@ -996,6 +998,8 @@
 #define TXT_TERM_ERR_CLEAR_ACTIVE                                              \
   "Erro: Nao e possivel apagar historico enquanto a rega esta ativa. Pare a rega primeiro."
 #define TXT_TERM_REBOOT "A reiniciar o controlador Lawn & Order..."
+#define TXT_TERM_REBOOT_ACTIVE                                                 \
+  "Nota: Rega ativa pausada para reinicio e sera retomada automaticamente (use 'stop' para cancelar)."
 #define TXT_TERM_STOP_OK "Rega parada com sucesso."
 #define TXT_TERM_STOP_IDLE "Nenhuma rega ativa de momento."
 #define TXT_TERM_I2C_FOUND "Dispositivo encontrado em 0x%02X (%s)\r\n"
