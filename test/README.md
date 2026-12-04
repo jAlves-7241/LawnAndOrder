@@ -53,7 +53,7 @@ test/
 | `Arduino.h` | <ul><li>Time tracking: `millis()`, `micros()`, `delay()`, `delayMicroseconds()`, `setMockMillis()`, `advanceMockMillis()`, `setMockMicros()`, `advanceMockMicros()`</li><li>GPIO: Pin array `_mock_gpio[64]`, `pinMode()` (`OUTPUT`, `INPUT`, `INPUT_PULLUP`, `OUTPUT_OPEN_DRAIN`, `PULLUP`), `digitalWrite()`, `digitalRead()`, external stuck-LOW bus simulation (`_mock_gpio_ext_low`), plus ESP32 Core 3.x `periman` guard & active-LOW/HIGH glitch tracking (`_mock_enforce_periman`, `_mock_gpio_configured`, `_mock_gpio_glitch_low`, `_mock_gpio_glitch_high`)</li><li>Stream I/O: `MockSerial Serial` with input/output string buffers, `setRxBufferSize()`, compile-time format-checked `printf()`, chunked `read()`, buffer bounds checking</li><li>Interrupts: `digitalPinToInterrupt()`, `attachInterrupt()`, `detachInterrupt()` with pin/mode/ISR tracking (`_mock_isr_attached`, `_mock_isr_mode`, `_mock_isr_fn`), `FALLING`, `RISING`, `CHANGE`</li><li>Utilities: `strlcpy()`, `pgm_read_byte_near()`, `min()`, `max()`, `constrain()`, `abs()`, `String` adapter with indexing and slicing</li><li>Hardware stubs: `IRAM_ATTR`, `EspClass ESP` with `restart()` tracking and `reset()`</li><li>Critical sections: `portMUX_TYPE`, `portENTER_CRITICAL()`, `portEXIT_CRITICAL()`</li></ul> | `_mock_millis = 1000`<br>`_mock_micros = 1000000`<br>`memset(_mock_gpio, HIGH, 64)`<br>`Serial.reset()`<br>`ESP.reset()` |
 | `RTClib.h` | <ul><li>Pure algorithmic `DateTime` and `TimeSpan` matching Adafruit RTClib interface</li><li>Leap year determination, days-in-month calculations, day-of-week calculation</li><li>Arithmetic operators (`+`, `-`, `<`, `==`)</li><li>Configurable `RTC_DS3231` (`mockPresent`, `mockLostPower`, `mockI2cReadFail`, `mockAdjustFail`, `mockRawOverride`/`mockRawStatus`/`mockRawTime`, `adjust()`, `now()`, `resetMock()`) wired to DS3231 I2C register emulation on `Wire`</li></ul> | `resetMock()` / `RTClock()` |
 | `Preferences.h` | <ul><li>In-memory NVS key-value store: `std::map<std::string, std::map<std::string, std::vector<uint8_t>>>`</li><li>Binary blob access matching ESP32 Arduino semantics: `getBytesLength()`, `getBytes()` (returns `0` when stored length `> maxLen`), `putBytes()` (rejects `len == 0`)</li><li>Type-specific access: `getUShort()`, `putUShort()`, `getUInt()`, `putUInt()`, `getBool()`, `putBool()`</li><li>Namespace management & fault injection: `begin()` (rejects duplicate open), `end()`, `clear()`, `beginFail`, `writeFail`, `writeFailAfter`</li></ul> | `Preferences::resetStorage()` |
-| `FS.h` / `LittleFS.h` | <ul><li>In-memory file table: `std::map<std::string, std::string>` with `generation` tracking across format/reset</li><li>Stream operations: `seek()` (`SeekSet`, `SeekCur`, `SeekEnd`), `read()` (single-byte & buffer, honoring `readFail` and `readFailAfter`), `println()`, `flush()`, `available()`, `size()`</li><li>Filesystem operations: `open()`, `remove()`, `rename()`, `exists()`, `begin(formatOnFail)`, `format()`, `end()`, plus `mountFail`, `writeFail`, `partialWriteFail`, `readFail`, `readFailAfter`, `formatFail`, `removeFail`, `removeFailPath`, `renameFail`, `maxTotalBytes`, and `bufferedSize` (pre-flush `VFSFileImpl::size()` emulation)</li></ul> | `LittleFS.reset()` |
+| `FS.h` / `LittleFS.h` | <ul><li>In-memory file table: `std::map<std::string, std::string>` with `generation` tracking across format/reset</li><li>Stream operations: `seek()` (`SeekSet`, `SeekCur`, `SeekEnd`), `read()` (single-byte & buffer, honoring `readFail` and `readFailAfter`), `println()`, `flush()`, `available()`, `size()`</li><li>Filesystem operations: `open()`, `remove()`, `rename()`, `exists()`, `begin(formatOnFail)`, `format()`, `end()`, plus `mountFail`, `writeFail`, `partialWriteFail`, `readFail`, `readFailAfter`, `formatFail`, `postFormatMountFail`, `removeFail`, `removeFailPath`, `openFailPath`, `renameFail`, `maxTotalBytes`, and `bufferedSize` (pre-flush `VFSFileImpl::size()` emulation)</li></ul> | `LittleFS.reset()` |
 | `Wire.h` | <ul><li>I2C address detection simulation via `detectedAddresses` vector plus multi-slave register-transaction map (`setSlaveHandlers`, `write()`, `requestFrom()`, `read()`) powering real DS3231 raw BCD and vendored `LiquidCrystal_I2C` PCF8574 tests without `#ifdef UNIT_TEST` in `src/`</li><li>`begin()`, `begin(int, int)` (tracked via `beginCalls` / `initialized`), `end()`, `setTimeOut()` (recorded in `lastTimeoutMs`), `beginTransmission()`, `endTransmission()` return codes</li><li>Bus address reset: `reset()`</li></ul> | `Wire.reset()` (via `resetAllTestMocks()`) |
 | `Print.h` | <ul><li>Minimal Arduino `Print` base class mock (`write(uint8_t)`, `write(const uint8_t*, size_t)` with Arduino-ESP32 short-circuit break on `0`, `print()`) enabling native compilation of `lib/LiquidCrystal_I2C`</li></ul> | Stateless |
 | `LiquidCrystal_I2C.h` | <ul><li>20×4 character grid buffer (`screen[4][21]`, `getRow()`) with cursor clamping and `size_t print()`</li><li>Fault injection (`mockI2cError`, `lastError()`, `clearError()` across prints, `clear()`, `backlight()`, `noBacklight()`, `display()`, `noDisplay()`) and wire-init tracking (`init(bool)`, `initWireCalls`)</li><li>Call counters (`printCalls`, `clearCalls`) and state flags (`backlightState`, `displayState`)</li></ul> | `Display()` / `clear()` |
@@ -217,6 +217,7 @@ test/
 * `test_history_reboot_flush_reclaims_tmp_before_journaling_and_skips_doomed_rotation`: Verifies `flushDeferredBeforeReboot()` unlinks `/hist_tmp.csv` before journaling pending entries on tight flash and avoids starting doomed rotations at capacity.
 * `test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_export_and_rot_backoff`: Verifies `>8` pending entry dedup via `prevValidPend`, RAM cache resync after corrupt-line scrubbing, canonical CSV export formatting, rotation failure backoff, and zeroing RAM state when forced-clear `format()` fails.
 * `test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_closed_nvs`: Verifies `clear(true)` on an unready FS still wipes/reformats mountable LittleFS and handles fail-closed unopened NVS safely.
+* `test_history_mounted_format_nvs_clear_early_rot_backoff_and_valid_line_count`: Verifies mounted `clear(true, true)` clears NVS `hblob` when `format()` succeeds but post-format `begin(false)` fails (while preserving `hblob` if `format()` fails), early `_rotateAndAppend()` open failures arm rotation backoff, and `_countLines()` counts only `_lineToEntry()`-valid records.
 
 ### `test_terminal`
 * `test_terminal_help_command`: Help menu formatting and command presence.
@@ -261,6 +262,7 @@ test/
 * `test_terminal_reboot_flushes_pending_recovery_clear_and_status`: Verifies `reboot` flushes pending NVS recovery-clear writes and `status` surfaces persistent recovery-clear errors and `DESATIVADO` priority over stale suspension.
 * `test_terminal_no_arg_commands_reject_trailing_arguments`: Verifies all zero-argument CLI commands reject unexpected trailing arguments with `TXT_TERM_ERR_NO_ARGS`.
 * `test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard`: Verifies post-export input drain resets `_lastWasCr` cleanly and `set_time` respects `!setup_done` scheduler guards.
+* `test_terminal_reboot_active_notice_and_log_clears_tail_dirty`: Verifies `reboot` emits `TXT_TERM_REBOOT_ACTIVE` only when an active cycle has persisted recovery state (omitted for `TEST`), and `terminalAwareLog()` clears `_tailDirty` after redrawing a mid-line buffer.
 
 ### `test_ui`
 * `test_display_delta_rows_and_nullptr_preservation_across_refresh`: Verifies shadow-buffer delta writes, `nullptr` row preservation across `recover()` and 60s full refreshes, and absence of `0xFF` corruption bytes.
@@ -300,6 +302,7 @@ test/
 * `test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_triggers`: Verifies `cancel_susp` stamps suppressed slots via `markSlotsSuppressedUntil()` and no-op mode/time edits preserve triggers without writing NVS.
 * `test_ui_display_off_fault_recovery_and_noop_edits_preserve_backoff`: Verifies display-off I2C fault recovery and that no-op edits preserve NVS retry backoff.
 * `test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards`: Verifies DST Pass-2 `cancel_susp`, single-write `PERSONALIZADO` anchoring and config-before-trigger persistence order on mode switch, active-watering menu guards, `MENU_WRAP_AROUND` boundaries, and `ScreenDateEdit` year clamping.
+* `test_ui_setup_completion_persists_cfg_before_triggers`: Verifies Setup Wizard completion pre-anchors `custom_ref_day` and persists `setup_done` + mode config to NVS before `scheduler.onModeChanged()` writes `sched_tr`.
 
 ### `test_watering`
 * `test_watering_general_builds_queue_and_skips_disabled`: Queue compilation validating that disabled zones and zones with `duration_min == 0` are excluded.
@@ -330,6 +333,7 @@ test/
 * `test_watering_partial_recovery_history_deduplicates_across_failed_clear_reboots`: Verifies partial-recovery history deduplicates both identical retries and stale pre-completion checkpoints subsumed by a completed cycle row across failed NVS clear reboots.
 * `test_watering_max_retry_abort_stamps_auto_slot_and_wait_overhead_safety_gap`: Verifies `MAX_RECOVERY_RETRIES` abort stamps the elapsed `AUTO` slot against boot catch-up and includes inter-zone wait + relay deadtime in `SAFETY_GAP_SEC` checks.
 * `test_watering_completed_cycle_with_failed_nvs_clear_does_not_rewater_on_reboot`: Verifies `_finishCycle()` clears `KEY_RECV` before slow LittleFS writes and `begin()` refuses to re-water or duplicate history if an already-recorded cycle had a failed NVS clear before reboot.
+* `test_watering_stop_respects_effective_zone_cap`: Verifies `stop()` bounds partial zone runtime against `_effectiveZoneDurationMs()` even if `_zoneDurationMs` exceeds the 20-min hard cap.
 
 ### `test_system`
 * `test_init_relay_pins_safe_core3_periman`: Exercises real `SystemBoot::initRelayPinsSafe()` under simulated ESP32 Core 3.x `periman` reset state with zero active-polarity boot glitches.
@@ -362,7 +366,7 @@ test/
 ## 4. Usage & Execution Commands
 
 ```bash
-# Execute fast unit suites (304 test cases across 11 suites; skips test_soak)
+# Execute fast unit suites (308 test cases across 11 suites; skips test_soak)
 pio test -e native
 
 # Execute soak & wraparound suite last, only if the 11 unit suites pass (-O2, 13 test cases)
@@ -465,7 +469,7 @@ Continuous integration is defined in `.github/workflows/ci.yml` and executes on 
 
 ## 7. Code Coverage (`gcov`)
 
-Measured across the 11 fast unit suites (`env:native`, 304 tests) with GCC (`--coverage -O0 -lgcov`, default flags `LANG_UI_PT` / `LANG_SERIAL_EN` / `LOG_LEVEL=LVL_INFO`) using `test/coverage.py` (which aggregates the union of executed lines/functions across all compiled `src/` and `lib/` translation units and headers via `gcov --json-format --stdout`):
+Measured across the 11 fast unit suites (`env:native`, 308 tests) with GCC (`--coverage -O0 -lgcov`, default flags `LANG_UI_PT` / `LANG_SERIAL_EN` / `LOG_LEVEL=LVL_INFO`) using `test/coverage.py` (which aggregates the union of executed lines/functions across all compiled `src/` and `lib/` translation units and headers via `gcov --json-format --stdout`):
 
 ```bash
 # Linux / macOS:
