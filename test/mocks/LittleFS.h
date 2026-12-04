@@ -16,8 +16,10 @@ public:
     bool readFail = false;
     int  readFailAfter = -1;
     bool formatFail = false;
+    bool postFormatMountFail = false;
     bool removeFail = false;
     std::string removeFailPath;
+    std::string openFailPath;
     bool renameFail = false;
     bool bufferedSize = false;
     size_t maxTotalBytes = 0;
@@ -30,8 +32,10 @@ public:
         readFail = false;
         readFailAfter = -1;
         formatFail = false;
+        postFormatMountFail = false;
         removeFail = false;
         removeFailPath.clear();
+        openFailPath.clear();
         renameFail = false;
         bufferedSize = false;
         maxTotalBytes = 0;
@@ -49,8 +53,10 @@ public:
                 partialWriteFail = false;
                 readFail = false;
                 readFailAfter = -1;
+                postFormatMountFail = false;
                 removeFail = false;
                 removeFailPath.clear();
+                openFailPath.clear();
                 renameFail = false;
                 bufferedSize = false;
                 maxTotalBytes = 0;
@@ -68,13 +74,15 @@ public:
         if (formatFail) return false;
         files.clear();
         generation++;
-        mountFail = false;
+        mountFail = postFormatMountFail;
+        postFormatMountFail = false;
         writeFail = false;
         partialWriteFail = false;
         readFail = false;
         readFailAfter = -1;
         removeFail = false;
         removeFailPath.clear();
+        openFailPath.clear();
         renameFail = false;
         bufferedSize = false;
         maxTotalBytes = 0;
@@ -87,6 +95,7 @@ public:
 
     File open(const char* path, const char* mode = "r") {
         if (!mounted || !path || path[0] != '/') return File();
+        if (!openFailPath.empty() && openFailPath == path) return File();
         std::string p(path);
         std::string m(mode ? mode : "r");
 

@@ -500,9 +500,11 @@ bool History::clear(bool forceFormat, bool persistNvs) {
             }
             // Directory/file corruption on a mounted FS requires end()+format()
             LittleFS.end();
+            bool formatted = false;
             {
                 ScopedWdtPause wdtPause;
-                _ready = LittleFS.format() && LittleFS.begin(false);
+                formatted = LittleFS.format();
+                _ready = formatted && LittleFS.begin(false);
             }
             if (!_ready) {
                 _lineCount = 0;
@@ -514,6 +516,9 @@ bool History::clear(bool forceFormat, bool persistNvs) {
                 _defTail = 0;
                 _revision++;
                 for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
+                if (formatted && persistNvs) {
+                    storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, 0);
+                }
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FORMAT_FAIL);
                 return false;
             }
@@ -1045,25 +1050,15 @@ uint16_t History::_countLines() const {
     if (!_ready) return 0;
     File f = LittleFS.open(HISTORY_FILE, "r");
     if (!f) return 0;
-    uint32_t n = 0;
-    bool hasNonEmptyTail = false;
-    uint8_t buf[256];
-    while (f.available()) {
-        esp_task_wdt_reset();
-        int len = f.read(buf, sizeof(buf));
-        if (len <= 0) break;
-        for (int i = 0; i < len; i++) {
-            if (buf[i] == '\n') {
-                if (n < 0xFFFFUL) n++;
-                hasNonEmptyTail = false;
-            } else if (buf[i] != '\r' && buf[i] != ' ') {
-                hasNonEmptyTail = true;
-            }
+    uint16_t n = 0;
+    _forEachTrimmedLine(f, [&](char* p) {
+        HistoryEntry tmp = {};
+        if (_lineToEntry(p, tmp) && n < 0xFFFFU) {
+            n++;
         }
-    }
-    if (hasNonEmptyTail && n < 0xFFFFUL) n++;
+    });
     f.close();
-    return (uint16_t)n;
+    return n;
 }
 
 void History::_populateCache() {
@@ -1157,7 +1152,11 @@ void History::_rotateAndAppend(const char* newLine) {
     if (step == 0) step = 1;
     uint16_t rotKeep = (HISTORY_MAX_ENTRIES > step) ? (HISTORY_MAX_ENTRIES - step) : 1;
 
-    auto fallbackAppend = [&]() {
+    auto fallbackAppend = [&](bool recordRotFail) {
+        if (recordRotFail) {
+            _lastRotFailMs = millis();
+            if (_rotFailAttempts < 255) _rotFailAttempts++;
+        }
         if (_appendCsvLine(newLine)) {
             if (_lineCount < 0xFFFFU) _lineCount++;
             LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_OPEN_FAIL);
@@ -1168,13 +1167,13 @@ void History::_rotateAndAppend(const char* newLine) {
 
     if (_rotFailAttempts > 0 &&
         (uint32_t)(millis() - _lastRotFailMs) < _remountBackoffMs((uint8_t)(_rotFailAttempts - 1U))) {
-        fallbackAppend();
+        fallbackAppend(false);
         return;
     }
 
     _rotSrc = LittleFS.open(HISTORY_FILE, "r");
     if (!_rotSrc) {
-        fallbackAppend();
+        fallbackAppend(true);
         return;
     }
 
@@ -1190,7 +1189,7 @@ void History::_rotateAndAppend(const char* newLine) {
     }, &scanReadErr);
     if (scanReadErr || !_rotSrc.seek(0, SeekSet)) {
         _rotSrc.close();
-        fallbackAppend();
+        fallbackAppend(true);
         return;
     }
     _rotDiscard = (validLines > rotKeep) ? (uint16_t)(validLines - rotKeep) : 0U;
@@ -1198,7 +1197,7 @@ void History::_rotateAndAppend(const char* newLine) {
     _rotDst = LittleFS.open(HIST_TMP_FILE, "w");
     if (!_rotDst) {
         _rotSrc.close();
-        fallbackAppend();
+        fallbackAppend(true);
         return;
     }
 

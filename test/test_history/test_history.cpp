@@ -1808,6 +1808,93 @@ static void test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_c
     TEST_ASSERT_TRUE(LittleFS.files.find("/history.csv") != LittleFS.files.end());
 }
 
+static void test_history_mounted_format_nvs_clear_early_rot_backoff_and_valid_line_count(void) {
+    // 1. Mounted clear(true, true): if unlink fails and format() wipes flash but post-format
+    //    begin(false) fails, NVS hblob must still be zeroed so next boot is not stuck preserving nothing.
+    gState.rtc_valid = true;
+    HistoryEntry e1 = { 2026, 6, 10, 8, 0, { 10, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e1);
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+
+    LittleFS.removeFail = true;
+    LittleFS.postFormatMountFail = true;
+    TEST_ASSERT_FALSE(history.clear(true, true));
+    LittleFS.mountFail = false;
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+
+    // Conversely, if format() itself fails, NVS hblob must remain intact
+    TEST_ASSERT_TRUE(history.begin(true));
+    history.record(e1);
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+    LittleFS.removeFail = true;
+    LittleFS.formatFail = true;
+    TEST_ASSERT_FALSE(history.clear(true, true));
+    LittleFS.removeFail = false;
+    LittleFS.formatFail = false;
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+
+    // 2. Early _rotateAndAppend() failure (HIST_TMP_FILE open fail) must arm rotation backoff
+    //    so immediate subsequent records append directly without thrashing full-file scans.
+    TEST_ASSERT_TRUE(history.begin(true));
+    history.clear();
+    std::string full;
+    full.reserve(HISTORY_MAX_ENTRIES * 30);
+    for (int i = 0; i < HISTORY_MAX_ENTRIES; i++) {
+        full += "2026-06-01T08:00,A,5,0,0,0\r\n";
+    }
+    LittleFS.files[HISTORY_FILE] = full;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+
+    LittleFS.openFailPath = "/hist_tmp.csv";
+    HistoryEntry r1 = { 2026, 11, 1, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(r1);
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_EQUAL_UINT8(1, history._rotFailAttempts);
+    TEST_ASSERT_EQUAL_UINT16(HISTORY_MAX_ENTRIES + 1U, history.entryCount());
+
+    // Even after openFailPath clears, immediate next record stays within 60 s backoff
+    LittleFS.openFailPath.clear();
+    HistoryEntry r2 = { 2026, 11, 2, 8, 0, { 6, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(r2);
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_EQUAL_UINT8(1, history._rotFailAttempts);
+    TEST_ASSERT_EQUAL_UINT16(HISTORY_MAX_ENTRIES + 2U, history.entryCount());
+
+    // After 60 s backoff expires, rotation resumes cleanly and resets _rotFailAttempts
+    advanceMockMillis(60000UL);
+    HistoryEntry r3 = { 2026, 11, 3, 8, 0, { 7, 0, 0, 0 }, WaterTrigger::CUSTOM, 0 };
+    history.record(r3);
+    TEST_ASSERT_TRUE(history.isRotating());
+    int guard = 500;
+    while (history.isRotating() && guard-- > 0) history.update();
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_EQUAL_UINT8(0, history._rotFailAttempts);
+
+    // 3. _countLines() during rebuild counts only _lineToEntry()-valid rows, matching exportSent()
+    Preferences::resetStorage();
+    storage.begin();
+    LittleFS.reset();
+    std::string overlong(150, 'X');
+    LittleFS.files[HISTORY_FILE] =
+        "\r\n"
+        "2026-07-01T08:00,A,5,0,0,0\r\n"
+        "CORRUPT_FRAGMENT\r\n" +
+        overlong + "\r\n"
+        "2026-07-02T09:00,M,6,0,0,0\r\n"
+        "   \r\n"
+        "2026-07-03T10:00,C,7,0,0,0";
+    History rebuilt;
+    TEST_ASSERT_TRUE(rebuilt.begin(false));
+    TEST_ASSERT_EQUAL_UINT16(3, rebuilt.entryCount());
+    Serial.reset();
+    TEST_ASSERT_TRUE(rebuilt.startExport(false));
+    guard = 100;
+    while (rebuilt.isExporting() && guard-- > 0) rebuilt.update();
+    TEST_ASSERT_EQUAL_UINT16(3, rebuilt.exportSent());
+}
+
 };
 
 int main(void) {
@@ -1848,5 +1935,6 @@ int main(void) {
     RUN_UT(test_history_reboot_flush_reclaims_tmp_before_journaling_and_skips_doomed_rotation);
     RUN_UT(test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_export_and_rot_backoff);
     RUN_UT(test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_closed_nvs);
+    RUN_UT(test_history_mounted_format_nvs_clear_early_rot_backoff_and_valid_line_count);
     return UNITY_END();
 }
