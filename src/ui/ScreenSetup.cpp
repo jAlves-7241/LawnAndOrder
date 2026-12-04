@@ -5,6 +5,7 @@
 #include "../Storage.h"
 #include "../Scheduler.h"
 #include "../log.h"
+#include <RTClib.h>
 
 void ScreenSetupWelcome::setup(bool isCompleteScreen) {
     _isComplete = isCompleteScreen;
@@ -23,14 +24,19 @@ void ScreenSetupWelcome::handleClick(UI& ui) {
         LOG_I(TXT_LOG_TAG_UI, TXT_SETUP_DONE_LOG);
         ui.setInSetup(false);
         gState.setup_done = true;
-        const uint32_t refBefore = gState.custom_ref_day;
-        scheduler.onModeChanged();
-        // Only skip flagConfigChanged() if onModeChanged() already persisted setup_done via custom_ref_day
-        if (gState.custom_ref_day == refBefore) {
-            ui.flagConfigChanged();
-        } else {
-            ui.clearConfigChanged();
+        if (gState.mode == AppMode::PERSONALIZADO &&
+            gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid) {
+            const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+            if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
+                DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
+                gState.custom_ref_day = localDate.unixtime() / 86400UL;
+            }
         }
+        // Persist setup_done + config (and pre-anchored custom_ref_day) BEFORE
+        // scheduler.onModeChanged() writes sched_tr so a crash or NVS write failure
+        // between writes cannot persist sched_tr while setup_done remains false in flash.
+        ui.flagConfigChanged();
+        scheduler.onModeChanged();
         ui.goIdle();
     } else {
         ui.advanceSetup();

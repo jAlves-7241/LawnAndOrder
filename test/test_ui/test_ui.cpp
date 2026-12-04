@@ -2322,6 +2322,84 @@ static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
 #endif
 }
 
+static void test_ui_setup_completion_persists_cfg_before_triggers(void) {
+    // Completing Setup Wizard must persist setup_done + mode config BEFORE scheduler.onModeChanged()
+    // writes KEY_SCHED_TR so a 1-write NVS budget/power-cut cannot leave sched_tr written while
+    // setup_done remains false in flash.
+    storage.clear();
+    initAppState();
+    rtclock.begin();
+    const uint32_t nowUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 10, 0)).unixtime();
+    const DateTime nowLoc = RTClock::utcToLocal(DateTime(nowUtc));
+    gState.rtc_valid = true;
+    gState.now = { nowLoc.year(), nowLoc.month(), nowLoc.day(),
+                   nowLoc.hour(), nowLoc.minute(), nowLoc.second(),
+                   nowLoc.dayOfTheWeek(), nowUtc };
+    gState.setup_done = false;
+    gState.mode = AppMode::MEDIO; // 08:00 slot is within 30 min catch-up window -> triggers sched_tr write
+
+    testUi.setInSetup(true);
+    testUi.flagConfigChanged();
+    testUi.getScreenSetupWelcome().setup(true);
+    testUi.changeScreen(&testUi.getScreenSetupWelcome());
+
+    Preferences::writeFailAfter = 1; // Only the 1st NVS putBytes succeeds (must be KEY_CFG, not KEY_SCHED_TR)
+    simulateClick(testUi);
+    Preferences::writeFailAfter = -1;
+
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    TEST_ASSERT_TRUE(storage.hasPendingTriggersSave());
+    {
+        Storage rebootSt;
+        TEST_ASSERT_TRUE(rebootSt.begin());
+        initAppState();
+        TEST_ASSERT_TRUE(rebootSt.load());
+        TEST_ASSERT_TRUE(gState.setup_done);
+        TEST_ASSERT_EQUAL(AppMode::MEDIO, gState.mode);
+    }
+
+    // Also verify PERSONALIZADO with interval_days > 1 and unset custom_ref_day pre-anchors
+    // custom_ref_day and persists KEY_CFG first in a single NVS config save.
+    storage.clear();
+    initAppState();
+    gState.rtc_valid = true;
+    gState.now = { nowLoc.year(), nowLoc.month(), nowLoc.day(),
+                   nowLoc.hour(), nowLoc.minute(), nowLoc.second(),
+                   nowLoc.dayOfTheWeek(), nowUtc };
+    gState.setup_done = false;
+    gState.mode = AppMode::PERSONALIZADO;
+    gState.custom_ref_day = 0xFFFFFFFFUL;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::EVERY_X_DAYS;
+    cs.interval_days = 2;
+    cs.slot_count = 1;
+    cs.slots[0] = { 8, 0 };
+
+    testUi.setInSetup(true);
+    testUi.flagConfigChanged();
+    testUi.getScreenSetupWelcome().setup(true);
+    testUi.changeScreen(&testUi.getScreenSetupWelcome());
+
+    Preferences::writeFailAfter = 1;
+    simulateClick(testUi);
+    Preferences::writeFailAfter = -1;
+
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_NOT_EQUAL(0xFFFFFFFFUL, gState.custom_ref_day);
+    TEST_ASSERT_EQUAL_UINT32(1UL, storage._configSeq);
+    const uint32_t expectedRefDay = gState.custom_ref_day;
+    {
+        Storage rebootSt;
+        TEST_ASSERT_TRUE(rebootSt.begin());
+        initAppState();
+        TEST_ASSERT_TRUE(rebootSt.load());
+        TEST_ASSERT_TRUE(gState.setup_done);
+        TEST_ASSERT_EQUAL(AppMode::PERSONALIZADO, gState.mode);
+        TEST_ASSERT_EQUAL_UINT32(expectedRefDay, gState.custom_ref_day);
+    }
+}
+
 };
 
 void setUp(void) {
@@ -2422,5 +2500,6 @@ int main(void) {
     RUN_UT(test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_triggers);
     RUN_UT(test_ui_display_off_fault_recovery_and_noop_edits_preserve_backoff);
     RUN_UT(test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards);
+    RUN_UT(test_ui_setup_completion_persists_cfg_before_triggers);
     return UNITY_END();
 }
