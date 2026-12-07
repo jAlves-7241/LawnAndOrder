@@ -71,7 +71,7 @@ static bool _isValidCachedEntry(const HistoryEntry& e) {
 template <typename Fn>
 static void _forEachTrimmedLine(File& f, Fn&& fn, bool* outReadErr = nullptr) {
     if (outReadErr) *outReadErr = false;
-    char chunk[256];
+    char chunk[128];
     char lineBuf[LINE_BUF];
     size_t linePos = 0;
     bool overflow = false;
@@ -650,6 +650,51 @@ void History::_scanPendingFile(File& pf, char pendLines[][HIST_CANON_BUF], uint8
     }, &outReadErr);
 }
 
+// For > PEND_DEDUP_MAX pending entries, locate the latest index within [0..dedupCap)
+// whose rolling suffix matches tailLines[tailCount - len .. tailCount - 1]. Reuses the
+// caller's ringBuf[PEND_DEDUP_MAX][HIST_CANON_BUF] so no extra stack frame is allocated.
+static uint16_t _findLargePendingSkip(File& pf, uint16_t dedupCap,
+                                      const char tailLines[][HIST_CANON_BUF], uint8_t tailCount,
+                                      char ringBuf[][HIST_CANON_BUF],
+                                      bool (*parseFn)(const char*, HistoryEntry&),
+                                      void (*fmtFn)(const HistoryEntry&, char*, size_t),
+                                      bool& outReadErr) {
+    outReadErr = false;
+    if (tailCount == 0 || dedupCap == 0) return 0;
+    if (!pf.seek(0, SeekSet)) {
+        outReadErr = true;
+        return 0;
+    }
+    uint16_t validIdx = 0;
+    uint16_t bestSkip = 0;
+    _forEachTrimmedLine(pf, [&](char* p) {
+        if (validIdx >= dedupCap) return;
+        HistoryEntry tmp = {};
+        if (!parseFn(p, tmp)) return;
+        char* slot = ringBuf[validIdx % PEND_DEDUP_MAX];
+        fmtFn(tmp, slot, HIST_CANON_BUF);
+        if (strcmp(slot, tailLines[tailCount - 1]) == 0) {
+            uint8_t checkLen = (uint8_t)((validIdx + 1U < (uint16_t)tailCount)
+                                         ? (validIdx + 1U) : (uint16_t)tailCount);
+            if (checkLen > PEND_DEDUP_MAX) checkLen = PEND_DEDUP_MAX;
+            bool match = true;
+            for (uint8_t k = 1; k < checkLen; k++) {
+                const uint16_t prevIdx = (uint16_t)(validIdx - k);
+                if (strcmp(ringBuf[prevIdx % PEND_DEDUP_MAX],
+                           tailLines[tailCount - 1 - k]) != 0) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                bestSkip = (uint16_t)(validIdx + 1U);
+            }
+        }
+        validIdx++;
+    }, &outReadErr);
+    return outReadErr ? 0U : bestSkip;
+}
+
 bool History::_replayPendingToHistory(File& pf, int* outReplayed,
                                       bool* outAlreadyPresent,
                                       uint8_t keepLastCount) const {
@@ -666,20 +711,44 @@ bool History::_replayPendingToHistory(File& pf, int* outReplayed,
     if (scanReadErr) return false;
     if (totalValidPend == 0) return true;
 
-    char tailLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
-    uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX);
+    // Scope tailLines[8][40] (320 B) inside this block so its stack space is released
+    // before _forEachTrimmedLine() / _appendCsvLine() / LittleFS VFS I/O executes.
+    uint16_t skipValid = 0;
+    bool allAlreadyPresent = false;
+    bool dedupReadErr = false;
+    {
+        char tailLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
+        uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX);
+
+        if (totalValidPend <= PEND_DEDUP_MAX) {
+            const uint8_t maxOv = (pendCount > keepLastCount) ? (uint8_t)(pendCount - keepLastCount) : 0U;
+            skipValid = (maxOv > 0)
+                ? _computePendingOverlap(pendLines, pendCount, tailLines, tailCount, maxOv)
+                : 0U;
+        } else if (keepLastCount == 0 && tailCount > 0 && strcmp(tailLines[tailCount - 1], lastValidPend) == 0) {
+            allAlreadyPresent = true;
+        } else if (keepLastCount == 1 && totalValidPend >= 2 && tailCount > 0 &&
+                   strcmp(tailLines[tailCount - 1], prevValidPend) == 0) {
+            skipValid = (uint16_t)(totalValidPend - 1U);
+        } else if (tailCount > 0 && totalValidPend > keepLastCount) {
+            const uint16_t dedupCap = (uint16_t)(totalValidPend - keepLastCount);
+            skipValid = _findLargePendingSkip(pf, dedupCap, tailLines, tailCount, pendLines,
+                                              &_lineToEntry, &_entryToLine, dedupReadErr);
+        }
+    }
+    if (dedupReadErr) return false;
+    if (allAlreadyPresent) {
+        if (outAlreadyPresent) *outAlreadyPresent = true;
+        return true;
+    }
+    if (skipValid > 0 && outAlreadyPresent) {
+        *outAlreadyPresent = true;
+    }
 
     int replayed = 0;
     bool ok = true;
     if (totalValidPend <= PEND_DEDUP_MAX) {
-        const uint8_t maxOv = (pendCount > keepLastCount) ? (uint8_t)(pendCount - keepLastCount) : 0U;
-        uint8_t overlap = (maxOv > 0)
-            ? _computePendingOverlap(pendLines, pendCount, tailLines, tailCount, maxOv)
-            : 0U;
-        if (overlap > 0 && outAlreadyPresent) {
-            *outAlreadyPresent = true;
-        }
-        for (uint8_t i = overlap; i < pendCount; i++) {
+        for (uint8_t i = (uint8_t)skipValid; i < pendCount; i++) {
             if (_appendCsvLine(pendLines[i])) {
                 replayed++;
             } else {
@@ -687,21 +756,7 @@ bool History::_replayPendingToHistory(File& pf, int* outReplayed,
                 break;
             }
         }
-    } else if (keepLastCount == 0 && tailCount > 0 && strcmp(tailLines[tailCount - 1], lastValidPend) == 0) {
-        if (outAlreadyPresent) *outAlreadyPresent = true;
     } else {
-        uint16_t skipValid = 0;
-        if (keepLastCount == 1 && totalValidPend >= 2 && tailCount > 0 &&
-            strcmp(tailLines[tailCount - 1], prevValidPend) == 0) {
-            skipValid = (uint16_t)(totalValidPend - 1U);
-        } else if (tailCount > 0 && totalValidPend > keepLastCount) {
-            const uint16_t dedupCap = (uint16_t)(totalValidPend - keepLastCount);
-            const uint8_t maxOv = (dedupCap < pendCount) ? (uint8_t)dedupCap : pendCount;
-            skipValid = _computePendingOverlap(pendLines, pendCount, tailLines, tailCount, maxOv);
-        }
-        if (skipValid > 0 && outAlreadyPresent) {
-            *outAlreadyPresent = true;
-        }
         bool replayReadErr = false;
         if (!pf.seek(0, SeekSet)) {
             ok = false;
@@ -789,11 +844,12 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
                 } else if (tailCount > 0) {
                     const uint16_t dedupCap = _rotPendingInFile
                         ? (uint16_t)(totalValidPend - 1U) : totalValidPend;
-                    uint16_t maxOv16 = (_rotCopied < dedupCap) ? _rotCopied : dedupCap;
-                    if (maxOv16 > pendCount) maxOv16 = pendCount;
+                    const uint16_t maxOv16 = (_rotCopied < dedupCap) ? _rotCopied : dedupCap;
                     if (maxOv16 > 0) {
-                        priorOverlap = _computePendingOverlap(pendLines, pendCount,
-                                                              tailLines, tailCount, (uint8_t)maxOv16);
+                        bool skipErr = false;
+                        priorOverlap = _findLargePendingSkip(pf, maxOv16, tailLines, tailCount, pendLines,
+                                                             &_lineToEntry, &_entryToLine, skipErr);
+                        if (skipErr) pendReadErr = true;
                     }
                 }
             }
@@ -1415,6 +1471,9 @@ void History::update() {
         if (!_rotWriteErr && LittleFS.rename(HIST_TMP_FILE, HISTORY_FILE)) {
             if (LittleFS.exists(HIST_PENDING_FILE) && !LittleFS.remove(HIST_PENDING_FILE)) {
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+                // Fallback: truncate pending journal so already-merged lines cannot replay later
+                File trunc = LittleFS.open(HIST_PENDING_FILE, "w");
+                if (trunc) trunc.close();
             }
             _rotFailAttempts = 0;
             _lastRotFailMs = 0;

@@ -1962,6 +1962,60 @@ static void test_history_rebuild_read_error_does_not_poison_nvs_hblob(void) {
     TEST_ASSERT_EQUAL_UINT16(5, nvsLines);
 }
 
+static void test_history_p2_pending_truncate_fallback_and_large_partial_replay_dedup(void) {
+    // 1. [M-6a] When LittleFS.remove(HIST_PENDING_FILE) fails after successful rotation rename,
+    //    truncating HIST_PENDING_FILE prevents stale rows from replaying on subsequent boots.
+    Preferences::resetStorage();
+    storage.begin();
+    LittleFS.reset();
+    gState.rtc_valid = true;
+    history = History();
+    TEST_ASSERT_TRUE(history.begin(true));
+
+    std::string full;
+    full.reserve(HISTORY_MAX_ENTRIES * 32);
+    for (int i = 0; i < HISTORY_MAX_ENTRIES; i++) {
+        full += "2026-06-01T08:00,A,5,0,0,0\r\n";
+    }
+    LittleFS.files[HISTORY_FILE] = std::move(full);
+    history._lineCount = HISTORY_MAX_ENTRIES;
+
+    LittleFS.removeFailPath = "/hist_pend.txt";
+    HistoryEntry rotNew = { 2026, 6, 20, 9, 0, { 7, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(rotNew);
+    int guard = 600;
+    while (history.isRotating() && guard-- > 0) history.update();
+    LittleFS.removeFailPath.clear();
+    TEST_ASSERT_FALSE(history.isRotating());
+    // Pending file may still exist (remove failed), but MUST be truncated to 0 bytes
+    TEST_ASSERT_EQUAL_UINT32(0UL, (uint32_t)LittleFS.files["/hist_pend.txt"].size());
+
+    // 2. [M-6b] >8 pending entries (P1..P10) where P1..P9 already replayed before crash
+    //    (tailLines = [P2..P9], P1 scrolled past 8-line tail window): reboot must replay ONLY P10.
+    Preferences::resetStorage();
+    storage.begin();
+    LittleFS.reset();
+    std::string histRows;
+    std::string pendRows;
+    for (int i = 1; i <= 10; i++) {
+        char line[40];
+        snprintf(line, sizeof(line), "2026-07-%02dT08:00,A,%d,0,0,0\r\n", i, i);
+        pendRows += line;
+        if (i <= 9) histRows += line;
+    }
+    LittleFS.files[HISTORY_FILE] = histRows;
+    LittleFS.files["/hist_pend.txt"] = pendRows;
+
+    History rebootHist;
+    TEST_ASSERT_TRUE(rebootHist.begin(false));
+    TEST_ASSERT_EQUAL_UINT16(10, rebootHist.entryCount());
+    HistoryEntry last3[HISTORY_DISPLAY] = {};
+    TEST_ASSERT_EQUAL_UINT8(3, rebootHist.readLast(3, last3));
+    TEST_ASSERT_EQUAL_UINT8(8, last3[0].day);
+    TEST_ASSERT_EQUAL_UINT8(9, last3[1].day);
+    TEST_ASSERT_EQUAL_UINT8(10, last3[2].day);
+}
+
 };
 
 int main(void) {
@@ -2004,5 +2058,6 @@ int main(void) {
     RUN_UT(test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_closed_nvs);
     RUN_UT(test_history_mounted_format_nvs_clear_early_rot_backoff_and_valid_line_count);
     RUN_UT(test_history_rebuild_read_error_does_not_poison_nvs_hblob);
+    RUN_UT(test_history_p2_pending_truncate_fallback_and_large_partial_replay_dedup);
     return UNITY_END();
 }
