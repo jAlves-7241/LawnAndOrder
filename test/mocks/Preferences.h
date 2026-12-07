@@ -15,6 +15,7 @@ public:
     static bool writeFail;
     static int  writeFailAfter;
     static uint32_t opDelayMs;
+    static bool mockZeroBytesLength;
 
     static void resetStorage() {
         _storage.clear();
@@ -22,6 +23,7 @@ public:
         writeFail = false;
         writeFailAfter = -1;
         opDelayMs = 0;
+        mockZeroBytesLength = false;
     }
 
     bool begin(const char* name, bool readOnly = false) {
@@ -57,7 +59,15 @@ public:
         return len;
     }
 
+    bool isKey(const char* key) {
+        if (_currentNs.empty() || !key || key[0] == '\0' || strlen(key) > 15U) return false;
+        auto nsIt = _storage.find(_currentNs);
+        if (nsIt == _storage.end()) return false;
+        return nsIt->second.find(key) != nsIt->second.end();
+    }
+
     size_t getBytesLength(const char* key) {
+        if (mockZeroBytesLength) return 0;
         if (_currentNs.empty() || !key || key[0] == '\0' || strlen(key) > 15U) return 0;
         auto nsIt = _storage.find(_currentNs);
         if (nsIt == _storage.end()) return 0;
@@ -118,6 +128,7 @@ private:
 
 inline std::map<std::string, std::map<std::string, std::vector<uint8_t>>> Preferences::_storage;
 inline bool Preferences::beginFail = false;
+inline bool Preferences::mockZeroBytesLength = false;
 inline bool Preferences::writeFail = false;
 inline int  Preferences::writeFailAfter = -1;
 inline uint32_t Preferences::opDelayMs = 0;

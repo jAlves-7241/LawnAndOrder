@@ -18,13 +18,13 @@ Scheduler::Scheduler()
       _triggersLoaded(false), _prevLocalWallUnix(0)
 {
     memset(_lastTriggerUnix, 0, sizeof(_lastTriggerUnix));
-    memset(_lastTriggerSlot, 0, sizeof(_lastTriggerSlot));
+    memset(_lastTriggerSlot, 0xFF, sizeof(_lastTriggerSlot));
     memset(_suppressedCatchUpUtc, 0, sizeof(_suppressedCatchUpUtc));
 }
 
 void Scheduler::loadTriggers() {
-    storage.loadLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
-    memset(_lastTriggerSlot, 0, sizeof(_lastTriggerSlot));
+    storage.loadLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
+    memset(_lastTriggerSlot, 0xFF, sizeof(_lastTriggerSlot));
     if ((uint8_t)gState.mode < (uint8_t)AppMode::_COUNT) {
         const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
         for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
@@ -90,10 +90,10 @@ void Scheduler::begin() {
 
 void Scheduler::clearLastTriggers() {
     memset(_lastTriggerUnix, 0, sizeof(_lastTriggerUnix));
-    memset(_lastTriggerSlot, 0, sizeof(_lastTriggerSlot));
+    memset(_lastTriggerSlot, 0xFF, sizeof(_lastTriggerSlot));
     memset(_suppressedCatchUpUtc, 0, sizeof(_suppressedCatchUpUtc));
     _triggersLoaded = true;
-    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
 }
 
 bool Scheduler::_isSlotDup(uint8_t slotIdx, uint32_t ts) const {
@@ -108,7 +108,7 @@ void Scheduler::_ensureTriggersLoaded() {
     if (_triggersLoaded) return;
     bool hasAny = false;
     for (uint8_t i = 0; i < MAX_SLOTS_PER_MODE; i++) {
-        if (_lastTriggerUnix[i] != 0) {
+        if (_lastTriggerUnix[i] != 0 || _suppressedCatchUpUtc[i] != 0) {
             hasAny = true;
             break;
         }
@@ -171,7 +171,10 @@ void Scheduler::markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUnt
                         pass2Local.hour() == sl.hour &&
                         pass2Local.minute() == sl.minute) {
                         if ((uint64_t)pass2Utc + 59ULL >= (uint64_t)suspendedUntil) {
-                            _suppressedCatchUpUtc[i] = effSlotUtc;
+                            if (_suppressedCatchUpUtc[i] != effSlotUtc) {
+                                _suppressedCatchUpUtc[i] = effSlotUtc;
+                                changed = true;
+                            }
                             continue;
                         }
                         if (nowUnix >= pass2Utc &&
@@ -189,8 +192,106 @@ void Scheduler::markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUnt
         }
     }
     if (changed) {
-        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
     }
+}
+
+void Scheduler::_stampElapsedWindowSlots(uint32_t nowUnix, uint8_t excludeSlotIdx) {
+    if (!gState.rtc_valid || nowUnix < UNIX_MIN_VALID || nowUnix > UNIX_MAX_VALID) return;
+    if ((uint8_t)gState.mode >= (uint8_t)AppMode::_COUNT) return;
+    const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
+    if (sched.slot_count <= 1) return;
+
+    const DateTime nowLocal = RTClock::utcToLocal(DateTime(nowUnix));
+    const DateTime localDate(nowLocal.year(), nowLocal.month(), nowLocal.day(), 0, 0, 0);
+    const uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
+    const uint32_t afterUtc = (nowUnix > SCHED_CATCHUP_WINDOW_S + 1UL)
+        ? (nowUnix - SCHED_CATCHUP_WINDOW_S - 1UL) : 0UL;
+
+    bool changed = false;
+    for (int dayOff = 0; dayOff >= -1; dayOff--) {
+        if (dayOff < 0 && currentDay1970 == 0) continue;
+        if (dayOff < 0 && sched.day_pattern == DayPattern::EVERY_X_DAYS &&
+            gState.custom_ref_day == 0xFFFFFFFFUL && sched.interval_days > 1) {
+            continue;
+        }
+        const uint32_t candDay = (uint32_t)((int32_t)currentDay1970 + dayOff);
+        if (!_dayMatches(sched, candDay, false)) continue;
+
+        const DateTime candDate(candDay * 86400UL);
+        for (uint8_t k = 0; k < sched.slot_count && k < MAX_SLOTS_PER_MODE; k++) {
+            if (k == excludeSlotIdx) continue;
+            const ScheduleSlot& sl = sched.slots[k];
+            const DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(),
+                                     sl.hour, sl.minute, 0);
+            const uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc);
+            if (nowUnix < effSlotUtc || (nowUnix - effSlotUtc) > SCHED_CATCHUP_WINDOW_S) continue;
+            if (_isSlotDup(k, effSlotUtc) || _isSlotDup(k, nowUnix)) continue;
+
+            // On EU DST fall-back Pass 1, suppress Pass 1 without blocking upcoming Pass 2.
+            if (gState.auto_dst && effSlotUtc <= UNIX_MAX_VALID - 3600UL) {
+                const uint32_t pass2Utc = effSlotUtc + 3600UL;
+                const DateTime pass2Local = RTClock::utcToLocal(DateTime(pass2Utc));
+                if (pass2Local.year() == candDate.year() &&
+                    pass2Local.month() == candDate.month() &&
+                    pass2Local.day() == candDate.day() &&
+                    pass2Local.hour() == sl.hour &&
+                    pass2Local.minute() == sl.minute &&
+                    nowUnix < pass2Utc) {
+                    if (_suppressedCatchUpUtc[k] != effSlotUtc) {
+                        _suppressedCatchUpUtc[k] = effSlotUtc;
+                        changed = true;
+                    }
+                    continue;
+                }
+            }
+            _lastTriggerUnix[k] = effSlotUtc;
+            _lastTriggerSlot[k] = sl;
+            changed = true;
+        }
+    }
+    if (changed) {
+        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
+    }
+}
+
+void Scheduler::_stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix) {
+    if (slotIdx >= MAX_SLOTS_PER_MODE) return;
+    if (!gState.rtc_valid || nowUnix < UNIX_MIN_VALID || nowUnix > UNIX_MAX_VALID) return;
+
+    // Preserve EU DST fall-back Pass 2 if abandoning a Pass-1 deferred collision
+    const DateTime nowLocal = RTClock::utcToLocal(DateTime(nowUnix));
+    const DateTime localDate(nowLocal.year(), nowLocal.month(), nowLocal.day(), 0, 0, 0);
+    const uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
+    const uint32_t afterUtc = (nowUnix > SCHED_CATCHUP_WINDOW_S + 1UL)
+        ? (nowUnix - SCHED_CATCHUP_WINDOW_S - 1UL) : 0UL;
+    if (gState.auto_dst) {
+        for (int dayOff = 0; dayOff >= -1; dayOff--) {
+            if (dayOff < 0 && currentDay1970 == 0) continue;
+            const DateTime candDate((uint32_t)((int32_t)currentDay1970 + dayOff) * 86400UL);
+            const DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(), hour, min, 0);
+            const uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc);
+            if (nowUnix >= effSlotUtc && (nowUnix - effSlotUtc) <= SCHED_CATCHUP_WINDOW_S &&
+                effSlotUtc <= UNIX_MAX_VALID - 3600UL) {
+                const uint32_t pass2Utc = effSlotUtc + 3600UL;
+                const DateTime pass2Local = RTClock::utcToLocal(DateTime(pass2Utc));
+                if (pass2Local.year() == candDate.year() &&
+                    pass2Local.month() == candDate.month() &&
+                    pass2Local.day() == candDate.day() &&
+                    pass2Local.hour() == hour &&
+                    pass2Local.minute() == min &&
+                    nowUnix < pass2Utc) {
+                    _suppressedCatchUpUtc[slotIdx] = effSlotUtc;
+                    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
+                    return;
+                }
+            }
+        }
+    }
+
+    _lastTriggerUnix[slotIdx] = nowUnix;
+    _lastTriggerSlot[slotIdx] = { hour, min };
+    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
 }
 
 // ─────────────────────────────────────────────────────────
@@ -206,7 +307,7 @@ void Scheduler::update() {
             clearLastTriggers();
         } else {
             memset(_lastTriggerUnix, 0, sizeof(_lastTriggerUnix));
-            memset(_lastTriggerSlot, 0, sizeof(_lastTriggerSlot));
+            memset(_lastTriggerSlot, 0xFF, sizeof(_lastTriggerSlot));
             memset(_suppressedCatchUpUtc, 0, sizeof(_suppressedCatchUpUtc));
         }
         _catchUpPending = false;
@@ -243,10 +344,15 @@ void Scheduler::update() {
         _collisionSlotIdx = 0xFF;
         _prevLocalWallUnix = 0;
         if (t.unix >= gState.suspended_until) {
-            markSlotsSuppressedUntil(t.unix, gState.suspended_until);
+            const uint32_t expiredAt = gState.suspended_until;
+            markSlotsSuppressedUntil(t.unix, expiredAt);
             gState.suspended = false;
             gState.suspended_until = 0;
             _lastMin = 0xFF; // Force schedule evaluation to avoid skip if cleared on same minute
+            if (t.unix > expiredAt && !wateringCtrl.isActive()) {
+                // Recover any post-expiry slot missed during transient RTC hotplug or forward jump
+                _catchUpPending = true;
+            }
             storage.save();
             LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_SUSP_EXP);
         } else {
@@ -304,18 +410,22 @@ void Scheduler::update() {
                         const ScheduleSlot prevSlot = _lastTriggerSlot[i];
                         _lastTriggerUnix[i] = t.unix;
                         _lastTriggerSlot[i] = sched.slots[i];
-                        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+                        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
                         if (!wateringCtrl.startGeneral(WaterTrigger::AUTO)) {
                             _lastTriggerUnix[i] = prevTrig;
                             _lastTriggerSlot[i] = prevSlot;
-                            storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+                            storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
                             break;
                         }
                         if (_collisionCatchUpPending &&
                             (_collisionHour != sched.slots[i].hour || _collisionMin != sched.slots[i].minute)) {
+                            if (_collisionSlotIdx != i) {
+                                _stampAbandonedCollisionSlot(_collisionSlotIdx, _collisionHour, _collisionMin, t.unix);
+                            }
                             LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
                                   (int)_collisionHour, (int)_collisionMin);
                         }
+                        _stampElapsedWindowSlots(t.unix, i);
                         _collisionCatchUpPending = false;
                         _collisionSlotIdx = 0xFF;
                         _hasSkippedSlot = false;
@@ -349,12 +459,16 @@ void Scheduler::update() {
     // cancel and mark the deferred slot skipped so it does not double-water after MANUAL.
     if (_collisionCatchUpPending) {
         if (!gState.watering.active) {
+            const uint8_t abandonedIdx = _collisionSlotIdx;
+            const uint8_t abandonedHour = _collisionHour;
+            const uint8_t abandonedMin  = _collisionMin;
             _collisionCatchUpPending = false;
             _collisionSlotIdx = 0xFF;
             if (!_tryCatchUp(t, true)) {
+                _stampAbandonedCollisionSlot(abandonedIdx, abandonedHour, abandonedMin, t.unix);
                 _hasSkippedSlot = true;
-                _skippedHour = _collisionHour;
-                _skippedMin  = _collisionMin;
+                _skippedHour = abandonedHour;
+                _skippedMin  = abandonedMin;
                 LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
                       (int)_skippedHour, (int)_skippedMin);
             }
@@ -398,14 +512,7 @@ void Scheduler::_handleSlotCollision(uint8_t slotIdx, uint8_t hour, uint8_t min,
             _skippedHour = _collisionHour;
             _skippedMin  = _collisionMin;
             if (_collisionSlotIdx < MAX_SLOTS_PER_MODE && _collisionSlotIdx != slotIdx) {
-                _lastTriggerUnix[_collisionSlotIdx] = nowUnix;
-                if ((uint8_t)gState.mode < (uint8_t)AppMode::_COUNT) {
-                    const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
-                    if (_collisionSlotIdx < sched.slot_count) {
-                        _lastTriggerSlot[_collisionSlotIdx] = sched.slots[_collisionSlotIdx];
-                    }
-                }
-                storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+                _stampAbandonedCollisionSlot(_collisionSlotIdx, _collisionHour, _collisionMin, nowUnix);
             }
             LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
                   (int)_collisionHour, (int)_collisionMin);
@@ -423,12 +530,7 @@ void Scheduler::_handleSlotCollision(uint8_t slotIdx, uint8_t hour, uint8_t min,
         _skippedHour = hour;
         _skippedMin  = min;
         if (slotIdx < MAX_SLOTS_PER_MODE) {
-            _lastTriggerUnix[slotIdx] = nowUnix;
-            if ((uint8_t)gState.mode < (uint8_t)AppMode::_COUNT) {
-                const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
-                if (slotIdx < sched.slot_count) _lastTriggerSlot[slotIdx] = sched.slots[slotIdx];
-            }
-            storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+            _stampAbandonedCollisionSlot(slotIdx, hour, min, nowUnix);
         }
         LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
               (int)_skippedHour, (int)_skippedMin);
@@ -539,11 +641,11 @@ bool Scheduler::_tryCatchUp(const SystemTime& t, bool allowExactSecond) {
 
     // Persist trigger guard BEFORE startGeneral() writes KEY_RECV so a relay-induced
     // brownout cannot leave KEY_RECV active with KEY_SCHED_TR zeroed.
-    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
     if (!wateringCtrl.startGeneral(WaterTrigger::AUTO)) {
         _lastTriggerUnix[bestIdx] = prevTrigger;
         _lastTriggerSlot[bestIdx] = prevSlot;
-        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
         return false;
     }
     _hasSkippedSlot = false;
@@ -590,13 +692,17 @@ bool Scheduler::refreshNext() {
 // ─────────────────────────────────────────────────────────
 void Scheduler::onModeChanged(bool announceMode) {
     if ((uint8_t)gState.mode >= (uint8_t)AppMode::_COUNT) return;
+    const bool hadPendingCollision = _collisionCatchUpPending;
+    const uint8_t prevCollHour = _collisionHour;
+    const uint8_t prevCollMin  = _collisionMin;
     _hasSkippedSlot = false;
 
     const bool manualClockMoved = (rtclock.manualRevision() != _lastManualClockRev);
     const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
 
     uint32_t newTriggers[MAX_SLOTS_PER_MODE] = {};
-    ScheduleSlot newSlots[MAX_SLOTS_PER_MODE] = {};
+    ScheduleSlot newSlots[MAX_SLOTS_PER_MODE];
+    memset(newSlots, 0xFF, sizeof(newSlots));
     uint32_t newSuppressedCatchUp[MAX_SLOTS_PER_MODE] = {};
     for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
         newSlots[i] = sched.slots[i];
@@ -674,9 +780,16 @@ void Scheduler::onModeChanged(bool announceMode) {
     memcpy(_lastTriggerSlot, newSlots, sizeof(_lastTriggerSlot));
     memcpy(_suppressedCatchUpUtc, newSuppressedCatchUp, sizeof(_suppressedCatchUpUtc));
     _triggersLoaded = true;
-    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
 
     bool hasNext = refreshNext();
+    if (hadPendingCollision && !announceMode) {
+        _hasSkippedSlot = true;
+        _skippedHour = prevCollHour;
+        _skippedMin  = prevCollMin;
+        LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
+              (int)_skippedHour, (int)_skippedMin);
+    }
     if (!gState.rtc_valid) {
         if (announceMode) {
             LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_MODE_WAIT_CLK,
@@ -703,14 +816,7 @@ void Scheduler::onWateringStopped() {
     _skippedHour = _collisionHour;
     _skippedMin  = _collisionMin;
     if (gState.rtc_valid && _collisionSlotIdx < MAX_SLOTS_PER_MODE) {
-        _lastTriggerUnix[_collisionSlotIdx] = gState.now.unix;
-        if ((uint8_t)gState.mode < (uint8_t)AppMode::_COUNT) {
-            const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
-            if (_collisionSlotIdx < sched.slot_count) {
-                _lastTriggerSlot[_collisionSlotIdx] = sched.slots[_collisionSlotIdx];
-            }
-        }
-        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE);
+        _stampAbandonedCollisionSlot(_collisionSlotIdx, _collisionHour, _collisionMin, gState.now.unix);
     }
     _collisionSlotIdx = 0xFF;
     LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
@@ -970,12 +1076,13 @@ bool Scheduler::computeNext(AppMode mode, const SystemTime& now,
                 // cross-midnight recovery validation and backward-jump predictions agree.
                 if (dayOffset <= 1 && mode == gState.mode &&
                     now.unix >= UNIX_MIN_VALID && now.unix <= UNIX_MAX_VALID &&
-                    _lastTriggerUnix[i] > 0) {
+                    (_lastTriggerUnix[i] > 0 || _suppressedCatchUpUtc[i] > 0)) {
                     DateTime candDate(candidate_day_1970 * 86400UL);
                     DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(),
                                        sl.hour, sl.minute, 0);
                     uint32_t slotUtc = _resolveSlotUtc(slotLocal, now.unix);
-                    if (_isSlotDup(i, slotUtc)) {
+                    if ((_lastTriggerUnix[i] > 0 && _isSlotDup(i, slotUtc)) ||
+                        (_suppressedCatchUpUtc[i] > 0 && _suppressedCatchUpUtc[i] == slotUtc)) {
                         continue;
                     }
                 }

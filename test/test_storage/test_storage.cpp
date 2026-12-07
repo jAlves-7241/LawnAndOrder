@@ -1146,6 +1146,51 @@ static void test_storage_defers_triggers_behind_pending_cfg_and_try_reopen(void)
     TEST_ASSERT_EQUAL_UINT32(1781611111UL, loaded2[0]);
 }
 
+static void test_storage_p2_has_history_fail_closed_is_key_and_suppressed_triggers_roundtrip(void) {
+    // 1. [M-4] hasHistoryData() fails closed (true) when getBytesLength() returns 0 while isKey() is true
+    Preferences::resetStorage();
+    storage = Storage();
+    TEST_ASSERT_TRUE(storage.begin());
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+
+    HistoryEntry cache[HISTORY_DISPLAY] = {};
+    cache[0] = { 2026, 6, 15, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    storage.saveHistoryCache(cache, sizeof(cache), 1, 30);
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+
+    Preferences::mockZeroBytesLength = true; // Simulate ESP32 type-mismatch/lookup error returning 0
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+    Preferences::mockZeroBytesLength = false;
+
+    // 2. [H-4] saveLastTriggers() persists and clears companion KEY_SCHED_SUP with zero extra writes when unused
+    uint32_t tr[MAX_SLOTS_PER_MODE] = { 1781500000UL, 0, 0, 0 };
+    uint32_t sup[MAX_SLOTS_PER_MODE] = { 1792888200UL, 0, 0, 0 };
+    storage.saveLastTriggers(tr, MAX_SLOTS_PER_MODE, sup);
+    uint32_t outTr[MAX_SLOTS_PER_MODE] = {};
+    uint32_t outSup[MAX_SLOTS_PER_MODE] = {};
+    TEST_ASSERT_TRUE(storage.loadLastTriggers(outTr, MAX_SLOTS_PER_MODE, outSup));
+    TEST_ASSERT_EQUAL_UINT32(1781500000UL, outTr[0]);
+    TEST_ASSERT_EQUAL_UINT32(1792888200UL, outSup[0]);
+
+    // Clearing suppressed timestamps persists zeros back to KEY_SCHED_SUP
+    uint32_t zeroSup[MAX_SLOTS_PER_MODE] = {};
+    storage.saveLastTriggers(tr, MAX_SLOTS_PER_MODE, zeroSup);
+    TEST_ASSERT_TRUE(storage.loadLastTriggers(outTr, MAX_SLOTS_PER_MODE, outSup));
+    TEST_ASSERT_EQUAL_UINT32(0UL, outSup[0]);
+
+    // 3. [M-5] _readConfigSlot() preserves direct VERSION_MISMATCH after falling through N-1 migration check
+    AppConfigBlob oldVer = {};
+    oldVer.version = (uint8_t)(NVS_VERSION - 1U);
+    prefs.putBytes("cfg", &oldVer, sizeof(oldVer));
+    AppConfigBlob parsed = {};
+    uint32_t seq = 0;
+    bool env = false, mig = false;
+    ConfigLoadResult err = ConfigLoadResult::EMPTY;
+    TEST_ASSERT_FALSE(storage._readConfigSlot("cfg", parsed, seq, env, err, &mig));
+    TEST_ASSERT_EQUAL(ConfigLoadResult::VERSION_MISMATCH, err);
+    TEST_ASSERT_FALSE(mig);
+}
+
 };
 
 void setUp(void) {
@@ -1186,5 +1231,6 @@ int main(void) {
     RUN_UT(test_storage_unopened_nvs_surfaces_persistent_save_error);
     RUN_UT(test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_history);
     RUN_UT(test_storage_defers_triggers_behind_pending_cfg_and_try_reopen);
+    RUN_UT(test_storage_p2_has_history_fail_closed_is_key_and_suppressed_triggers_roundtrip);
     return UNITY_END();
 }

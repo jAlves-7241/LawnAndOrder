@@ -140,9 +140,10 @@ public:
     void saveHistoryCache(const void* src, size_t size, uint16_t lineCount, uint32_t fileSize = 0);
     bool hasHistoryData();
 
-    // Persist scheduler slot last-trigger Unix timestamps (`sched_tr`)
-    bool loadLastTriggers(uint32_t* out, size_t count);
-    void saveLastTriggers(const uint32_t* in, size_t count);
+    // Persist scheduler slot last-trigger Unix timestamps (`sched_tr`) and optional
+    // DST fall-back Pass-1 catch-up suppressions (`sched_sup`).
+    bool loadLastTriggers(uint32_t* out, size_t count, uint32_t* suppressedOut = nullptr);
+    void saveLastTriggers(const uint32_t* in, size_t count, const uint32_t* suppressedIn = nullptr);
 
     // Persist recovery state to NVS. Returns true if persisted or already up to date.
     bool loadRecoveryState(RecoveryState& rs);
@@ -168,6 +169,7 @@ private:
     uint8_t _triggersRetryAttempts = 0;
     uint32_t _lastTriggersRetryMs = 0;
     uint32_t _pendingTriggers[MAX_SLOTS_PER_MODE] = {};
+    uint32_t _pendingSuppressed[MAX_SLOTS_PER_MODE] = {};
     ConfigLoadResult _lastLoadResult = ConfigLoadResult::EMPTY;
     uint32_t _configSeq = 0;
     uint8_t  _activeSlot = 0;
@@ -180,7 +182,7 @@ private:
     static uint16_t _crc16(const uint8_t* data, size_t len);
     bool _readConfigSlot(const char* key, AppConfigBlob& outBlob,
                          uint32_t& outSeq, bool& outEnveloped,
-                         ConfigLoadResult& outErr);
+                         ConfigLoadResult& outErr, bool* outMigrated = nullptr);
     static bool _migratePrevVersionBlob(const uint8_t* raw, size_t len, AppConfigBlob& outBlob);
     void _stateToBlob(AppConfigBlob& blob);
     bool _blobToState(const AppConfigBlob& blob);

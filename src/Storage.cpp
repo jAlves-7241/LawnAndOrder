@@ -11,6 +11,7 @@ static const char* KEY_CFG      = "cfg";
 static const char* KEY_CFG_B    = "cfg_b";
 static const char* KEY_HBLOB    = "hblob";
 static const char* KEY_SCHED_TR = "sched_tr";
+static const char* KEY_SCHED_SUP = "sched_sup";
 static const char* KEY_RECV     = "recv";
 static const uint8_t CFG_SLOT_MAGIC = 0xA5;
 static const size_t HIST_CACHE_MAX_BYTES = 64;
@@ -164,13 +165,14 @@ bool Storage::_migratePrevVersionBlob(const uint8_t* raw, size_t len, AppConfigB
 
 bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
                               uint32_t& outSeq, bool& outEnveloped,
-                              ConfigLoadResult& outErr) {
+                              ConfigLoadResult& outErr, bool* outMigrated) {
     static_assert(sizeof(AppConfigSlot) == 44, "AppConfigSlot must be 44 bytes");
     static_assert(offsetof(AppConfigSlot, slot_crc16) == 42,
                   "AppConfigSlot must have no padding before slot_crc16");
     outSeq = 0;
     outEnveloped = false;
     outErr = ConfigLoadResult::EMPTY;
+    if (outMigrated) *outMigrated = false;
 
     const size_t storedLen = prefs.getBytesLength(key);
     if (storedLen == 0) {
@@ -247,6 +249,7 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
         return true;
     }
 
+    ConfigLoadResult directErr = ConfigLoadResult::EMPTY;
     if (storedLen == sizeof(AppConfigBlob)) {
         AppConfigBlob blob = {};
         if (prefs.getBytes(key, &blob, sizeof(blob)) != sizeof(blob)) {
@@ -261,16 +264,18 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
             outSeq = 0;
             outEnveloped = false;
             outErr = ConfigLoadResult::OK;
+            if (outMigrated) *outMigrated = true;
             return true;
         }
-        if (!validateBlob(blob, outErr)) {
-            return false;
+        if (validateBlob(blob, directErr)) {
+            outBlob = blob;
+            outSeq = 0;
+            outEnveloped = false;
+            outErr = ConfigLoadResult::OK;
+            return true;
         }
-        outBlob = blob;
-        outSeq = 0;
-        outEnveloped = false;
-        outErr = ConfigLoadResult::OK;
-        return true;
+        // Fall through to enveloped N-1 migration below in case a +8-byte blob expansion
+        // makes a prior-version AppConfigSlot have the same byte size as current AppConfigBlob.
     }
 
     // Attempt N-1 migration for future schema size changes before failing size check
@@ -294,6 +299,7 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
                     outSeq = seq;
                     outEnveloped = true;
                     outErr = ConfigLoadResult::OK;
+                    if (outMigrated) *outMigrated = true;
                     return true;
                 }
             } else if (_migratePrevVersionBlob(rawBuf, storedLen, outBlob) &&
@@ -301,11 +307,16 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
                 outSeq = 0;
                 outEnveloped = false;
                 outErr = ConfigLoadResult::OK;
+                if (outMigrated) *outMigrated = true;
                 return true;
             }
         }
     }
 
+    if (directErr != ConfigLoadResult::EMPTY) {
+        outErr = directErr;
+        return false;
+    }
     LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_SIZE_MISMATCH);
     outErr = ConfigLoadResult::CORRUPT;
     return false;
@@ -322,10 +333,11 @@ bool Storage::load() {
     AppConfigBlob blobA = {}, blobB = {};
     uint32_t seqA = 0, seqB = 0;
     bool envA = false, envB = false;
+    bool migA = false, migB = false;
     ConfigLoadResult errA = ConfigLoadResult::EMPTY, errB = ConfigLoadResult::EMPTY;
 
-    const bool okA = _readConfigSlot(KEY_CFG,   blobA, seqA, envA, errA);
-    const bool okB = _readConfigSlot(KEY_CFG_B, blobB, seqB, envB, errB);
+    const bool okA = _readConfigSlot(KEY_CFG,   blobA, seqA, envA, errA, &migA);
+    const bool okB = _readConfigSlot(KEY_CFG_B, blobB, seqB, envB, errB, &migB);
 
     if (!okA && !okB) {
         _configSeq = 0;
@@ -397,16 +409,19 @@ bool Storage::load() {
         maxSeq = slotSeq[otherSlot];
     }
     _configSeq = maxSeq;
-    _backupSeeded = (okA && okB && envA && envB && !usedBackup);
+    const bool slotMigrated = migA || migB;
+    _backupSeeded = (okA && okB && envA && envB && !usedBackup && !slotMigrated);
     _lastLoadResult = ConfigLoadResult::OK;
 
-    _savePending = usedBackup;
+    _savePending = (usedBackup || slotMigrated);
     _saveErrorLogged = false;
     _saveRetryAttempts = 0;
-    if (usedBackup) {
-        // Schedule delayed self-healing of the damaged slot via Storage::update()
+    if (usedBackup || slotMigrated) {
+        // Schedule delayed self-healing of the damaged slot or N-1 schema upgrade via Storage::update()
         _lastSaveRetryMs = millis();
-        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_BACKUP_USED);
+        if (usedBackup) {
+            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_BACKUP_USED);
+        }
     }
 
     LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_LOADED,
@@ -762,7 +777,7 @@ bool Storage::hasHistoryData() {
     if (!_ready) return true;
     uint8_t buf[sizeof(HistoryNvsHeader) + HIST_CACHE_MAX_BYTES + sizeof(uint16_t)];
     const size_t storedLen = prefs.getBytesLength(KEY_HBLOB);
-    if (storedLen == 0) return false;
+    if (storedLen == 0) return prefs.isKey(KEY_HBLOB);
     if (storedLen < sizeof(HistoryNvsHeader) + sizeof(uint16_t) || storedLen > sizeof(buf)) {
         return true;
     }
@@ -783,42 +798,54 @@ bool Storage::hasHistoryData() {
 }
 
 // ─────────────────────────────────────────────────────────
-bool Storage::loadLastTriggers(uint32_t* out, size_t count) {
+bool Storage::loadLastTriggers(uint32_t* out, size_t count, uint32_t* suppressedOut) {
     if (!out || count != MAX_SLOTS_PER_MODE) return false;
     for (size_t i = 0; i < count; i++) out[i] = 0;
+    if (suppressedOut) {
+        for (size_t i = 0; i < count; i++) suppressedOut[i] = 0;
+    }
     if (!_ready) return false;
 
-    SchedTriggersBlob blob = {};
-    const size_t storedLen = prefs.getBytesLength(KEY_SCHED_TR);
-    if (storedLen == 0) return false;
-    if (storedLen != sizeof(blob)) {
-        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_TRIG_CORRUPT);
-        return false;
-    }
-    size_t readBytes = prefs.getBytes(KEY_SCHED_TR, &blob, sizeof(blob));
-    if (readBytes != sizeof(blob) || blob.version != NVS_VERSION ||
-        blob.count != MAX_SLOTS_PER_MODE) {
-        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_TRIG_CORRUPT);
-        return false;
-    }
+    auto readSlotBlob = [&](const char* key, uint32_t* dest) -> bool {
+        SchedTriggersBlob blob = {};
+        const size_t storedLen = prefs.getBytesLength(key);
+        if (storedLen == 0) return false;
+        if (storedLen != sizeof(blob)) {
+            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_TRIG_CORRUPT);
+            return false;
+        }
+        size_t readBytes = prefs.getBytes(key, &blob, sizeof(blob));
+        if (readBytes != sizeof(blob) || blob.version != NVS_VERSION ||
+            blob.count != MAX_SLOTS_PER_MODE) {
+            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_TRIG_CORRUPT);
+            return false;
+        }
 
-    uint16_t expectedCrc = _crc16(reinterpret_cast<const uint8_t*>(&blob),
-                                  offsetof(SchedTriggersBlob, crc16));
-    if (blob.crc16 != expectedCrc) {
-        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CRC_FAIL, TXT_LOG_NVS_PART_TRIG);
-        return false;
-    }
+        uint16_t expectedCrc = _crc16(reinterpret_cast<const uint8_t*>(&blob),
+                                      offsetof(SchedTriggersBlob, crc16));
+        if (blob.crc16 != expectedCrc) {
+            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CRC_FAIL, TXT_LOG_NVS_PART_TRIG);
+            return false;
+        }
 
-    for (size_t i = 0; i < count; i++) {
-        out[i] = blob.ts[i];
+        for (size_t i = 0; i < count; i++) {
+            dest[i] = blob.ts[i];
+        }
+        return true;
+    };
+
+    const bool trOk = readSlotBlob(KEY_SCHED_TR, out);
+    if (suppressedOut) {
+        readSlotBlob(KEY_SCHED_SUP, suppressedOut);
     }
-    return true;
+    return trOk;
 }
 
-void Storage::saveLastTriggers(const uint32_t* in, size_t count) {
+void Storage::saveLastTriggers(const uint32_t* in, size_t count, const uint32_t* suppressedIn) {
     if (!in || count != MAX_SLOTS_PER_MODE) return;
     for (size_t i = 0; i < count; i++) {
         _pendingTriggers[i] = in[i];
+        _pendingSuppressed[i] = suppressedIn ? suppressedIn[i] : 0UL;
     }
     _triggersRetryAttempts = 0;
     _triggersSaveErrorLogged = false;
@@ -843,28 +870,37 @@ bool Storage::_saveLastTriggersInternal(bool isRetry) {
         return false;
     }
 
-    SchedTriggersBlob blob = {};
-    blob.version = NVS_VERSION;
-    blob.count   = MAX_SLOTS_PER_MODE;
-    for (size_t i = 0; i < MAX_SLOTS_PER_MODE; i++) {
-        blob.ts[i] = _pendingTriggers[i];
-    }
-    blob.crc16 = _crc16(reinterpret_cast<const uint8_t*>(&blob),
-                        offsetof(SchedTriggersBlob, crc16));
-
-    SchedTriggersBlob current = {};
-    if (prefs.getBytes(KEY_SCHED_TR, &current, sizeof(current)) == sizeof(current) &&
-        memcmp(&blob, &current, sizeof(blob)) == 0) {
-        if (isRetry && _triggersSaveErrorLogged) {
-            LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_RECOVERED);
+    auto writeSlotBlob = [&](const char* key, const uint32_t* src) -> bool {
+        SchedTriggersBlob blob = {};
+        blob.version = NVS_VERSION;
+        blob.count   = MAX_SLOTS_PER_MODE;
+        for (size_t i = 0; i < MAX_SLOTS_PER_MODE; i++) {
+            blob.ts[i] = src[i];
         }
-        _triggersSavePending = false;
-        _triggersSaveErrorLogged = false;
-        _triggersRetryAttempts = 0;
-        return true;
+        blob.crc16 = _crc16(reinterpret_cast<const uint8_t*>(&blob),
+                            offsetof(SchedTriggersBlob, crc16));
+
+        SchedTriggersBlob current = {};
+        if (prefs.getBytes(key, &current, sizeof(current)) == sizeof(current) &&
+            memcmp(&blob, &current, sizeof(blob)) == 0) {
+            return true;
+        }
+        return prefs.putBytes(key, &blob, sizeof(blob)) == sizeof(blob);
+    };
+
+    bool ok = writeSlotBlob(KEY_SCHED_TR, _pendingTriggers);
+    if (ok) {
+        bool anySup = false;
+        for (size_t i = 0; i < MAX_SLOTS_PER_MODE; i++) {
+            if (_pendingSuppressed[i] != 0) { anySup = true; break; }
+        }
+        // Only write KEY_SCHED_SUP when non-zero or when clearing a previously persisted key
+        if (anySup || prefs.getBytesLength(KEY_SCHED_SUP) > 0) {
+            ok = writeSlotBlob(KEY_SCHED_SUP, _pendingSuppressed);
+        }
     }
 
-    if (prefs.putBytes(KEY_SCHED_TR, &blob, sizeof(blob)) != sizeof(blob)) {
+    if (!ok) {
         _triggersSavePending = true;
         _lastTriggersRetryMs = millis();
         if (!_triggersSaveErrorLogged) {
@@ -1094,12 +1130,47 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
         return false;
     }
 
-    const AppState previousState = gState;
     const uint8_t customMode = (uint8_t)AppMode::PERSONALIZADO;
-    const ModeSchedule previousCustomSchedule = MODE_SCHEDULES[customMode];
+
+    // Validate custom schedule overlap in stack-light temporaries before mutating gState
+    // (avoids keeping a second full AppState copy on ESP32's 8 KB loopTask stack).
+    uint8_t zoneDur[NUM_ZONES];
+    bool zoneEn[NUM_ZONES];
+    uint16_t totalMin = 0;
+    uint8_t enCount = 0;
+    for (int i = 0; i < NUM_ZONES; i++) {
+        zoneEn[i] = !!blob.zones[i].enabled;
+        zoneDur[i] = (blob.zones[i].duration_min <= 20) ? blob.zones[i].duration_min : 8;
+        if (zoneDur[i] == 0) zoneEn[i] = false;
+        if (zoneEn[i] && zoneDur[i] > 0) {
+            totalMin += zoneDur[i];
+            enCount++;
+        }
+    }
+    if (enCount > 1) totalMin += (uint16_t)(enCount - 1U);
+    const uint16_t minSpacing = (totalMin > 0) ? totalMin : 1U;
+
+    ModeSchedule candCs = MODE_SCHEDULES[customMode];
+    candCs.interval_days = blob.custom_interval_days;
+    if (candCs.interval_days == 0 || candCs.interval_days > 14) candCs.interval_days = 1;
+    candCs.slot_count = blob.custom_slot_count;
+    if (candCs.slot_count == 0 || candCs.slot_count > MAX_SLOTS_PER_MODE) candCs.slot_count = 1;
+    for (int i = 0; i < MAX_SLOTS_PER_MODE; i++) {
+        candCs.slots[i].hour = (blob.custom_slots[i].hour > 23) ? 0 : blob.custom_slots[i].hour;
+        candCs.slots[i].minute = (blob.custom_slots[i].minute > 59) ? 0 : blob.custom_slots[i].minute;
+    }
+    sortCustomSlots(candCs);
+
+    if (hasCustomSlotOverlap(candCs, minSpacing)) {
+        if ((AppMode)blob.mode == AppMode::PERSONALIZADO) {
+            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_OVERLAP);
+            return false;
+        }
+        respaceCustomSlots(candCs);
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CUSTOM_RESPACED);
+    }
 
     gState.mode = (AppMode)blob.mode;
-
     if (blob.backlight_timeout_ms != BACKLIGHT_TIMEOUT_NEVER &&
         (blob.backlight_timeout_ms < 30000UL || blob.backlight_timeout_ms > 3600000UL)) {
         gState.backlight_timeout_ms = 120000UL; // Fallback para 2 minutos
@@ -1123,44 +1194,11 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
     } else {
         gState.suspended = (gState.suspended_until > 0);
     }
-
     for (int i = 0; i < NUM_ZONES; i++) {
-        gState.zones[i].enabled = !!blob.zones[i].enabled;
-        gState.zones[i].duration_min =
-            (blob.zones[i].duration_min <= 20) ? blob.zones[i].duration_min : 8;
-        if (gState.zones[i].duration_min == 0) {
-            gState.zones[i].enabled = false;
-        }
+        gState.zones[i].enabled = zoneEn[i];
+        gState.zones[i].duration_min = zoneDur[i];
     }
-
-    ModeSchedule& cs = MODE_SCHEDULES[customMode];
-    cs.interval_days = blob.custom_interval_days;
-    if (cs.interval_days == 0 || cs.interval_days > 14) cs.interval_days = 1;
-
-    cs.slot_count = blob.custom_slot_count;
-    if (cs.slot_count == 0 || cs.slot_count > MAX_SLOTS_PER_MODE) cs.slot_count = 1;
-
-    for (int i = 0; i < MAX_SLOTS_PER_MODE; i++) {
-        cs.slots[i].hour = (blob.custom_slots[i].hour > 23) ? 0 : blob.custom_slots[i].hour;
-        cs.slots[i].minute = (blob.custom_slots[i].minute > 59) ? 0 : blob.custom_slots[i].minute;
-    }
-
-    // Keep active slots in chronological order.
-    sortCustomSlots(cs);
-
-    // Reject schedules whose watering runs could overlap (enforce >= 1 min even if total_dur == 0).
-    if (hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
-        if (gState.mode == AppMode::PERSONALIZADO) {
-            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_OVERLAP);
-            gState = previousState;
-            MODE_SCHEDULES[customMode] = previousCustomSchedule;
-            return false;
-        }
-        // Dormant custom schedule overlaps current zone durations: respace evenly
-        // anchored at slots[0] and keep sorted so user settings are preserved.
-        respaceCustomSlots(cs);
-        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CUSTOM_RESPACED);
-    }
+    MODE_SCHEDULES[customMode] = candCs;
 
     return true;
 }

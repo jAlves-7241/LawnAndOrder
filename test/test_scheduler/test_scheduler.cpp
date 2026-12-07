@@ -2035,6 +2035,219 @@ static void test_scheduler_compute_next_custom_1day_dup_skip_cycle_expired_and_c
     wateringCtrl.stop();
 }
 
+static void test_scheduler_p2_dst_suppressed_persists_reboot_and_is_cycle_expired(void) {
+    // [H-4, M-12] Suppressed EU DST fall-back Pass-1 slot persists across reboot in KEY_SCHED_SUP,
+    // does NOT retroactively fire Pass 1, does NOT cause isCycleExpired() to abort MANUAL/CUSTOM
+    // recovery, and allows legitimate Pass 2 to fire 1 hour later.
+    storage.clear();
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.auto_dst = true;
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+
+    const DateTime pass1Utc(2026, 10, 25, 0, 30, 0);
+    const DateTime pass2Utc(2026, 10, 25, 1, 30, 0);
+    const DateTime pass1Loc = RTClock::utcToLocal(pass1Utc);
+    gState.mode = AppMode::PERSONALIZADO;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { (uint8_t)pass1Loc.hour(), (uint8_t)pass1Loc.minute() };
+    scheduler.clearLastTriggers();
+
+    // Suspension expired at 00:40 UTC (between Pass 1 and Pass 2)
+    const uint32_t expUtc = pass1Utc.unixtime() + 600UL;
+    scheduler.markSlotsSuppressedUntil(expUtc, expUtc);
+    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._lastTriggerUnix[0]);
+    TEST_ASSERT_EQUAL_UINT32(pass1Utc.unixtime(), scheduler._suppressedCatchUpUtc[0]);
+
+    // Simulated power flicker + reboot at 00:45 UTC (15 min after Pass 1, inside 30 min catch-up)
+    const uint32_t rebootUtc = pass1Utc.unixtime() + 900UL;
+    const DateTime rebootLoc = RTClock::utcToLocal(DateTime(rebootUtc));
+    gState.now = { (uint16_t)rebootLoc.year(), (uint8_t)rebootLoc.month(), (uint8_t)rebootLoc.day(),
+                   (uint8_t)rebootLoc.hour(), (uint8_t)rebootLoc.minute(), 0,
+                   (uint8_t)rebootLoc.dayOfTheWeek(), rebootUtc };
+    scheduler = Scheduler();
+    scheduler.loadTriggers();
+    TEST_ASSERT_EQUAL_UINT32(pass1Utc.unixtime(), scheduler._suppressedCatchUpUtc[0]);
+
+    // [M-12] Interrupted MANUAL/CUSTOM cycle started at 00:25 UTC must NOT be aborted by suppressed Pass 1
+    // (Pass 2 is 45 min ahead; use a 5-min remaining cycle with no other slots)
+    const uint32_t startUtc = pass1Utc.unixtime() - 300UL; // 00:25 UTC
+    // Temporarily verify step 2 ("missed cycle") does not trigger; set Pass 2 gap check aside by checking computeNext
+    uint8_t nh = 0, nm = 0;
+    uint32_t nd = 0;
+    const DateTime startLoc = RTClock::utcToLocal(DateTime(startUtc));
+    SystemTime startST = { (uint16_t)startLoc.year(), (uint8_t)startLoc.month(), (uint8_t)startLoc.day(),
+                           (uint8_t)startLoc.hour(), (uint8_t)startLoc.minute(), 0,
+                           (uint8_t)startLoc.dayOfTheWeek(), startUtc };
+    TEST_ASSERT_TRUE(scheduler.computeNext(gState.mode, startST, nh, nm, &nd, false));
+    uint32_t nextFromStart = scheduler.getNextCycleUnix(startST);
+    TEST_ASSERT_TRUE(nextFromStart > rebootUtc);
+
+    // [H-4] Boot catch-up at 00:45 UTC must NOT retroactively fire suppressed Pass 1
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // At 01:30:01 UTC (Pass 2), legitimate slot MUST fire!
+    const DateTime pass2Loc = RTClock::utcToLocal(pass2Utc);
+    gState.now = { (uint16_t)pass2Loc.year(), (uint8_t)pass2Loc.month(), (uint8_t)pass2Loc.day(),
+                   (uint8_t)pass2Loc.hour(), (uint8_t)pass2Loc.minute(), 1,
+                   (uint8_t)pass2Loc.dayOfTheWeek(), (uint32_t)(pass2Utc.unixtime() + 1UL) };
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.stop();
+}
+
+static void test_scheduler_p2_direct_fire_stamps_catchup_post_susp_hotplug_midnight_and_collision(void) {
+    // 1. [H-6] Direct fire of slot 1 (08:15) stamps earlier un-triggered slot 0 (08:00) within
+    //    SCHED_CATCHUP_WINDOW_S so a subsequent reboot at 08:26 cannot double-water.
+    storage.clear();
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.auto_dst = false;
+    gState.suspended = false;
+    gState.suspended_until = 0;
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+    gState.mode = AppMode::PERSONALIZADO;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 2;
+    cs.slots[0] = { 8, 0 };
+    cs.slots[1] = { 8, 15 };
+    scheduler.clearLastTriggers();
+
+    const uint32_t t815 = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 15, 0)).unixtime();
+    const DateTime t815Loc = RTClock::utcToLocal(DateTime(t815));
+    gState.now = { (uint16_t)t815Loc.year(), (uint8_t)t815Loc.month(), (uint8_t)t815Loc.day(),
+                   (uint8_t)t815Loc.hour(), (uint8_t)t815Loc.minute(), 0,
+                   (uint8_t)t815Loc.dayOfTheWeek(), t815 };
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_NOT_EQUAL(0UL, scheduler._lastTriggerUnix[0]);
+    wateringCtrl.stop();
+
+    // Reboot at 08:26 (still within 30 min of 08:00): must NOT double-water slot 0
+    const uint32_t t826 = t815 + 11UL * 60UL;
+    const DateTime t826Loc = RTClock::utcToLocal(DateTime(t826));
+    gState.now = { (uint16_t)t826Loc.year(), (uint8_t)t826Loc.month(), (uint8_t)t826Loc.day(),
+                   (uint8_t)t826Loc.hour(), (uint8_t)t826Loc.minute(), 0,
+                   (uint8_t)t826Loc.dayOfTheWeek(), t826 };
+    scheduler = Scheduler();
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // 2. [M-11] Suspension expired at 07:55 while RTC was offline; RTC hotplugs at 08:05:30 ->
+    //    must clear suspension AND catch up post-expiry 08:00 slot.
+    storage.clear();
+    gState.mode = AppMode::MEDIO; // slot 0 = 08:00
+    const uint32_t suspExp = RTClock::localToUtc(DateTime(2026, 6, 16, 7, 55, 0)).unixtime();
+    const uint32_t hotplugUtc = RTClock::localToUtc(DateTime(2026, 6, 16, 8, 5, 30)).unixtime();
+    gState.suspended = true;
+    gState.suspended_until = suspExp;
+    gState.rtc_valid = false;
+    scheduler = Scheduler();
+    scheduler.begin();
+
+    gState.rtc_valid = true;
+    const DateTime hpLoc = RTClock::utcToLocal(DateTime(hotplugUtc));
+    gState.now = { (uint16_t)hpLoc.year(), (uint8_t)hpLoc.month(), (uint8_t)hpLoc.day(),
+                   (uint8_t)hpLoc.hour(), (uint8_t)hpLoc.minute(), (uint8_t)hpLoc.second(),
+                   (uint8_t)hpLoc.dayOfTheWeek(), hotplugUtc };
+    rtclock._revision++;
+    scheduler.update();
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.stop();
+
+    // 3. [M-13] Unused _lastTriggerSlot sentinel {0xFF, 0xFF} must NOT collide with a 00:00 slot
+    storage.clear();
+    const uint32_t t2300 = RTClock::localToUtc(DateTime(2026, 6, 16, 23, 0, 0)).unixtime();
+    const uint32_t t2345 = RTClock::localToUtc(DateTime(2026, 6, 16, 23, 45, 0)).unixtime();
+    uint32_t staleTr[MAX_SLOTS_PER_MODE] = { 0, t2300, 0, 0 };
+    storage.saveLastTriggers(staleTr, MAX_SLOTS_PER_MODE);
+    gState.mode = AppMode::DESATIVADO;
+    scheduler = Scheduler();
+    scheduler.loadTriggers();
+
+    // Switch to PERSONALIZADO with slot 0 = 00:00 at 23:45
+    gState.mode = AppMode::PERSONALIZADO;
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { 0, 0 };
+    const DateTime t2345Loc = RTClock::utcToLocal(DateTime(t2345));
+    gState.now = { (uint16_t)t2345Loc.year(), (uint8_t)t2345Loc.month(), (uint8_t)t2345Loc.day(),
+                   (uint8_t)t2345Loc.hour(), (uint8_t)t2345Loc.minute(), 0,
+                   (uint8_t)t2345Loc.dayOfTheWeek(), t2345 };
+    scheduler.onModeChanged(false);
+    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._lastTriggerUnix[0]);
+
+    // At 00:00:00, slot 0 MUST fire cleanly (not blocked by stale index 1)
+    const uint32_t t0000 = RTClock::localToUtc(DateTime(2026, 6, 17, 0, 0, 0)).unixtime();
+    const DateTime t0000Loc = RTClock::utcToLocal(DateTime(t0000));
+    gState.now = { (uint16_t)t0000Loc.year(), (uint8_t)t0000Loc.month(), (uint8_t)t0000Loc.day(),
+                   (uint8_t)t0000Loc.hour(), (uint8_t)t0000Loc.minute(), 0,
+                   (uint8_t)t0000Loc.dayOfTheWeek(), t0000 };
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.stop();
+
+    // 4. [M-14] Deferred CUSTOM collision abandoned on overlap denial stamps _lastTriggerUnix[0],
+    //    and onModeChanged(false) while deferred collision is pending marks _hasSkippedSlot=true.
+    storage.clear();
+    gState.zones[0] = { "Z1", true, 20 };
+    gState.mode = AppMode::PERSONALIZADO;
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 2;
+    cs.slots[0] = { 8, 0 };
+    cs.slots[1] = { 8, 25 };
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+
+    const uint32_t t800 = RTClock::localToUtc(DateTime(2026, 6, 18, 8, 0, 0)).unixtime();
+    const DateTime t800Loc = RTClock::utcToLocal(DateTime(t800));
+    gState.now = { (uint16_t)t800Loc.year(), (uint8_t)t800Loc.month(), (uint8_t)t800Loc.day(),
+                   (uint8_t)t800Loc.hour(), (uint8_t)t800Loc.minute(), 0,
+                   (uint8_t)t800Loc.dayOfTheWeek(), t800 };
+    bool sel[NUM_ZONES] = { true, false, false, false };
+    TEST_ASSERT_TRUE(wateringCtrl.startCustom(sel, 5));
+    scheduler.update(); // Defers 08:00 collision
+    TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
+
+    // End CUSTOM at 08:08 (only 17 min until 08:25, < 20 min cycle -> catch-up overlap-denied)
+    wateringCtrl._active = false;
+    gState.watering.active = false;
+    const uint32_t t808 = t800 + 8UL * 60UL;
+    const DateTime t808Loc = RTClock::utcToLocal(DateTime(t808));
+    gState.now = { (uint16_t)t808Loc.year(), (uint8_t)t808Loc.month(), (uint8_t)t808Loc.day(),
+                   (uint8_t)t808Loc.hour(), (uint8_t)t808Loc.minute(), 1,
+                   (uint8_t)t808Loc.dayOfTheWeek(), t808 };
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_TRUE(scheduler.hasSkippedSlot());
+    TEST_ASSERT_NOT_EQUAL(0UL, scheduler._lastTriggerUnix[0]);
+
+    // onModeChanged(false) while deferred collision is pending preserves skipped-slot warning
+    scheduler._collisionCatchUpPending = true;
+    scheduler._collisionSlotIdx = 1;
+    scheduler._collisionHour = 8;
+    scheduler._collisionMin = 25;
+    scheduler.onModeChanged(false);
+    TEST_ASSERT_FALSE(scheduler._collisionCatchUpPending);
+    TEST_ASSERT_TRUE(scheduler.hasSkippedSlot());
+    TEST_ASSERT_EQUAL_UINT8(8, scheduler.skippedHour());
+    TEST_ASSERT_EQUAL_UINT8(25, scheduler.skippedMin());
+}
+
 };
 
 int main(void) {
@@ -2092,5 +2305,7 @@ int main(void) {
     RUN_UT(test_scheduler_cross_midnight_dup_and_dst_mid_hour_suspension_expiry);
     RUN_UT(test_scheduler_dst_fallback_pass2_catchup_after_outage_and_custom_ref_midnight);
     RUN_UT(test_scheduler_compute_next_custom_1day_dup_skip_cycle_expired_and_collisions);
+    RUN_UT(test_scheduler_p2_dst_suppressed_persists_reboot_and_is_cycle_expired);
+    RUN_UT(test_scheduler_p2_direct_fire_stamps_catchup_post_susp_hotplug_midnight_and_collision);
     return UNITY_END();
 }

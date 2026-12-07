@@ -96,6 +96,8 @@ private:
     void _handleSlotCollision(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix);
     bool _tryCatchUp(const SystemTime& t, bool allowExactSecond = false);
     void _ensureTriggersLoaded();
+    void _stampElapsedWindowSlots(uint32_t nowUnix, uint8_t excludeSlotIdx);
+    void _stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix);
     bool _isSlotDup(uint8_t slotIdx, uint32_t ts) const;
     static uint32_t _resolveSlotUtc(const DateTime& slotLocal, uint32_t afterUtc, bool* outDstSkipped = nullptr);
 
@@ -121,9 +123,9 @@ private:
     // while a DST duplicate is exactly 1h apart. Different slots use different indices.
     uint32_t _lastTriggerUnix[MAX_SLOTS_PER_MODE];
     ScheduleSlot _lastTriggerSlot[MAX_SLOTS_PER_MODE];
-    // RAM-only exact-UTC catch-up suppression for EU DST fall-back Pass 1 when Pass 2 is
-    // still upcoming (avoids blocking Pass 2 via the 2h _isSlotDup window while preventing
-    // immediate Pass-1 catch-up on boot or MAX_RECOVERY_RETRIES abort).
+    // Exact-UTC catch-up suppression for EU DST fall-back Pass 1 when Pass 2 is
+    // still upcoming (persisted via sched_sup to survive reboots without blocking Pass 2
+    // via the 2h _isSlotDup window).
     uint32_t _suppressedCatchUpUtc[MAX_SLOTS_PER_MODE];
 };
 
