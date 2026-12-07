@@ -2486,6 +2486,64 @@ static void test_ui_setup_finish_commits_before_complete_screen_and_defers_trigg
     }
 }
 
+static void test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_evicts_menus(void) {
+    // 1. [M-15a] Clicking through Date/Time outside setup without rotating any field returns to
+    //    MenuID::DEF without calling rtclock.set(), preserving seconds and 2-hour DST guards.
+    initUiIdleFixture();
+    rtclock._rtc.resetMock();
+    rtclock._rtc.adjust(DateTime(2026, 10, 25, 0, 45, 45));
+    TEST_ASSERT_TRUE(rtclock.begin());
+    const uint32_t revBefore = rtclock.manualRevision();
+    const uint8_t secBefore = gState.now.sec;
+    scheduler._lastTriggerUnix[0] = gState.now.unix - 900UL;
+    scheduler._lastTriggerSlot[0] = { 1, 30 };
+
+    testUi.dispatchAction("date_edit:rtc");
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDateEdit(), testUi._currentScreen);
+    simulateClick(testUi); // Y -> M
+    simulateClick(testUi); // M -> D
+    simulateClick(testUi); // D -> TimeEdit
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenTimeEdit(), testUi._currentScreen);
+    simulateClick(testUi); // H -> M
+    simulateClick(testUi); // M -> unchanged exit!
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::DEF, testUi.getScreenMenu()._mid);
+    TEST_ASSERT_EQUAL_UINT32(revBefore, rtclock.manualRevision());
+    TEST_ASSERT_EQUAL_UINT8(secBefore, gState.now.sec);
+    TEST_ASSERT_NOT_EQUAL(0UL, scheduler._lastTriggerUnix[0]);
+
+    // Rotating a field DOES commit to RTC and increment manualRevision
+    testUi.dispatchAction("date_edit:rtc");
+    simulateClick(testUi); // Y -> M
+    simulateClick(testUi); // M -> D
+    simulateClick(testUi); // D -> TimeEdit
+    simulateClick(testUi); // H -> M
+    simulateRotate(testUi, +1);
+    simulateClick(testUi); // commits!
+    TEST_ASSERT_EQUAL_UINT32(revBefore + 1UL, rtclock.manualRevision());
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDone(), testUi._currentScreen);
+
+    // 2. [M-15d] Background watering immediately evicts CUSTOM_ZONAS / MANUAL / TESTES menus
+    //    and blocks dur_pick:custom directly.
+    initUiIdleFixture();
+    gState.watering.active = false;
+    testUi.goMenu(MenuID::CUSTOM_ZONAS);
+    gState.watering.active = true;
+    testUi.update();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+
+    gState.watering.active = false;
+    testUi.goMenu(MenuID::TESTES);
+    gState.watering.active = true;
+    testUi.update();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+
+    gState.custom_sel[0] = true;
+    testUi.dispatchAction("dur_pick:custom");
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    gState.watering.active = false;
+}
+
 };
 
 void setUp(void) {
@@ -2588,5 +2646,6 @@ int main(void) {
     RUN_UT(test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards);
     RUN_UT(test_ui_setup_completion_persists_cfg_before_triggers);
     RUN_UT(test_ui_setup_finish_commits_before_complete_screen_and_defers_triggers_on_cfg_fail);
+    RUN_UT(test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_evicts_menus);
     return UNITY_END();
 }

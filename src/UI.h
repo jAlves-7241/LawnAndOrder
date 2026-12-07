@@ -27,6 +27,7 @@ public:
     void changeScreen(UIScreen* screen);
     void goIdle();
     void goMenu(MenuID mid, bool preserveCursor = false);
+    void showWateringActiveInfo(MenuID backMenu);
 
     // Setup logic
     bool inSetup() const { return _inSetup; }
@@ -90,5 +91,4 @@ private:
     uint8_t _dateDay;
     
     void _startSetup();
-    void _showWateringActiveInfo(MenuID backMenu);
 };

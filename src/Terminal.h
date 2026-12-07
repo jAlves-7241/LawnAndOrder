@@ -56,7 +56,7 @@ private:
     void _drainInput();
     bool _feedAnsi(char c);
     void _handleAnsiSequence();
-    bool _handleLineEnd(char c);
+    bool _handleLineEnd(char c, bool* outDispatched = nullptr);
     bool _handleControlChar(char c);
     void _insertChar(char c);
 

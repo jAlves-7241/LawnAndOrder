@@ -36,6 +36,12 @@ void ScreenMenu::onEnter(UI& ui) {
 }
 
 void ScreenMenu::update(UI& ui) {
+    if ((_mid == MenuID::MANUAL || _mid == MenuID::CUSTOM_ZONAS || _mid == MenuID::TESTES) &&
+        gState.watering.active && !_lastWateringActive) {
+        _lastWateringActive = true;
+        ui.showWateringActiveInfo(MenuID::MAIN);
+        return;
+    }
     if ((_mid == MenuID::MAIN && _lastWateringActive != gState.watering.active) ||
         (_mid == MenuID::PROG && (_lastSuspended != gState.suspended || _lastMode != gState.mode)) ||
         (_mid == MenuID::HISTORICO && _lastHistRev != history.revision())) {

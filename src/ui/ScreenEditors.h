@@ -44,6 +44,10 @@ private:
     uint8_t  _deDay = 1;
     uint8_t  _deMonth = 1;
     uint16_t _deYear = 2026;
+    uint8_t  _origDay = 1;
+    uint8_t  _origMonth = 1;
+    uint16_t _origYear = 2026;
+    bool     _modified = false;
     uint8_t  _deField = 0;  // 0 = year, 1 = month, 2 = day
     MenuID _backMenu = MenuID::MAIN;
 };
@@ -53,7 +57,7 @@ private:
 // ─────────────────────────────────────────────────────────
 class ScreenTimeEdit : public UIScreen {
 public:
-    void setup(TimeEditContext ctx, uint8_t cycleIdx, MenuID backMenu);
+    void setup(TimeEditContext ctx, uint8_t cycleIdx, MenuID backMenu, bool dateModified = false);
     void refreshFromClock(UI& ui);
 
     void onEnter(UI& ui) override;
@@ -65,6 +69,9 @@ private:
     UNIT_TEST_FRIEND
     uint8_t _teHour = 0;
     uint8_t _teMin = 0;
+    uint8_t _origHour = 0;
+    uint8_t _origMin = 0;
+    bool    _modified = false;
     uint8_t _teField = 0;  // 0 = hour, 1 = minute
     TimeEditContext _teContext = TimeEditContext::RTC;
     uint8_t _teCycleIdx = 0;

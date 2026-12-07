@@ -1558,6 +1558,31 @@ static void test_terminal_import_config_setup_done_guard_and_preanchors_custom_r
     TEST_ASSERT_FALSE(postRebootRec.active);
 }
 
+static void test_terminal_p2_single_cmd_per_tick_and_tab_separator(void) {
+    // 1. [M-15b] Multi-command serial burst dispatches at most one command per loop() tick
+    gState.setup_done = true;
+    Serial.reset();
+    Serial.feedInput("help\nstatus\n");
+    terminal.update(); // Tick 1: ONLY help runs
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("help") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_SYS_STATUS_HDR) == std::string::npos);
+
+    Serial.outputBuffer.clear();
+    terminal.update(); // Tick 2: status runs
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_SYS_STATUS_HDR) != std::string::npos);
+
+    // 2. [M-15c] TAB character is normalized to space so tab-delimited commands parse cleanly
+    Serial.reset();
+    Serial.feedInput("set_time\t2026-06-20 14:30:00\n");
+    while (Serial.available()) terminal.update();
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+    TEST_ASSERT_EQUAL_UINT16(2026, gState.now.year);
+    TEST_ASSERT_EQUAL_UINT8(6, gState.now.month);
+    TEST_ASSERT_EQUAL_UINT8(20, gState.now.day);
+    TEST_ASSERT_EQUAL_UINT8(14, gState.now.hour);
+    TEST_ASSERT_EQUAL_UINT8(30, gState.now.min);
+}
+
 };
 
 int main(void) {
@@ -1606,5 +1631,6 @@ int main(void) {
     RUN_UT(test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard);
     RUN_UT(test_terminal_reboot_active_notice_and_log_clears_tail_dirty);
     RUN_UT(test_terminal_import_config_setup_done_guard_and_preanchors_custom_ref_day);
+    RUN_UT(test_terminal_p2_single_cmd_per_tick_and_tab_separator);
     return UNITY_END();
 }

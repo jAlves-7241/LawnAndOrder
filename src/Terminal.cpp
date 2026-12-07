@@ -428,7 +428,8 @@ void Terminal::_handleAnsiSequence() {
 
 // Handle end-of-line characters (CR, LF, CRLF).
 // Returns true if the character was consumed.
-bool Terminal::_handleLineEnd(char c) {
+bool Terminal::_handleLineEnd(char c, bool* outDispatched) {
+    if (outDispatched) *outDispatched = false;
     // Ignorar \n se vier imediatamente após \r (CRLF)
     if (c == '\n' && _last_c == '\r') {
         _last_c = c;
@@ -443,6 +444,7 @@ bool Terminal::_handleLineEnd(char c) {
             _bufLen = 0;
             _cursorPos = 0;
             _processCommand(_buffer);
+            if (outDispatched) *outDispatched = true;
         }
         _last_c = c;
         return true;
@@ -488,6 +490,9 @@ void Terminal::_insertChar(char c) {
         _last_c = c;
         return;
     }
+
+    // Normalize TAB to space so documented tab-separated arguments work over Serial
+    if (c == '\t') c = ' ';
 
     // Only printable ASCII
     if (c < 32 || c > 126) {
@@ -561,9 +566,15 @@ void Terminal::update() {
         char c = Serial.read();
 
         if (_feedAnsi(c))          continue;
-        if (_handleLineEnd(c)) {
+        bool dispatched = false;
+        if (_handleLineEnd(c, &dispatched)) {
             if (history.isExporting()) {
                 _drainInput();
+                break;
+            }
+            if (dispatched) {
+                // Dispatch at most one command per loop() tick so multi-command serial bursts
+                // cannot starve cooperative services (encoder, relays, scheduler, WDT).
                 break;
             }
             continue;

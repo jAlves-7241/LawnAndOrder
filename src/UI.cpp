@@ -104,11 +104,11 @@ void UI::goIdle() {
 void UI::goMenu(MenuID mid, bool preserveCursor) {
     if (gState.watering.active || wateringCtrl.isActive()) {
         if (mid == MenuID::MANUAL || mid == MenuID::CUSTOM_ZONAS) {
-            _showWateringActiveInfo(MenuID::MAIN);
+            showWateringActiveInfo(MenuID::MAIN);
             return;
         }
         if (mid == MenuID::TESTES) {
-            _showWateringActiveInfo(MenuID::DEF);
+            showWateringActiveInfo(MenuID::DEF);
             return;
         }
     }
@@ -296,7 +296,7 @@ void UI::refreshClockEditors() {
     }
 }
 
-void UI::_showWateringActiveInfo(MenuID backMenu) {
+void UI::showWateringActiveInfo(MenuID backMenu) {
     _screenInfo.setup(TXT_ATTENTION, TXT_WATERING_ACTIVE, TXT_STOP_FIRST, "", backMenu);
     changeScreen(&_screenInfo);
 }
@@ -335,7 +335,7 @@ bool UI::executeConfirmed(const char* tag) {
     if (!strcmp(tag, "general")) {
         if (gState.watering.active || wateringCtrl.isActive()) {
             LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
-            _showWateringActiveInfo(MenuID::MAIN);
+            showWateringActiveInfo(MenuID::MAIN);
             return true;
         }
         bool any = false;
@@ -351,7 +351,7 @@ bool UI::executeConfirmed(const char* tag) {
             return true;
         }
         if (!wateringCtrl.startGeneral()) {
-            _showWateringActiveInfo(MenuID::MAIN);
+            showWateringActiveInfo(MenuID::MAIN);
             return true;
         }
         return false;
@@ -360,7 +360,7 @@ bool UI::executeConfirmed(const char* tag) {
     if (!strcmp(tag, "custom")) {
         if (gState.watering.active || wateringCtrl.isActive()) {
             LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
-            _showWateringActiveInfo(MenuID::MAIN);
+            showWateringActiveInfo(MenuID::MAIN);
             return true;
         }
         if (!wateringCtrl.startCustom(gState.custom_sel, gState.custom_dur_min)) {
@@ -374,11 +374,11 @@ bool UI::executeConfirmed(const char* tag) {
     if (!strcmp(tag, "test_all")) {
         if (gState.watering.active || wateringCtrl.isActive()) {
             LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
-            _showWateringActiveInfo(MenuID::DEF);
+            showWateringActiveInfo(MenuID::DEF);
             return true;
         }
         if (!wateringCtrl.startTest(-1)) {
-            _showWateringActiveInfo(MenuID::DEF);
+            showWateringActiveInfo(MenuID::DEF);
             return true;
         }
         return false;
@@ -389,11 +389,11 @@ bool UI::executeConfirmed(const char* tag) {
         if (parseStrictIndex(tag + 5, 0, NUM_ZONES - 1, z)) {
             if (gState.watering.active || wateringCtrl.isActive()) {
                 LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
-                _showWateringActiveInfo(MenuID::DEF);
+                showWateringActiveInfo(MenuID::DEF);
                 return true;
             }
             if (!wateringCtrl.startTest((int8_t)z)) {
-                _showWateringActiveInfo(MenuID::DEF);
+                showWateringActiveInfo(MenuID::DEF);
                 return true;
             }
             return false;
@@ -414,9 +414,9 @@ void UI::dispatchAction(const char* action) {
         if (!strcmp(target, "idle")) {
             goIdle();
         } else if (!strcmp(target, "manual") && (gState.watering.active || wateringCtrl.isActive())) {
-            _showWateringActiveInfo(MenuID::MAIN);
+            showWateringActiveInfo(MenuID::MAIN);
         } else if (!strcmp(target, "testes") && (gState.watering.active || wateringCtrl.isActive())) {
-            _showWateringActiveInfo(MenuID::DEF);
+            showWateringActiveInfo(MenuID::DEF);
         } else {
             goMenu(MenuBuilder::parseMenuID(target));
         }
@@ -505,6 +505,10 @@ void UI::dispatchAction(const char* action) {
     if (strncmp(action, "dur_pick:", 9) == 0) {
         const char* type = action + 9;
         if (!strcmp(type, "custom")) {
+            if (gState.watering.active || wateringCtrl.isActive()) {
+                showWateringActiveInfo(MenuID::MAIN);
+                return;
+            }
             bool anySel = false;
             for (uint8_t i = 0; i < NUM_ZONES; i++) {
                 if (gState.custom_sel[i]) { anySel = true; break; }

@@ -231,6 +231,10 @@ void ScreenDateEdit::setup(MenuID backMenu) {
     uint8_t maxDay = daysInMonth(_deYear, _deMonth);
     if (_deDay < 1) _deDay = 1;
     if (_deDay > maxDay) _deDay = maxDay;
+    _origYear  = _deYear;
+    _origMonth = _deMonth;
+    _origDay   = _deDay;
+    _modified  = false;
     _deField = 0; // começar no ano (Ano -> Mes -> Dia) para evitar clamp prematuro do dia
     _backMenu = backMenu;
 }
@@ -267,6 +271,7 @@ void ScreenDateEdit::handleRotation(UI& ui, int8_t dir) {
         while (d > max_days) d -= max_days;
         _deDay = (uint8_t)d;
     }
+    if (dir != 0) _modified = true;
     render(ui);
 }
 
@@ -276,7 +281,9 @@ void ScreenDateEdit::handleClick(UI& ui) {
         render(ui);
     } else {
         // Transit to time editing using UI helper
-        ui.getScreenTimeEdit().setup(TimeEditContext::RTC, 0, _backMenu);
+        const bool dateChanged = _modified || _deYear != _origYear ||
+                                 _deMonth != _origMonth || _deDay != _origDay;
+        ui.getScreenTimeEdit().setup(TimeEditContext::RTC, 0, _backMenu, dateChanged);
         ui.setDateCache(_deYear, _deMonth, _deDay); // Passing the date cache across
         ui.changeScreen(&ui.getScreenTimeEdit());
     }
@@ -306,7 +313,7 @@ void ScreenDateEdit::render(UI& ui) {
 // ─────────────────────────────────────────────────────────
 // ScreenTimeEdit
 // ─────────────────────────────────────────────────────────
-void ScreenTimeEdit::setup(TimeEditContext ctx, uint8_t cycleIdx, MenuID backMenu) {
+void ScreenTimeEdit::setup(TimeEditContext ctx, uint8_t cycleIdx, MenuID backMenu, bool dateModified) {
     _teContext  = ctx;
     _teCycleIdx = (cycleIdx < MAX_SLOTS_PER_MODE) ? cycleIdx : 0;
 
@@ -319,6 +326,9 @@ void ScreenTimeEdit::setup(TimeEditContext ctx, uint8_t cycleIdx, MenuID backMen
         _teMin    = cs.slots[_teCycleIdx].minute;
     }
 
+    _origHour = _teHour;
+    _origMin  = _teMin;
+    _modified = dateModified;
     _teField = 0;  // start on hour
     _backMenu = backMenu;
 }
@@ -346,6 +356,7 @@ void ScreenTimeEdit::handleRotation(UI& ui, int8_t dir) {
         while (m < 0) m += 60;
         _teMin = (uint8_t)(m % 60);
     }
+    if (dir != 0) _modified = true;
     render(ui);
 }
 
@@ -368,6 +379,15 @@ void ScreenTimeEdit::handleClick(UI& ui) {
                                          TXT_FOUND, "", MenuID::DEF);
                 ui.changeScreen(&ui.getScreenInfo());
             }
+            return;
+        }
+
+        // Outside setup with an already-valid hardware RTC, clicking through Date/Time
+        // without changing any field acts as a safe exit (avoids rewinding seconds to :00
+        // and wiping 2-hour DST fall-back trigger guards).
+        if (!ui.inSetup() && gState.rtc_valid && !_modified &&
+            _teHour == _origHour && _teMin == _origMin) {
+            ui.goMenu(_backMenu);
             return;
         }
 
