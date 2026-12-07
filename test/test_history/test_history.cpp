@@ -156,10 +156,14 @@ static void test_history_rotation_triggered_at_capacity(void) {
 
 static void test_history_rejects_missing_columns(void) {
     HistoryEntry e = {};
-    // 1. Line with only 1 zone duration instead of 4: should parse and pad remaining with 0
-    const char* partialCsv = "2026-06-01T08:00,A,10";
-    bool ok = History::_lineToEntry(partialCsv, e);
-    TEST_ASSERT_TRUE(ok);
+    // 1. Torn / truncated lines with fewer than NUM_ZONES columns must be rejected
+    TEST_ASSERT_FALSE(History::_lineToEntry("2026-06-01T08:00,A,10", e));
+    TEST_ASSERT_FALSE(History::_lineToEntry("2026-06-01T08:00,A,10,5", e));
+    TEST_ASSERT_FALSE(History::_lineToEntry("2026-06-01T08:00,A,10,5,3", e));
+    TEST_ASSERT_FALSE(History::_lineToEntry("2026-04-26T18:02,M,1", e));
+
+    // Complete 4-zone CSV line parses cleanly
+    TEST_ASSERT_TRUE(History::_lineToEntry("2026-06-01T08:00,A,10,0,0,0", e));
     TEST_ASSERT_EQUAL_UINT8(10, e.zone_dur[0]);
     TEST_ASSERT_EQUAL_UINT8(0, e.zone_dur[1]);
     TEST_ASSERT_EQUAL_UINT8(0, e.zone_dur[2]);
@@ -295,8 +299,14 @@ static void test_history_line_to_entry_negative_and_overflow_bounds(void) {
     TEST_ASSERT_FALSE(History::_lineToEntry("2026-05-10T-1:00,A,10,10,10,10", e));
     TEST_ASSERT_FALSE(History::_lineToEntry("2026-05-10T10:-5,A,10,10,10,10", e));
 
-    // Negative and >255 zone durations must clamp to [0, 255] without uint8_t wraparound
-    TEST_ASSERT_TRUE(History::_lineToEntry("2026-05-10T10:30,M,-5,999,20,0", e));
+    // Negative and >255 zone durations must be strictly rejected
+    TEST_ASSERT_FALSE(History::_lineToEntry("2026-05-10T10:30,M,-5,10,20,0", e));
+    TEST_ASSERT_FALSE(History::_lineToEntry("2026-05-10T10:30,M,5,256,20,0", e));
+    TEST_ASSERT_FALSE(History::_lineToEntry("2026-05-10T10:30,M,5,999,20,0", e));
+    TEST_ASSERT_FALSE(History::_lineToEntry("2026-05-10T10:30,M,5,999999999999,20,0", e));
+
+    // Exact [0, 255] boundaries parse cleanly
+    TEST_ASSERT_TRUE(History::_lineToEntry("2026-05-10T10:30,M,0,255,20,0", e));
     TEST_ASSERT_EQUAL_UINT8(0, e.zone_dur[0]);
     TEST_ASSERT_EQUAL_UINT8(255, e.zone_dur[1]);
     TEST_ASSERT_EQUAL_UINT8(20, e.zone_dur[2]);
@@ -1711,16 +1721,21 @@ static void test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_exp
     TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
     TEST_ASSERT_EQUAL_UINT8(1, history._cacheCount);
 
-    // 4. [M-5] Export emits canonical normalized 6-column CSV even for clamped/partial legacy lines
+    // 4. [M-5/H-2] Export emits canonical normalized 6-column CSV and strictly skips torn/negative/overflow rows
     history.clear();
-    LittleFS.files[HISTORY_FILE] = "2026-05-10T10:30,M,-5,999,20,0\r\n2026-05-11T08:00,A,10\r\n";
-    history._lineCount = 2;
+    LittleFS.files[HISTORY_FILE] =
+        "2026-05-10T10:30,M,-5,999,20,0\r\n"
+        "2026-05-11T08:00,A,10\r\n"
+        "2026-05-12T07:15,C,05,00,20,00\r\n";
+    history._lineCount = 1;
     Serial.reset();
     TEST_ASSERT_TRUE(history.startExport(false));
     guard = 50;
     while (history.isExporting() && guard-- > 0) history.update();
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, Serial.outputBuffer.find("2026-05-10T10:30,M,0,255,20,0"));
-    TEST_ASSERT_NOT_EQUAL(std::string::npos, Serial.outputBuffer.find("2026-05-11T08:00,A,10,0,0,0"));
+    TEST_ASSERT_EQUAL_UINT16(1, history.exportSent());
+    TEST_ASSERT_EQUAL(std::string::npos, Serial.outputBuffer.find("2026-05-10T10:30"));
+    TEST_ASSERT_EQUAL(std::string::npos, Serial.outputBuffer.find("2026-05-11T08:00"));
+    TEST_ASSERT_NOT_EQUAL(std::string::npos, Serial.outputBuffer.find("2026-05-12T07:15,C,5,0,20,0"));
 
     // 5. [M-7] Failed rotation activates backoff so immediate next record falls back without thrashing HIST_TMP_FILE
     history.clear();
@@ -1895,6 +1910,58 @@ static void test_history_mounted_format_nvs_clear_early_rot_backoff_and_valid_li
     TEST_ASSERT_EQUAL_UINT16(3, rebuilt.exportSent());
 }
 
+static void test_history_rebuild_read_error_does_not_poison_nvs_hblob(void) {
+    // 1. Transient read failure during begin() cache rebuild must NOT persist (lineCount=0, fileSize=fsize)
+    //    into NVS hblob, otherwise subsequent healthy boots would permanently hide all history rows.
+    Preferences::resetStorage();
+    storage.begin();
+    LittleFS.reset();
+    std::string validCsv;
+    for (int d = 1; d <= 5; d++) {
+        char row[40];
+        snprintf(row, sizeof(row), "2026-06-%02dT08:00,A,5,4,3,0\r\n", d);
+        validCsv += row;
+    }
+    LittleFS.files[HISTORY_FILE] = validCsv;
+
+    LittleFS.readFail = true;
+    History faultBoot;
+    TEST_ASSERT_TRUE(faultBoot.begin(false));
+    LittleFS.readFail = false;
+
+    // NVS hblob must NOT have been written with poisoned (0, validCsv.size())
+    HistoryEntry persisted[HISTORY_DISPLAY] = {};
+    uint16_t nvsLines = 99;
+    uint32_t nvsSize = 99;
+    TEST_ASSERT_FALSE(storage.loadHistoryCache(persisted, sizeof(persisted), nvsLines, &nvsSize));
+
+    // Next healthy boot rebuilds all 5 entries cleanly and persists accurate hblob
+    History healthyBoot;
+    TEST_ASSERT_TRUE(healthyBoot.begin(false));
+    TEST_ASSERT_EQUAL_UINT16(5, healthyBoot.entryCount());
+    HistoryEntry out[HISTORY_DISPLAY] = {};
+    TEST_ASSERT_EQUAL_UINT8(3, healthyBoot.readLast(3, out));
+    TEST_ASSERT_EQUAL_UINT8(3, out[0].day);
+    TEST_ASSERT_EQUAL_UINT8(4, out[1].day);
+    TEST_ASSERT_EQUAL_UINT8(5, out[2].day);
+    TEST_ASSERT_TRUE(storage.loadHistoryCache(persisted, sizeof(persisted), nvsLines, &nvsSize));
+    TEST_ASSERT_EQUAL_UINT16(5, nvsLines);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)validCsv.size(), nvsSize);
+
+    // 2. Transient read failure during clear(false) partial-unlink resync must also leave NVS unpoisoned
+    LittleFS.files["/hist_pend.txt"] = "2026-06-10T09:00,M,6,0,0,0\r\n";
+    LittleFS.removeFailPath = HISTORY_FILE;
+    LittleFS.readFail = true;
+    TEST_ASSERT_FALSE(healthyBoot.clear(false));
+    LittleFS.readFail = false;
+    LittleFS.removeFailPath.clear();
+    LittleFS.remove("/hist_pend.txt");
+
+    // Existing valid hblob (5 lines) was not overwritten with (0, fsize)
+    TEST_ASSERT_TRUE(storage.loadHistoryCache(persisted, sizeof(persisted), nvsLines, &nvsSize));
+    TEST_ASSERT_EQUAL_UINT16(5, nvsLines);
+}
+
 };
 
 int main(void) {
@@ -1936,5 +2003,6 @@ int main(void) {
     RUN_UT(test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_export_and_rot_backoff);
     RUN_UT(test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_closed_nvs);
     RUN_UT(test_history_mounted_format_nvs_clear_early_rot_backoff_and_valid_line_count);
+    RUN_UT(test_history_rebuild_read_error_does_not_poison_nvs_hblob);
     return UNITY_END();
 }

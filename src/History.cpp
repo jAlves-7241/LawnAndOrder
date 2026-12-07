@@ -267,18 +267,15 @@ bool History::begin(bool formatOnFail) {
             _revision++;
             LOG_D(TXT_LOG_TAG_HIST, TXT_LOG_HIST_NVS_LOAD, (int)_lineCount);
         } else {
-            // Fallback (apenas se NVS estiver vazio ou desatualizado/corrompido)
-            _lineCount = _countLines();
-            _populateCache();
-            // If file holds only unparseable lines, settle to 0 so subsequent boots don't loop rebuilds
-            if (_cacheCount == 0 && _lineCount > 0) {
-                _lineCount = 0;
+            // Fallback (apenas se NVS estiver vazio ou desatualizado/corrompido):
+            // Single-pass scan counts valid rows and populates the display ring buffer;
+            // on transient open/read error, avoid persisting a poisoned (0, fsize) hblob.
+            if (_rebuildIndexFromDisk(true)) {
+                LOG_I(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FS_LOAD, (int)_lineCount,
+                      replayedPending ? TXT_LOG_HIST_FS_REASON_REPLAY : TXT_LOG_HIST_FS_REASON_REBUILD);
+            } else {
+                LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
             }
-            _revision++;
-            // Salva na NVS para o proximo boot
-            storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
-            LOG_I(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FS_LOAD, (int)_lineCount,
-                  replayedPending ? TXT_LOG_HIST_FS_REASON_REPLAY : TXT_LOG_HIST_FS_REASON_REBUILD);
         }
     }
     return _ready;
@@ -486,15 +483,7 @@ bool History::clear(bool forceFormat, bool persistNvs) {
                 }
                 // Resync RAM and NVS cache with actual on-disk state whenever any unlink failed
                 // (e.g. HISTORY_FILE was removed before a secondary file removal failed).
-                _lineCount = _countLines();
-                _populateCache();
-                if (_cacheCount == 0 && _lineCount > 0) {
-                    _lineCount = 0;
-                }
-                _revision++;
-                if (persistNvs) {
-                    storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
-                }
+                _rebuildIndexFromDisk(persistNvs);
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
                 return false;
             }
@@ -1005,31 +994,26 @@ bool History::_lineToEntry(const char* line, HistoryEntry& out) {
     else
         return false;
 
-    // Parse zone durations - right after the second comma
+    // Parse all NUM_ZONES comma-separated unsigned zone durations (0..255).
+    // Rejects torn/truncated rows with fewer than NUM_ZONES columns, negative signs, and >255.
     const char* p = line + 19;
-    if (*p == '\0') return false;
     for (int i = 0; i < NUM_ZONES; i++) {
-        if (*p) {
-            if (*p != '-' && (*p < '0' || *p > '9')) return false;
-            char* endp = nullptr;
-            long val = strtol(p, &endp, 10);
-            if (endp == p) return false;
-            if (i == NUM_ZONES - 1) {
-                if (*endp != '\0') return false;
-            } else if (*endp == ',') {
-                if (endp[1] == '\0') return false;
-            } else if (*endp != '\0') {
-                return false;
-            }
-            if (val < 0) val = 0;
-            if (val > 255) val = 255;
-            out.zone_dur[i] = (uint8_t)val;
-            p = (*endp == ',') ? (endp + 1) : endp;
-        } else {
-            out.zone_dur[i] = 0;
+        if (*p < '0' || *p > '9') return false;
+        uint32_t val = 0;
+        while (*p >= '0' && *p <= '9') {
+            val = val * 10U + (uint32_t)(*p - '0');
+            if (val > 255U) return false;
+            p++;
         }
+        if (i < NUM_ZONES - 1) {
+            if (*p != ',') return false;
+            p++;
+        } else if (*p != '\0') {
+            return false;
+        }
+        out.zone_dur[i] = (uint8_t)val;
     }
-    return *p == '\0';
+    return true;
 }
 
 char* History::_trimLineBuffer(char* buf, size_t& pos) {
@@ -1046,34 +1030,70 @@ char* History::_trimLineBuffer(char* buf, size_t& pos) {
     return p;
 }
 
-uint16_t History::_countLines() const {
-    if (!_ready) return 0;
+bool History::_rebuildIndexFromDisk(bool persistNvs) {
+    _cacheCount = 0;
+    for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
+    _lineCount = 0;
+
+    if (!_ready) {
+        _revision++;
+        return false;
+    }
+
+    if (!LittleFS.exists(HISTORY_FILE)) {
+        _revision++;
+        if (persistNvs) {
+            storage.saveHistoryCache(_cache, sizeof(_cache), 0, 0);
+        }
+        return true;
+    }
+
     File f = LittleFS.open(HISTORY_FILE, "r");
-    if (!f) return 0;
-    uint16_t n = 0;
+    if (!f) {
+        _revision++;
+        return false;
+    }
+
+    const uint32_t fsize = (uint32_t)f.size();
+    uint16_t validLines = 0;
+    bool readErr = false;
     _forEachTrimmedLine(f, [&](char* p) {
         HistoryEntry tmp = {};
-        if (_lineToEntry(p, tmp) && n < 0xFFFFU) {
-            n++;
+        if (_lineToEntry(p, tmp)) {
+            if (validLines < 0xFFFFU) validLines++;
+            _pushCache(tmp);
         }
-    });
+    }, &readErr);
     f.close();
-    return n;
+
+    _lineCount = validLines;
+    _revision++;
+    if (readErr) {
+        return false;
+    }
+    if (persistNvs) {
+        storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, fsize);
+    }
+    return true;
 }
 
-void History::_populateCache() {
+void History::_populateCache(bool* outReadErr) {
+    if (outReadErr) *outReadErr = false;
     _cacheCount = 0;
     for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
     if (!_ready || _lineCount == 0) return;
 
     File f = LittleFS.open(HISTORY_FILE, "r");
-    if (!f) return;
+    if (!f) {
+        if (outReadErr) *outReadErr = true;
+        return;
+    }
 
     // Otimização O(1): se o ficheiro for longo, saltar para o fim
     const uint32_t fsize = (uint32_t)f.size();
     const uint32_t tailSize = HISTORY_DISPLAY * LINE_BUF + 128;
 
-    auto scanFrom = [&](bool tailOnly) {
+    auto scanFrom = [&](bool tailOnly) -> bool {
         _cacheCount = 0;
         for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
 
@@ -1082,7 +1102,8 @@ void History::_populateCache() {
             // Descartar a primeira linha que possivelmente está cortada a meio
             while (f.available()) {
                 int c = f.read();
-                if (c < 0 || c == '\n') break;
+                if (c < 0) return false;
+                if (c == '\n') break;
             }
         } else {
             f.seek(0, SeekSet);
@@ -1096,7 +1117,10 @@ void History::_populateCache() {
         while (f.available()) {
             esp_task_wdt_reset();
             int bytesRead = f.read((uint8_t*)chunk, sizeof(chunk));
-            if (bytesRead <= 0) break;
+            if (bytesRead <= 0) {
+                if (bytesRead < 0 || f.available() > 0) return false;
+                break;
+            }
 
             for (int i = 0; i < bytesRead; i++) {
                 char c = chunk[i];
@@ -1133,16 +1157,18 @@ void History::_populateCache() {
                 }
             }
         }
+        return true;
     };
 
     const bool useTail = (fsize > tailSize);
-    scanFrom(useTail);
-    if (useTail && _cacheCount < HISTORY_DISPLAY) {
+    bool ok = scanFrom(useTail);
+    if (ok && useTail && _cacheCount < HISTORY_DISPLAY) {
         // Fallback: tail window held corrupt/overlong lines — rescan full file
-        scanFrom(false);
+        ok = scanFrom(false);
     }
 
     f.close();
+    if (!ok && outReadErr) *outReadErr = true;
 }
 
 void History::_rotateAndAppend(const char* newLine) {
@@ -1393,14 +1419,19 @@ void History::update() {
             _rotFailAttempts = 0;
             _lastRotFailMs = 0;
             _lineCount = _rotCopied + pendingWritten;
+            bool cacheSyncOk = true;
             if (_rotHadPriorPending || _rotCorruptLines > 0 || _lineCount < _cacheCount) {
                 // Resync RAM cache when prior pending entries merged or corrupt lines were scrubbed
-                _populateCache();
+                bool popReadErr = false;
+                _populateCache(&popReadErr);
+                cacheSyncOk = !popReadErr;
             }
 
             // Salvar NVS agora que _lineCount e correto E cache ja foi atualizado
-            uint32_t fsize = _currentFileSize();
-            storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, fsize);
+            if (cacheSyncOk) {
+                uint32_t fsize = _currentFileSize();
+                storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, fsize);
+            }
             if (_rotCorruptLines > 0) {
                 LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_CORRUPT_SUM,
                       (unsigned)_rotCorruptLines);
@@ -1431,14 +1462,8 @@ void History::update() {
                 !LittleFS.remove(HIST_PENDING_FILE)) {
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
             }
-            // Rebuild consistent state from the actual file
-            _lineCount = _countLines();
-            _populateCache();
-            if (_cacheCount == 0 && _lineCount > 0) {
-                _lineCount = 0;
-            }
-            _revision++;
-            storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
+            // Rebuild consistent state from the actual file (single pass; skip NVS on read error)
+            _rebuildIndexFromDisk(true);
         }
         _rotPendingInFile = false;
         _rotHadPriorPending = false;

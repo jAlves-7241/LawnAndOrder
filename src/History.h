@@ -109,14 +109,14 @@ private:
                                         uint8_t keepLastCount = 0) const;
     void        _mergePendingIntoRotation(uint16_t& pendingWritten);
     uint8_t     _readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines) const;
-    uint16_t    _countLines() const;
+    bool        _rebuildIndexFromDisk(bool persistNvs);
     uint32_t    _fileSize(const char* path) const;
     uint32_t    _currentFileSize() const;
     void        _pushCache(const HistoryEntry& entry);
     void        _recordNow(const HistoryEntry& entry);
     void        _drainOneDeferred();
     void        _rotateAndAppend(const char* newLine);
-    void        _populateCache();
+    void        _populateCache(bool* outReadErr = nullptr);
 };
 
 extern History history;
