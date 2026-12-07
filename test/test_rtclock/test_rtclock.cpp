@@ -967,6 +967,74 @@ static void test_rtclock_osf_out_of_range_bcd_begin_fallthrough_and_local_to_utc
     rtclock._rtc.mockRawOverride = false;
 }
 
+static void test_rtclock_p2_recovery_throttle_eosc_clear_and_dst_pass2_disambiguation(void) {
+    // 1. [H-5] When recoverI2CWith() is throttled during RTClock's 3rd read error,
+    //    onRecoveryThrottled() keeps _found=true and retries in 10 s instead of permanently
+    //    dropping out of bus recovery. Also verifies 10-miss hotplug backoff triggers recovery.
+    static int sCbCalls = 0;
+    static bool sSimulateThrottle = true;
+    sCbCalls = 0;
+    sSimulateThrottle = true;
+
+    rtclock = RTClock();
+    rtclock._rtc.resetMock();
+    rtclock._rtc.adjust(DateTime(2026, 6, 15, 10, 0, 0));
+    TEST_ASSERT_TRUE(rtclock.begin());
+    rtclock.setErrorCallback([]() {
+        sCbCalls++;
+        if (sSimulateThrottle) {
+            rtclock.onRecoveryThrottled();
+        }
+    });
+
+    rtclock._rtc.mockI2cReadFail = true;
+    advanceMockMillis(30000UL); rtclock.update(); // error 1 (backoff -> 5 s)
+    advanceMockMillis(5000UL);  rtclock.update(); // error 2 (backoff -> 5 s)
+    advanceMockMillis(5000UL);  rtclock.update(); // error 3 -> _errorCb throttled!
+    TEST_ASSERT_EQUAL_INT(1, sCbCalls);
+    TEST_ASSERT_TRUE(rtclock.isPresent());        // Must remain _found=true!
+    TEST_ASSERT_EQUAL_UINT8(2, rtclock._consecErrors);
+
+    // 10 s later, throttle clears -> next read error immediately invokes _errorCb unthrottled
+    sSimulateThrottle = false;
+    advanceMockMillis(10000UL);
+    rtclock.update();
+    TEST_ASSERT_EQUAL_INT(2, sCbCalls);
+    TEST_ASSERT_FALSE(rtclock.isPresent());
+
+    // Even while !_found (e.g. a single unthrottled recovery failed), 10 x 30 s misses invoke _errorCb
+    rtclock._rtc.mockPresent = false;
+    for (int i = 0; i < 10; i++) {
+        advanceMockMillis(30000UL);
+        rtclock.update();
+    }
+    TEST_ASSERT_EQUAL_INT(3, sCbCalls);
+
+    // 2. [M-9] _adjustAndVerify() clears DS3231 /EOSC (bit 7 of 0x0E) and OSF (bit 7 of 0x0F)
+    rtclock = RTClock();
+    rtclock._rtc.resetMock();
+    rtclock._rtc.mockControlReg = 0x9C; // /EOSC=1 (oscillator disabled on VBAT!)
+    rtclock._rtc.mockLostPower = true;
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_TRUE(rtclock.set(2026, 6, 15, 12, 0, 0));
+    TEST_ASSERT_EQUAL_HEX8(0x1C, rtclock._rtc.mockControlReg); // /EOSC cleared, other bits preserved
+    TEST_ASSERT_FALSE(rtclock._rtc.mockLostPower);
+
+    // 3. [M-10] RTClock::set() during EU DST fall-back Pass 2 stays in Pass 2 instead of jumping -1 h
+    rtclock = RTClock();
+    rtclock._rtc.resetMock();
+    gState.auto_dst = true;
+    const DateTime pass2InitUtc(2026, 10, 25, 1, 30, 0); // Pass 2 (STD)
+    rtclock._rtc.adjust(pass2InitUtc);
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_EQUAL_UINT32(pass2InitUtc.unixtime(), gState.now.unix);
+    const DateTime pass2InitLoc = RTClock::utcToLocal(pass2InitUtc);
+    // Adjust 1 minute forward inside Pass 2 (same ambiguous local hour)
+    TEST_ASSERT_TRUE(rtclock.set(pass2InitLoc.year(), pass2InitLoc.month(), pass2InitLoc.day(),
+                                 pass2InitLoc.hour(), (uint8_t)(pass2InitLoc.minute() + 1U), 0));
+    TEST_ASSERT_EQUAL_UINT32(pass2InitUtc.unixtime() + 60UL, gState.now.unix);
+}
+
 };
 
 int main(void) {
@@ -996,5 +1064,6 @@ int main(void) {
     RUN_UT(test_rtclock_software_clock_clamps_at_2099_max_valid);
     RUN_UT(test_rtclock_fallback_placeholder_respects_timezone_offset);
     RUN_UT(test_rtclock_osf_out_of_range_bcd_begin_fallthrough_and_local_to_utc_clamp);
+    RUN_UT(test_rtclock_p2_recovery_throttle_eosc_clear_and_dst_pass2_disambiguation);
     return UNITY_END();
 }

@@ -94,6 +94,7 @@ void recoverI2CWith(Display& disp, RTClock& clk, I2CRecoveryState& state) {
     uint64_t now = getUptimeMs();
     if (state.hasRecovered && (now - state.lastRecoverMs) < 10000ULL) {
         disp.onRecoveryThrottled();
+        clk.onRecoveryThrottled();
         return;
     }
     state.hasRecovered = true;

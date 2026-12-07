@@ -72,6 +72,8 @@ bool RTClock::begin() {
     }
 
     _found = true;
+    _hadHardwareRtc = true;
+    _hotplugMisses = 0;
 
     bool readOk = false;
     bool hwLostPower = false;
@@ -222,6 +224,8 @@ void RTClock::update() {
                 _found = false;
             } else {
                 _found = true;
+                _hadHardwareRtc = true;
+                _hotplugMisses = 0;
                 _lostPower = hwLostPower;
 
                 LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_FOUND);
@@ -297,6 +301,20 @@ void RTClock::update() {
             }
         }
 
+        // If a previously detected hardware RTC stays unreachable (e.g. a single
+        // bus recovery failed transiently and the LCD later went to sleep), invoke
+        // bus recovery on a conservative 5-minute backoff (10 x 30 s).
+        if (!_found && _hadHardwareRtc && _errorCb) {
+            if (_hotplugMisses < 255) _hotplugMisses++;
+            if (_hotplugMisses >= 10) {
+                _hotplugMisses = 0;
+                _inErrorCallback = true;
+                _errorDeferred = false;
+                _errorCb();
+                _inErrorCallback = false;
+            }
+        }
+
         // Se continua nao encontrado, mantem relogio por software
         if (!gState.rtc_valid) {
             // Garantir que temos uma data de arranque coerente em RAM
@@ -318,8 +336,18 @@ void RTClock::update() {
                   (int)badDt.hour(), (int)badDt.minute(), (int)badDt.second());
             _consecErrors = 0;
             _found = false; // Forca a re-detecao a quente (hotplug) no proximo ciclo
+            _hotplugMisses = 0;
             if (_errorCb) {
+                _inErrorCallback = true;
+                _errorDeferred = false;
                 _errorCb();
+                _inErrorCallback = false;
+                if (_errorDeferred) {
+                    // Shared I2C throttle suppressed bus recovery; keep _found=true and retry in 10 s
+                    _found = true;
+                    _consecErrors = 2;
+                    _lastReadMs = nowMs - (30000UL - 10000UL);
+                }
             }
         } else {
             // Retry faster with backoff (~5s) instead of waiting 30s
@@ -446,7 +474,24 @@ bool RTClock::set(uint16_t year, uint8_t month,  uint8_t day,
     bool wasRtcValid = gState.rtc_valid;
 
     // A hora recebida do utilizador e HORA LOCAL.
-    DateTime utcDt = localToUtc(localDt);
+    // During an EU DST fall-back ambiguous hour on an already-valid clock, pick
+    // whichever pass (Pass 1 DST or Pass 2 STD) is closer to oldUnixUTC so minor
+    // edits during Pass 2 do not jump UTC backward by 1 hour.
+    DateTime pass1Utc = localToUtc(localDt);
+    uint32_t chosenUtcUnix = pass1Utc.unixtime();
+    if (wasRtcValid && oldUnixUTC >= UNIX_MIN_VALID && gState.auto_dst) {
+        const uint32_t pass2Unix = localToUtc(localDt, chosenUtcUnix).unixtime();
+        if (pass2Unix != chosenUtcUnix) {
+            int64_t dist1 = (int64_t)chosenUtcUnix - (int64_t)oldUnixUTC;
+            if (dist1 < 0) dist1 = -dist1;
+            int64_t dist2 = (int64_t)pass2Unix - (int64_t)oldUnixUTC;
+            if (dist2 < 0) dist2 = -dist2;
+            if (dist2 < dist1) {
+                chosenUtcUnix = pass2Unix;
+            }
+        }
+    }
+    DateTime utcDt(chosenUtcUnix);
     if (!_isValidDateTime(utcDt)) {
         LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_INVALID_SET,
               (unsigned)year, (unsigned)month, (unsigned)day,
@@ -475,6 +520,8 @@ bool RTClock::set(uint16_t year, uint8_t month,  uint8_t day,
     }
 
     if (hwOk) {
+        _hadHardwareRtc = true;
+        _hotplugMisses = 0;
         _lostPower = false;
         _batteryLow = false;
         _batRecoveryWarned = false;
@@ -654,7 +701,71 @@ DateTime RTClock::_readRtc(bool& ok, bool& lostPower) {
 }
 
 DateTime RTClock::_adjustAndVerify(const DateTime& utcDt, bool& ok) {
-    _rtc.adjust(utcDt);
+    static const uint8_t DS3231_ADDR = 0x68;
+    static const uint8_t DS3231_TIME_REG = 0x00;
+    static const uint8_t DS3231_CTRL_REG = 0x0E;
+    static const uint8_t DS3231_STAT_REG = 0x0F;
+    auto bin2bcd = [](uint8_t v) -> uint8_t {
+        return (uint8_t)(v + 6U * (v / 10U));
+    };
+
+    const uint8_t dow = (uint8_t)((utcDt.dayOfTheWeek() == 0) ? 7U : utcDt.dayOfTheWeek());
+    const uint8_t yr2 = (uint8_t)((utcDt.year() >= 2000U) ? ((utcDt.year() - 2000U) % 100U) : 0U);
+
+    // 1. Write BCD calendar/time registers 0x00..0x06 with checked I2C error handling
+    Wire.beginTransmission(DS3231_ADDR);
+    Wire.write(DS3231_TIME_REG);
+    Wire.write(bin2bcd(utcDt.second()));
+    Wire.write(bin2bcd(utcDt.minute()));
+    Wire.write(bin2bcd(utcDt.hour()));
+    Wire.write(bin2bcd(dow));
+    Wire.write(bin2bcd(utcDt.day()));
+    Wire.write(bin2bcd(utcDt.month()));
+    Wire.write(bin2bcd(yr2));
+    if (Wire.endTransmission() != 0) {
+        ok = false;
+        return DateTime(2000, 1, 1, 0, 0, 0);
+    }
+
+    // 2. Verify Control Register 0x0E and clear /EOSC (bit 7) if set so oscillator runs on VBAT
+    Wire.beginTransmission(DS3231_ADDR);
+    Wire.write(DS3231_CTRL_REG);
+    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(DS3231_ADDR, (uint8_t)1) != 1) {
+        ok = false;
+        return DateTime(2000, 1, 1, 0, 0, 0);
+    }
+    uint8_t ctrl = (uint8_t)Wire.read();
+    if (ctrl & 0x80U) {
+        ctrl &= (uint8_t)~0x80U;
+        Wire.beginTransmission(DS3231_ADDR);
+        Wire.write(DS3231_CTRL_REG);
+        Wire.write(ctrl);
+        if (Wire.endTransmission() != 0) {
+            ok = false;
+            return DateTime(2000, 1, 1, 0, 0, 0);
+        }
+    }
+
+    // 3. Checked read-modify-write of Status Register 0x0F to clear OSF (bit 7) without
+    //    risking uninitialized stack writes on transient I2C read failures.
+    Wire.beginTransmission(DS3231_ADDR);
+    Wire.write(DS3231_STAT_REG);
+    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(DS3231_ADDR, (uint8_t)1) != 1) {
+        ok = false;
+        return DateTime(2000, 1, 1, 0, 0, 0);
+    }
+    uint8_t stat = (uint8_t)Wire.read();
+    if (stat & 0x80U) {
+        stat &= (uint8_t)~0x80U;
+        Wire.beginTransmission(DS3231_ADDR);
+        Wire.write(DS3231_STAT_REG);
+        Wire.write(stat);
+        if (Wire.endTransmission() != 0) {
+            ok = false;
+            return DateTime(2000, 1, 1, 0, 0, 0);
+        }
+    }
+
     bool readOk = false;
     bool checkLost = false;
     DateTime checkDt = _readRtc(readOk, checkLost);

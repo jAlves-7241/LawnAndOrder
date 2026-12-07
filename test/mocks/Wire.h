@@ -56,7 +56,8 @@ public:
         return len;
     }
 
-    uint8_t endTransmission() {
+    uint8_t endTransmission(bool sendStop = true) {
+        (void)sendStop;
         if (enforceInitialized && !initialized) return 4;
         if (!_txBuf.empty()) {
             auto it = _slaves.find(_lastAddr);

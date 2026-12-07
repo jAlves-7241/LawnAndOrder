@@ -58,17 +58,22 @@ public:
     uint32_t manualRevision() const { return _manualRevision; }
 
     void setErrorCallback(ErrorCallback cb) { _errorCb = cb; }
+    void onRecoveryThrottled() { if (_inErrorCallback) _errorDeferred = true; }
 
 private:
     UNIT_TEST_FRIEND
     RTC_DS3231 _rtc;
     bool     _found;
+    bool     _hadHardwareRtc = false;
     bool     _rtcDriverReady = false;
     bool     _lostPower;
     bool     _batteryLow = false;
     bool     _batRecoveryWarned = false;
+    bool     _inErrorCallback = false;
+    bool     _errorDeferred = false;
     uint32_t _lastReadMs;
     uint8_t  _consecErrors;
+    uint8_t  _hotplugMisses = 0;
     uint32_t _anchorMs;
     uint32_t _anchorUnix;
     uint32_t _lastKnownUnix;

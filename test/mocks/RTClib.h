@@ -136,6 +136,7 @@ public:
     bool mockAdjustFail = false;
     bool mockRawOverride = false;
     uint8_t mockRawStatus = 0x00;
+    uint8_t mockControlReg = 0x1C;
     uint8_t mockRawTime[7] = {};
 
     RTC_DS3231() {
@@ -148,6 +149,7 @@ public:
           mockAdjustFail(other.mockAdjustFail),
           mockRawOverride(other.mockRawOverride),
           mockRawStatus(other.mockRawStatus),
+          mockControlReg(other.mockControlReg),
           _current(other._current),
           _regPtr(other._regPtr) {
         memcpy(mockRawTime, other.mockRawTime, sizeof(mockRawTime));
@@ -161,6 +163,7 @@ public:
             mockAdjustFail = other.mockAdjustFail;
             mockRawOverride = other.mockRawOverride;
             mockRawStatus = other.mockRawStatus;
+            mockControlReg = other.mockControlReg;
             memcpy(mockRawTime, other.mockRawTime, sizeof(mockRawTime));
             _current = other._current;
             _regPtr = other._regPtr;
@@ -193,6 +196,7 @@ public:
         mockAdjustFail = false;
         mockRawOverride = false;
         mockRawStatus = 0x00;
+        mockControlReg = 0x1C;
         memset(mockRawTime, 0, sizeof(mockRawTime));
         _current = DateTime(2026, 1, 1, 0, 0, 0);
         _regPtr = 0;
@@ -205,6 +209,9 @@ private:
     static uint8_t _bin2bcd(uint8_t v) {
         return (uint8_t)(v + 6U * (v / 10U));
     }
+    static uint8_t _bcd2bin(uint8_t v) {
+        return (uint8_t)(v - 6U * (v >> 4));
+    }
 
     void _registerWire() {
         activeInstance = this;
@@ -214,8 +221,25 @@ private:
     static uint8_t _wireTx(uint8_t /*addr*/, const uint8_t* txBuf, size_t txLen) {
         RTC_DS3231* inst = activeInstance;
         if (!inst || !inst->mockPresent) return 2;
-        if (txLen > 0) {
-            inst->_regPtr = txBuf[0];
+        if (txLen == 0) return 0;
+        inst->_regPtr = txBuf[0];
+        if (txLen > 1 && inst->mockAdjustFail) {
+            return 2;
+        }
+        if (txBuf[0] == 0x00 && txLen == 8) {
+            const uint8_t sec = _bcd2bin((uint8_t)(txBuf[1] & 0x7FU));
+            const uint8_t min = _bcd2bin(txBuf[2]);
+            const uint8_t hr  = _bcd2bin((uint8_t)(txBuf[3] & 0x3FU));
+            const uint8_t day = _bcd2bin(txBuf[5]);
+            const uint8_t mon = _bcd2bin((uint8_t)(txBuf[6] & 0x1FU));
+            const uint16_t yr = (uint16_t)_bcd2bin(txBuf[7]) + 2000U;
+            inst->_current = DateTime(yr, mon, day, hr, min, sec);
+            inst->mockRawOverride = false;
+        } else if (txBuf[0] == 0x0E && txLen == 2) {
+            inst->mockControlReg = txBuf[1];
+        } else if (txBuf[0] == 0x0F && txLen == 2) {
+            inst->mockLostPower = ((txBuf[1] & 0x80U) != 0);
+            inst->mockRawStatus = txBuf[1];
         }
         return 0;
     }
@@ -223,6 +247,10 @@ private:
     static size_t _wireRx(uint8_t /*addr*/, uint8_t* rxBuf, size_t qty) {
         RTC_DS3231* inst = activeInstance;
         if (!inst || !inst->mockPresent || inst->mockI2cReadFail) return 0;
+        if (inst->_regPtr == 0x0E && qty == 1) {
+            rxBuf[0] = inst->mockControlReg;
+            return 1;
+        }
         if (inst->_regPtr == 0x0F && qty == 1) {
             rxBuf[0] = inst->mockRawOverride ? inst->mockRawStatus
                                              : (inst->mockLostPower ? 0x80U : 0x00U);
