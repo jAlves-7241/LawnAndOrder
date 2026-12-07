@@ -559,36 +559,46 @@ void Storage::_seedSlotMetadata() {
     _backupSeeded = false;
 }
 
+bool Storage::tryReopen() {
+    if (_ready) return true;
+    prefs.end();
+    _ready = prefs.begin(NVS_NS, false);
+    if (_ready) {
+        LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_READY);
+        _seedSlotMetadata();
+    }
+    return _ready;
+}
+
 void Storage::update() {
     uint32_t nowMs = millis();
     if (!_ready) {
-        // Retry opening NVS namespace on backoff if a save or trigger write is pending
+        // Retry opening NVS namespace on backoff if a save or trigger write is pending.
+        // Never persist sched_tr while a config save is still pending (_savePending).
         bool triedSave = false;
         bool triedTriggers = false;
         if (_savePending && (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
             triedSave = true;
             _lastSaveRetryMs = nowMs;
-            prefs.end();
-            _ready = prefs.begin(NVS_NS, false);
-            if (_ready) {
-                LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_READY);
-                _seedSlotMetadata();
+            if (tryReopen()) {
                 if (!_saveInternal(true)) {
                     if (_saveRetryAttempts < 255) _saveRetryAttempts++;
+                } else if (_triggersSavePending) {
+                    triedTriggers = true;
+                    _lastTriggersRetryMs = millis();
+                    if (!_saveLastTriggersInternal(true) && _triggersRetryAttempts < 255) {
+                        _triggersRetryAttempts++;
+                    }
                 }
             } else if (_saveRetryAttempts < 255) {
                 _saveRetryAttempts++;
             }
         }
-        if (!_ready && _triggersSavePending &&
+        if (!_ready && !_savePending && _triggersSavePending &&
             (nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
             triedTriggers = true;
             _lastTriggersRetryMs = nowMs;
-            prefs.end();
-            _ready = prefs.begin(NVS_NS, false);
-            if (_ready) {
-                LOG_D(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_READY);
-                _seedSlotMetadata();
+            if (tryReopen()) {
                 if (!_saveLastTriggersInternal(true)) {
                     if (_triggersRetryAttempts < 255) _triggersRetryAttempts++;
                 }
@@ -605,9 +615,15 @@ void Storage::update() {
             _lastSaveRetryMs = nowMs;
             if (!_saveInternal(true)) {
                 if (_saveRetryAttempts < 255) _saveRetryAttempts++;
+            } else if (!triedTriggers && _triggersSavePending) {
+                triedTriggers = true;
+                _lastTriggersRetryMs = millis();
+                if (!_saveLastTriggersInternal(true) && _triggersRetryAttempts < 255) {
+                    _triggersRetryAttempts++;
+                }
             }
         }
-        if (!triedTriggers && _triggersSavePending &&
+        if (!triedTriggers && !_savePending && _triggersSavePending &&
             (nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
             _lastTriggersRetryMs = nowMs;
             if (!_saveLastTriggersInternal(true)) {
@@ -616,30 +632,39 @@ void Storage::update() {
         }
         return;
     }
+    bool saveJustSucceeded = false;
     if (_savePending && (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
         _lastSaveRetryMs = nowMs;
-        if (!_saveInternal(true)) {
-            if (_saveRetryAttempts < 255) _saveRetryAttempts++;
+        if (_saveInternal(true)) {
+            saveJustSucceeded = true;
+        } else if (_saveRetryAttempts < 255) {
+            _saveRetryAttempts++;
         }
     }
-    if (_triggersSavePending &&
-        (nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
-        _lastTriggersRetryMs = nowMs;
-        if (!_saveLastTriggersInternal(true)) {
-            if (_triggersRetryAttempts < 255) _triggersRetryAttempts++;
+    if (!_savePending && _triggersSavePending) {
+        if (saveJustSucceeded) {
+            _lastTriggersRetryMs = millis();
+            if (!_saveLastTriggersInternal(true) && _triggersRetryAttempts < 255) {
+                _triggersRetryAttempts++;
+            }
+        } else if ((nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
+            _lastTriggersRetryMs = nowMs;
+            if (!_saveLastTriggersInternal(true) && _triggersRetryAttempts < 255) {
+                _triggersRetryAttempts++;
+            }
         }
     }
 }
 
 void Storage::flushPendingTriggers() {
-    if (_triggersSavePending) {
-        _saveLastTriggersInternal(true);
-    }
+    if (!_triggersSavePending || _savePending) return;
+    if (!_ready && !tryReopen()) return;
+    _saveLastTriggersInternal(true);
 }
 
 // ─────────────────────────────────────────────────────────
 bool Storage::clear() {
-    if (!_ready) {
+    if (!_ready && !tryReopen()) {
         LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_NS_FAIL);
         return false;
     }
@@ -801,6 +826,13 @@ void Storage::saveLastTriggers(const uint32_t* in, size_t count) {
 }
 
 bool Storage::_saveLastTriggersInternal(bool isRetry) {
+    if (_savePending) {
+        // Defer persisting sched_tr until pending config commits to flash so
+        // flash never pairs new trigger guards with stale mode/setup_done.
+        _triggersSavePending = true;
+        _lastTriggersRetryMs = millis();
+        return false;
+    }
     if (!_ready) {
         _triggersSavePending = true;
         _lastTriggersRetryMs = millis();

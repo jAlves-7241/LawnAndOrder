@@ -247,6 +247,12 @@ void WateringController::begin() {
                         _startNextZone();
                     }
                     return; // Impede _syncState de limpar tudo
+                } else {
+                    LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_NVS);
+                    if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
+                        gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
+                        scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL);
+                    }
                 }
             }
         }
@@ -429,7 +435,7 @@ void WateringController::deenergizeRelays() {
 }
 
 void WateringController::flushPendingRecoveryClear() {
-    if (!_active && _recoveryClearPending) {
+    if (_recoveryClearPending && !_activeOwnsRecovery()) {
         _clearRecoveryState(true);
     }
 }
@@ -439,19 +445,21 @@ void WateringController::flushPendingRecoveryClear() {
 // ─────────────────────────────────────────────────────────
 void WateringController::update() {
     uint32_t nowMs = millis();
+    // Retry clearing persisted recovery state with exponential backoff if a previous NVS write
+    // failed and the current run (if any) does not own KEY_RECV (idle, TEST, or no-RTC manual).
+    if (_recoveryClearPending && !_activeOwnsRecovery() &&
+        (nowMs - _lastRecoveryClearRetryMs) >= _clearRetryBackoffMs(_recoveryClearRetries)) {
+        _lastRecoveryClearRetryMs = nowMs;
+        if (!_clearRecoveryState(true) && _recoveryClearRetries < 255) {
+            _recoveryClearRetries++;
+        }
+        nowMs = millis();
+    }
     if (!_active) {
         // Re-assert idle relay outputs every 1 s against EMI transients
         if (nowMs - _lastPinRefreshMs >= 1000UL) {
             _lastPinRefreshMs = nowMs;
             _deactivateAll();
-        }
-        // Retry clearing persisted recovery state with exponential backoff if a previous NVS write failed
-        if (_recoveryClearPending &&
-            (nowMs - _lastRecoveryClearRetryMs) >= _clearRetryBackoffMs(_recoveryClearRetries)) {
-            _lastRecoveryClearRetryMs = nowMs;
-            if (!_clearRecoveryState(true) && _recoveryClearRetries < 255) {
-                _recoveryClearRetries++;
-            }
         }
         return;
     }
@@ -697,6 +705,9 @@ void WateringController::_finishCycle() {
 }
 
 bool WateringController::_clearRecoveryState(bool isRetry) {
+    if (isRetry && !storage.isReady()) {
+        storage.tryReopen();
+    }
     RecoveryState rs = {};
     rs.active = false;
     rs.retry_count = 0;

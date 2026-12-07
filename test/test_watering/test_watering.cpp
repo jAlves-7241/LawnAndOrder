@@ -1476,6 +1476,115 @@ static void test_watering_stop_respects_effective_zone_cap(void) {
     TEST_ASSERT_EQUAL_UINT8(20, last.zone_dur[0]);
 }
 
+static void test_watering_p1_reboot_clear_during_test_retry_fail_suppresses_catchup_and_nvs_reopen(void) {
+    // 1. [M-1] flushPendingRecoveryClear() & update() clear stale KEY_RECV even during TEST or no-RTC runs
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    const uint32_t t0 = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 5, 0)).unixtime();
+    gState.now = { 2026, 6, 15, 8, 5, 0, 1, t0 };
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 10);
+    wateringCtrl.update();
+
+    // Stop < 30 s (not logged to history) with NVS writeFail -> stale active KEY_RECV remains on flash
+    Preferences::writeFail = true;
+    wateringCtrl.stop();
+    Preferences::writeFail = false;
+    TEST_ASSERT_TRUE(wateringCtrl.hasPendingRecoveryClear());
+
+    // Start TEST run (does not own KEY_RECV), then flushPendingRecoveryClear() as on reboot
+    TEST_ASSERT_TRUE(wateringCtrl.startTest(0));
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.flushPendingRecoveryClear();
+    TEST_ASSERT_FALSE(wateringCtrl.hasPendingRecoveryClear());
+    RecoveryState rsCheck = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(rsCheck));
+    TEST_ASSERT_FALSE(rsCheck.active);
+    wateringCtrl.stop();
+
+    // Same for a no-RTC MANUAL run: update() clears stale KEY_RECV on 5 s backoff
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    Preferences::writeFail = true;
+    wateringCtrl.stop();
+    Preferences::writeFail = false;
+    TEST_ASSERT_TRUE(wateringCtrl.hasPendingRecoveryClear());
+    gState.rtc_valid = false;
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    advanceMockMillis(5500UL);
+    wateringCtrl.update();
+    TEST_ASSERT_FALSE(wateringCtrl.hasPendingRecoveryClear());
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(rsCheck));
+    TEST_ASSERT_FALSE(rsCheck.active);
+    wateringCtrl.stop();
+
+    // 2. [M-2] NVS write failure persisting retry_count++ in begin() aborts recovery AND suppresses
+    //    Scheduler catch-up so boot cannot immediately energize the same relays via catch-up.
+    storage.clear();
+    history.clear();
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO; // slot 0 = 08:00
+    gState.rtc_valid = true;
+    const uint32_t slotUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime();
+    const uint32_t bootUtc = slotUtc + 300UL; // 08:05 (within 30 min catch-up window)
+    gState.now = { 2026, 6, 15, 8, 5, 0, 1, bootUtc };
+    gState.zones[0] = { "Z1", true, 5 };
+    TEST_ASSERT_TRUE(storage.save());
+
+    RecoveryState rec = {};
+    rec.active = true;
+    rec.start_unix_time = slotUtc;
+    rec.queuePos = 0;
+    rec.queueLen = 1;
+    rec.queue[0] = { 0, 5UL * 60000UL };
+    rec.trigger = WaterTrigger::AUTO;
+    rec.retry_count = 0;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rec));
+
+    scheduler = Scheduler();
+    scheduler.loadTriggers(); // zero triggers in NVS -> would normally catch up 08:00
+    wateringCtrl = WateringController();
+    Serial.reset();
+    Preferences::writeFail = true; // Fail retry_count++ persistence before energizing relays
+    wateringCtrl.begin();
+    Preferences::writeFail = false;
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+#if LOG_LEVEL >= LVL_ERROR
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_REC_SKIP_NVS) != std::string::npos);
+#endif
+
+    // Scheduler boot + first tick must NOT launch a fresh AUTO catch-up cycle
+    scheduler.begin();
+    gState.now.sec = 1;
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+
+    // 3. [M-3] When Storage was !_ready at boot, WateringController's clear backoff calls
+    //    storage.tryReopen() and recovers cleanly once NVS becomes available.
+    storage = Storage();
+    Preferences::beginFail = true;
+    TEST_ASSERT_FALSE(storage.begin());
+    TEST_ASSERT_FALSE(storage.isReady());
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    wateringCtrl.stop(); // fails _clearRecoveryState because !storage.isReady()
+    TEST_ASSERT_TRUE(wateringCtrl.hasPendingRecoveryClear());
+
+    Preferences::beginFail = false;
+    advanceMockMillis(5500UL);
+    wateringCtrl.update();
+    TEST_ASSERT_TRUE(storage.isReady());
+    TEST_ASSERT_FALSE(wateringCtrl.hasPendingRecoveryClear());
+}
+
 };
 
 int main(void) {
@@ -1509,5 +1618,6 @@ int main(void) {
     RUN_UT(test_watering_max_retry_abort_stamps_auto_slot_and_wait_overhead_safety_gap);
     RUN_UT(test_watering_completed_cycle_with_failed_nvs_clear_does_not_rewater_on_reboot);
     RUN_UT(test_watering_stop_respects_effective_zone_cap);
+    RUN_UT(test_watering_p1_reboot_clear_during_test_retry_fail_suppresses_catchup_and_nvs_reopen);
     return UNITY_END();
 }

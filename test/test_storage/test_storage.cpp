@@ -548,15 +548,19 @@ static void test_storage_last_triggers_roundtrip(void) {
 }
 
 static void test_storage_clear_guard_invalid_hist_cache_and_respace_logs(void) {
-    // 1. storage.clear() when !_ready returns false and logs NS_FAIL without MEM_CLEARED
+    // 1. storage.clear() when !_ready attempts tryReopen(): fails + logs NS_FAIL if NVS still unavailable,
+    //    and succeeds cleanly once NVS recovers.
     storage._ready = false;
+    Preferences::beginFail = true;
     Serial.reset();
     TEST_ASSERT_FALSE(storage.clear());
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_MEM_CLEARED) == std::string::npos);
 #if LOG_LEVEL >= LVL_ERROR
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_NVS_NS_FAIL) != std::string::npos);
 #endif
-    storage._ready = true;
+    Preferences::beginFail = false;
+    TEST_ASSERT_TRUE(storage.clear());
+    TEST_ASSERT_TRUE(storage.isReady());
 
     // 2. loadHistoryCache() with truncated/invalid header logs TXT_LOG_NVS_HIST_INV
     uint8_t badByte = 0xAA;
@@ -1069,6 +1073,79 @@ static void test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_h
     TEST_ASSERT_TRUE(storage.hasHistoryData());
 }
 
+static void test_storage_defers_triggers_behind_pending_cfg_and_try_reopen(void) {
+    // 1. [M-8] When a config save fails (_savePending == true), saveLastTriggers() must defer
+    //    persisting KEY_SCHED_TR until cfg commits to flash, preventing split-brain NVS state.
+    Preferences::resetStorage();
+    storage = Storage();
+    TEST_ASSERT_TRUE(storage.begin());
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO;
+    TEST_ASSERT_TRUE(storage.save());
+    uint32_t oldTr[MAX_SLOTS_PER_MODE] = { 1781500000UL, 0, 0, 0 };
+    storage.saveLastTriggers(oldTr, MAX_SLOTS_PER_MODE);
+    TEST_ASSERT_FALSE(storage.hasPendingTriggersSave());
+
+    // Fail config save for mode switch to FRACO
+    gState.mode = AppMode::FRACO;
+    Preferences::writeFail = true;
+    TEST_ASSERT_FALSE(storage.save());
+    TEST_ASSERT_TRUE(storage.hasPendingSave());
+    Preferences::writeFail = false; // NVS healthy again, but cfg has NOT been persisted yet
+
+    // Attempt to persist updated sched_tr while _savePending is true -> must defer!
+    uint32_t newTr[MAX_SLOTS_PER_MODE] = { 1781599999UL, 0, 0, 0 };
+    storage.saveLastTriggers(newTr, MAX_SLOTS_PER_MODE);
+    TEST_ASSERT_TRUE(storage.hasPendingTriggersSave());
+    storage.flushPendingTriggers(); // Must also refuse while _savePending is true
+    TEST_ASSERT_TRUE(storage.hasPendingTriggersSave());
+
+    // Flash must still hold consistent old cfg (MEDIO) + old sched_tr
+    {
+        Storage rebootSt;
+        TEST_ASSERT_TRUE(rebootSt.begin());
+        initAppState();
+        TEST_ASSERT_TRUE(rebootSt.load());
+        TEST_ASSERT_EQUAL(AppMode::MEDIO, gState.mode);
+        uint32_t loaded[MAX_SLOTS_PER_MODE] = {};
+        TEST_ASSERT_TRUE(rebootSt.loadLastTriggers(loaded, MAX_SLOTS_PER_MODE));
+        TEST_ASSERT_EQUAL_UINT32(1781500000UL, loaded[0]);
+    }
+
+    // Restore live gState.mode = FRACO and let Storage::update() commit cfg FIRST, then sched_tr immediately
+    gState.mode = AppMode::FRACO;
+    advanceMockMillis(5000UL);
+    storage.update();
+    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    TEST_ASSERT_FALSE(storage.hasPendingTriggersSave());
+    {
+        Storage rebootSt;
+        TEST_ASSERT_TRUE(rebootSt.begin());
+        initAppState();
+        TEST_ASSERT_TRUE(rebootSt.load());
+        TEST_ASSERT_EQUAL(AppMode::FRACO, gState.mode);
+        uint32_t loaded[MAX_SLOTS_PER_MODE] = {};
+        TEST_ASSERT_TRUE(rebootSt.loadLastTriggers(loaded, MAX_SLOTS_PER_MODE));
+        TEST_ASSERT_EQUAL_UINT32(1781599999UL, loaded[0]);
+    }
+
+    // 2. [M-3] tryReopen() recovers an unopened Storage instance and allows flushPendingTriggers()
+    Storage unready;
+    Preferences::beginFail = true;
+    TEST_ASSERT_FALSE(unready.begin());
+    TEST_ASSERT_FALSE(unready.isReady());
+    uint32_t trig2[MAX_SLOTS_PER_MODE] = { 1781611111UL, 0, 0, 0 };
+    unready.saveLastTriggers(trig2, MAX_SLOTS_PER_MODE);
+    TEST_ASSERT_TRUE(unready.hasPendingTriggersSave());
+    Preferences::beginFail = false;
+    unready.flushPendingTriggers();
+    TEST_ASSERT_TRUE(unready.isReady());
+    TEST_ASSERT_FALSE(unready.hasPendingTriggersSave());
+    uint32_t loaded2[MAX_SLOTS_PER_MODE] = {};
+    TEST_ASSERT_TRUE(unready.loadLastTriggers(loaded2, MAX_SLOTS_PER_MODE));
+    TEST_ASSERT_EQUAL_UINT32(1781611111UL, loaded2[0]);
+}
+
 };
 
 void setUp(void) {
@@ -1108,5 +1185,6 @@ int main(void) {
     RUN_UT(test_storage_triggers_retry_exponential_backoff_and_flush);
     RUN_UT(test_storage_unopened_nvs_surfaces_persistent_save_error);
     RUN_UT(test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_history);
+    RUN_UT(test_storage_defers_triggers_behind_pending_cfg_and_try_reopen);
     return UNITY_END();
 }

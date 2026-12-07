@@ -61,6 +61,9 @@ private:
     uint8_t      _checkpointedMin;        // minutes persisted mid-zone on current segment
 
     static uint32_t _clearRetryBackoffMs(uint8_t attempts);
+    bool _activeOwnsRecovery() const {
+        return _active && _runTrigger != WaterTrigger::TEST && _cycleStartValid;
+    }
     void _activateQueue(const QueueEntry* candidate, uint8_t candidateLen,
                         WaterTrigger trigger);
     bool _buildQueue(const bool zones[NUM_ZONES], uint32_t dur_ms,

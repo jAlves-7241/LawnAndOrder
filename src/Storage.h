@@ -101,6 +101,9 @@ class Storage {
 public:
     // Open NVS namespace. Call once in setup(), before load().
     bool begin();
+    bool isReady() const { return _ready; }
+    // Attempt to reopen NVS namespace after a transient boot-time failure (seeds slot metadata).
+    bool tryReopen();
 
     // Overwrite gState fields with values from NVS (reads cfg and cfg_b, picking newer valid copy).
     // If NVS is empty or both copies fail validation, gState is left unchanged (defaults).
