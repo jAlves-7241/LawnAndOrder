@@ -230,6 +230,7 @@ void UI::advanceSetup() {
 
         case SetupStep::ZONE_CONFIG:
             _setupStep = SetupStep::COMPLETE;
+            completeSetup();
             _screenSetupWelcome.setup(true);
             changeScreen(&_screenSetupWelcome);
             break;
@@ -240,16 +241,37 @@ void UI::advanceSetup() {
     }
 }
 
+void UI::completeSetup() {
+    if (!_inSetup && gState.setup_done) return;
+    LOG_I(TXT_LOG_TAG_UI, TXT_SETUP_DONE_LOG);
+    _inSetup = false;
+    _lastActivity = millis();
+    gState.setup_done = true;
+    if (gState.mode == AppMode::PERSONALIZADO &&
+        gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid) {
+        const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+        if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
+            DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
+            gState.custom_ref_day = localDate.unixtime() / 86400UL;
+        }
+    }
+    // Persist setup_done + config (and pre-anchored custom_ref_day) BEFORE
+    // scheduler.onModeChanged() updates sched_tr; Storage also defers sched_tr
+    // behind _savePending if storage.save() fails transiently.
+    flagConfigChanged();
+    scheduler.onModeChanged();
+}
+
 // ─────────────────────────────────────────────────────────
 // Dispatch / Actions
 // ─────────────────────────────────────────────────────────
-void UI::flagConfigChanged() {
+bool UI::flagConfigChanged() {
     if (_inSetup) {
         _configChanged = true;
-        return;
+        return true;
     }
     _configChanged = false;
-    storage.save(); // Storage arms _savePending on failure for 5 s throttled retries
+    return storage.save(); // Storage arms _savePending on failure for 5 s throttled retries
 }
 
 void UI::syncSetupState() {

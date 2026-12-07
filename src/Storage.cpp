@@ -963,7 +963,7 @@ void Storage::exportConfigHex(char* hexOut, size_t maxLen) {
 }
 
 // ─────────────────────────────────────────────────────────
-bool Storage::importConfigHex(const char* hexIn) {
+bool Storage::importConfigHex(const char* hexIn, uint32_t (*resolveLocalDayFn)()) {
     if (!hexIn) return false;
     if (gState.watering.active) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_ACTIVE);
@@ -1025,6 +1025,20 @@ bool Storage::importConfigHex(const char* hexIn) {
         gState.suspended = false;
         gState.suspended_until = 0;
         LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_EXP_CLR);
+    }
+
+    // Pre-anchor custom_ref_day before persisting cfg so PERSONALIZADO imports with
+    // unset custom_ref_day commit in a single NVS config save ahead of sched_tr.
+    if (resolveLocalDayFn && gState.setup_done &&
+        gState.mode == AppMode::PERSONALIZADO &&
+        gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid) {
+        const ModeSchedule& cs = MODE_SCHEDULES[customMode];
+        if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
+            const uint32_t anchorDay = resolveLocalDayFn();
+            if (anchorDay <= CUSTOM_REF_DAY_MAX) {
+                gState.custom_ref_day = anchorDay;
+            }
+        }
     }
 
     const bool prevSavePending = _savePending;

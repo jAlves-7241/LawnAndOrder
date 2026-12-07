@@ -951,12 +951,26 @@ void Terminal::_cmdImportConfig(char *args) {
         return;
     }
 
-    if (storage.importConfigHex(args)) {
+    auto resolveAnchorDay = []() -> uint32_t {
+        if (!gState.rtc_valid ||
+            gState.now.unix < UNIX_MIN_VALID || gState.now.unix > UNIX_MAX_VALID) {
+            return 0xFFFFFFFFUL;
+        }
+        const DateTime localNow = RTClock::utcToLocal(DateTime(gState.now.unix));
+        const DateTime localDate(localNow.year(), localNow.month(), localNow.day(), 0, 0, 0);
+        return localDate.unixtime() / 86400UL;
+    };
+
+    if (storage.importConfigHex(args, resolveAnchorDay)) {
         // Sucesso na importação - atualizar hora local (caso auto_dst tenha mudado) e agendamento
         if (gState.rtc_valid) {
             rtclock.refreshLocalTime();
         }
-        scheduler.onModeChanged();
+        if (gState.setup_done) {
+            scheduler.onModeChanged();
+        } else {
+            scheduler.refreshNext();
+        }
         // Sincronizar UI com setup_done importado (sair do wizard ou iniciar se setup_done=false)
         ui.syncSetupState();
         Serial.println(TXT_TERM_IMP_OK);
@@ -1033,6 +1047,7 @@ void Terminal::_cmdReboot(char* args) {
     if (!ui.inSetup()) {
         ui.goIdle();
         if (storage.hasPendingSave()) {
+            if (!storage.isReady()) storage.tryReopen();
             storage.save();
         }
     }

@@ -151,8 +151,10 @@ public:
     // Export current state as a 72-character hexadecimal string (v5 CRC-protected)
     void exportConfigHex(char* hexOut, size_t maxLen);
 
-    // Import a 72-character hexadecimal string (v5 CRC-protected), validate strictly and save to NVS
-    bool importConfigHex(const char* hexIn);
+    // Import a 72-character hexadecimal string (v5 CRC-protected), validate strictly and save to NVS.
+    // Optional resolveLocalDayFn provides post-import local day (days since 1970) to pre-anchor
+    // custom_ref_day before persisting cfg (keeping Storage decoupled from RTClock).
+    bool importConfigHex(const char* hexIn, uint32_t (*resolveLocalDayFn)() = nullptr);
 
 private:
     UNIT_TEST_FRIEND

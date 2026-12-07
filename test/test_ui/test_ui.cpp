@@ -186,10 +186,13 @@ static void test_ui_setup_wizard_skip_mode_advances_to_zones_not_complete(void) 
     TEST_ASSERT_EQUAL(SetupStep::ZONE_CONFIG, testUi.getSetupStep());
     TEST_ASSERT_EQUAL(MenuID::SETUP_ZONES, testUi.getScreenMenu()._mid);
 
-    // 5. Selecting "Save & Finish" (setup_advance) on SETUP_ZONES shows Setup Complete screen, click enters Idle
+    // 5. Selecting "Save & Finish" (setup_advance) on SETUP_ZONES commits setup immediately,
+    //    shows Setup Complete screen, and clicking enters Idle without a duplicate save.
     testUi.dispatchAction("setup_advance");
     TEST_ASSERT_EQUAL(SetupStep::COMPLETE, testUi.getSetupStep());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenSetupWelcome(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_FALSE(testUi.inSetup());
     simulateClick(testUi);
     TEST_ASSERT_TRUE(gState.setup_done);
     TEST_ASSERT_FALSE(testUi.inSetup());
@@ -2400,6 +2403,89 @@ static void test_ui_setup_completion_persists_cfg_before_triggers(void) {
     }
 }
 
+static void test_ui_setup_finish_commits_before_complete_screen_and_defers_triggers_on_cfg_fail(void) {
+    // 1. [H-1] Clicking "Finish >" in SETUP_ZONES persists setup_done + config + activates Scheduler
+    //    BEFORE showing "Config complete! / System ready.", and auto-returns to Idle after 30 s.
+    storage.clear();
+    initAppState();
+    rtclock.begin();
+    const uint32_t nowUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 10, 0)).unixtime();
+    const DateTime nowLoc = RTClock::utcToLocal(DateTime(nowUtc));
+    gState.rtc_valid = true;
+    gState.now = { (uint16_t)nowLoc.year(), (uint8_t)nowLoc.month(), (uint8_t)nowLoc.day(),
+                   (uint8_t)nowLoc.hour(), (uint8_t)nowLoc.minute(), (uint8_t)nowLoc.second(),
+                   (uint8_t)nowLoc.dayOfTheWeek(), nowUtc };
+    gState.setup_done = false;
+    gState.mode = AppMode::MEDIO;
+
+    testUi.begin();
+    testUi._setupStep = SetupStep::ZONE_CONFIG;
+    testUi.goMenu(MenuID::SETUP_ZONES);
+    testUi.flagConfigChanged();
+
+    // Advance from SETUP_ZONES -> SetupStep::COMPLETE ("Finish >")
+    testUi.dispatchAction("setup_advance");
+    TEST_ASSERT_EQUAL(SetupStep::COMPLETE, testUi.getSetupStep());
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenSetupWelcome(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_FALSE(testUi.inSetup());
+    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    TEST_ASSERT_EQUAL_UINT32(1UL, storage._configSeq);
+
+    // Simulated power loss BEFORE user clicks on "System ready." must preserve complete setup
+    {
+        Storage rebootSt;
+        TEST_ASSERT_TRUE(rebootSt.begin());
+        initAppState();
+        TEST_ASSERT_TRUE(rebootSt.load());
+        TEST_ASSERT_TRUE(gState.setup_done);
+        TEST_ASSERT_EQUAL(AppMode::MEDIO, gState.mode);
+    }
+
+    // Walking away for IDLE_TIMEOUT_MS auto-transitions from "System ready." to ScreenIdle
+    advanceMockMillis(IDLE_TIMEOUT_MS + 100UL);
+    testUi.update();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenIdle(), testUi._currentScreen);
+
+    // Also verify immediate click on "System ready." does not trigger a duplicate NVS save
+    gState.setup_done = false;
+    storage.clear();
+    testUi.begin();
+    testUi._setupStep = SetupStep::ZONE_CONFIG;
+    testUi.goMenu(MenuID::SETUP_ZONES);
+    testUi.dispatchAction("setup_advance");
+    TEST_ASSERT_EQUAL_UINT32(1UL, storage._configSeq);
+    simulateClick(testUi);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenIdle(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL_UINT32(1UL, storage._configSeq);
+
+    // 2. [M-8] Failed UI::flagConfigChanged() returns false and Storage defers sched_tr behind cfg
+    gState.mode = AppMode::MEDIO;
+    TEST_ASSERT_TRUE(storage.save());
+    uint32_t prevTr[MAX_SLOTS_PER_MODE] = { 1781500000UL, 0, 0, 0 };
+    storage.saveLastTriggers(prevTr, MAX_SLOTS_PER_MODE);
+
+    gState.mode = AppMode::FRACO;
+    Preferences::writeFail = true;
+    TEST_ASSERT_FALSE(testUi.flagConfigChanged());
+    Preferences::writeFail = false;
+    scheduler.onModeChanged();
+    TEST_ASSERT_TRUE(storage.hasPendingSave());
+    TEST_ASSERT_TRUE(storage.hasPendingTriggersSave());
+
+    // Flash still holds consistent MEDIO + old triggers until cfg commits
+    {
+        Storage rebootSt;
+        TEST_ASSERT_TRUE(rebootSt.begin());
+        initAppState();
+        TEST_ASSERT_TRUE(rebootSt.load());
+        TEST_ASSERT_EQUAL(AppMode::MEDIO, gState.mode);
+        uint32_t loadedTr[MAX_SLOTS_PER_MODE] = {};
+        TEST_ASSERT_TRUE(rebootSt.loadLastTriggers(loadedTr, MAX_SLOTS_PER_MODE));
+        TEST_ASSERT_EQUAL_UINT32(1781500000UL, loadedTr[0]);
+    }
+}
+
 };
 
 void setUp(void) {
@@ -2501,5 +2587,6 @@ int main(void) {
     RUN_UT(test_ui_display_off_fault_recovery_and_noop_edits_preserve_backoff);
     RUN_UT(test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards);
     RUN_UT(test_ui_setup_completion_persists_cfg_before_triggers);
+    RUN_UT(test_ui_setup_finish_commits_before_complete_screen_and_defers_triggers_on_cfg_fail);
     return UNITY_END();
 }

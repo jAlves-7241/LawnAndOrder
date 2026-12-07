@@ -33,10 +33,11 @@ public:
     void setInSetup(bool val) { _inSetup = val; }
     SetupStep getSetupStep() const { return _setupStep; }
     void advanceSetup();
+    void completeSetup();
     void syncSetupState();
     void refreshClockEditors();
 
-    void flagConfigChanged();
+    bool flagConfigChanged();
     bool executeConfirmed(const char* tag);
     void dispatchAction(const char* action);
 

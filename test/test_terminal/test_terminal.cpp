@@ -1453,6 +1453,111 @@ static void test_terminal_reboot_active_notice_and_log_clears_tail_dirty(void) {
     TEST_ASSERT_TRUE(Serial.outputBuffer.find("\033[K") == std::string::npos);
 }
 
+static void test_terminal_import_config_setup_done_guard_and_preanchors_custom_ref_day(void) {
+    // 1. [H-7A] Importing a config with setup_done=false must NOT write KEY_SCHED_TR to NVS
+    storage.clear();
+    initAppState();
+    rtclock.begin();
+    const uint32_t nowUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 10, 0)).unixtime();
+    const DateTime nowLoc = RTClock::utcToLocal(DateTime(nowUtc));
+    gState.rtc_valid = true;
+    gState.now = { (uint16_t)nowLoc.year(), (uint8_t)nowLoc.month(), (uint8_t)nowLoc.day(),
+                   (uint8_t)nowLoc.hour(), (uint8_t)nowLoc.minute(), (uint8_t)nowLoc.second(),
+                   (uint8_t)nowLoc.dayOfTheWeek(), nowUtc };
+    gState.setup_done = false;
+    gState.mode = AppMode::MEDIO; // 08:00 slot within 30 min catch-up window
+    char hexIncomplete[80] = {};
+    storage.exportConfigHex(hexIncomplete, sizeof(hexIncomplete));
+
+    storage.clear();
+    Serial.reset();
+    std::string cmd = std::string("import_config ") + hexIncomplete + "\n";
+    Serial.feedInput(cmd.c_str());
+    while (Serial.available()) terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_IMP_OK) != std::string::npos);
+    uint32_t trLoaded[MAX_SLOTS_PER_MODE] = {};
+    TEST_ASSERT_FALSE(storage.loadLastTriggers(trLoaded, MAX_SLOTS_PER_MODE));
+
+    // 2. [H-7B] Importing setup_done=true PERSONALIZADO with unset custom_ref_day pre-anchors
+    //    custom_ref_day BEFORE cfg save (single NVS config write ahead of sched_tr).
+    storage.clear();
+    initAppState();
+    gState.rtc_valid = true;
+    gState.now = { (uint16_t)nowLoc.year(), (uint8_t)nowLoc.month(), (uint8_t)nowLoc.day(),
+                   (uint8_t)nowLoc.hour(), (uint8_t)nowLoc.minute(), (uint8_t)nowLoc.second(),
+                   (uint8_t)nowLoc.dayOfTheWeek(), nowUtc };
+    gState.setup_done = true;
+    gState.mode = AppMode::PERSONALIZADO;
+    gState.custom_ref_day = 0xFFFFFFFFUL;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::EVERY_X_DAYS;
+    cs.interval_days = 2;
+    cs.slot_count = 1;
+    cs.slots[0] = { 8, 0 };
+    char hexCustom[80] = {};
+    storage.exportConfigHex(hexCustom, sizeof(hexCustom));
+
+    storage.clear();
+    initAppState();
+    gState.rtc_valid = true;
+    gState.now = { (uint16_t)nowLoc.year(), (uint8_t)nowLoc.month(), (uint8_t)nowLoc.day(),
+                   (uint8_t)nowLoc.hour(), (uint8_t)nowLoc.minute(), (uint8_t)nowLoc.second(),
+                   (uint8_t)nowLoc.dayOfTheWeek(), nowUtc };
+
+    // Only allow 1st putBytes (cfg); sched_tr fails, proving cfg+anchored ref_day committed first in 1 write
+    Preferences::writeFailAfter = 1;
+    Serial.reset();
+    cmd = std::string("import_config ") + hexCustom + "\n";
+    Serial.feedInput(cmd.c_str());
+    while (Serial.available()) terminal.update();
+    Preferences::writeFailAfter = -1;
+
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_IMP_OK) != std::string::npos);
+    TEST_ASSERT_NOT_EQUAL(0xFFFFFFFFUL, gState.custom_ref_day);
+    TEST_ASSERT_EQUAL_UINT32(1UL, storage._configSeq);
+    const uint32_t expectedRefDay = gState.custom_ref_day;
+    {
+        Storage rebootSt;
+        TEST_ASSERT_TRUE(rebootSt.begin());
+        initAppState();
+        TEST_ASSERT_TRUE(rebootSt.load());
+        TEST_ASSERT_TRUE(gState.setup_done);
+        TEST_ASSERT_EQUAL(AppMode::PERSONALIZADO, gState.mode);
+        TEST_ASSERT_EQUAL_UINT32(expectedRefDay, gState.custom_ref_day);
+    }
+
+    // 3. [M-1 via Terminal reboot] Rebooting during an active TEST run still flushes stale KEY_RECV
+    storage.clear();
+    initAppState();
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.now = { (uint16_t)nowLoc.year(), (uint8_t)nowLoc.month(), (uint8_t)nowLoc.day(),
+                   (uint8_t)nowLoc.hour(), (uint8_t)nowLoc.minute(), (uint8_t)nowLoc.second(),
+                   (uint8_t)nowLoc.dayOfTheWeek(), nowUtc };
+    gState.zones[0] = { "Entrada", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+    TEST_ASSERT_TRUE(storage.save());
+
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    Preferences::writeFail = true;
+    wateringCtrl.stop();
+    Preferences::writeFail = false;
+    TEST_ASSERT_TRUE(wateringCtrl.hasPendingRecoveryClear());
+
+    TEST_ASSERT_TRUE(wateringCtrl.startTest(0));
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_FALSE(wateringCtrl.hasPendingRecoveryClear());
+    RecoveryState postRebootRec = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(postRebootRec));
+    TEST_ASSERT_FALSE(postRebootRec.active);
+}
+
 };
 
 int main(void) {
@@ -1500,5 +1605,6 @@ int main(void) {
     RUN_UT(test_terminal_no_arg_commands_reject_trailing_arguments);
     RUN_UT(test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard);
     RUN_UT(test_terminal_reboot_active_notice_and_log_clears_tail_dirty);
+    RUN_UT(test_terminal_import_config_setup_done_guard_and_preanchors_custom_ref_day);
     return UNITY_END();
 }
