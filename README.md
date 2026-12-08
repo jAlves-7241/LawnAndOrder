@@ -134,14 +134,14 @@ pio device monitor
 Host-native unit test suite executed via PlatformIO and Unity:
 
 ```bash
-# Execute fast unit suites (308 tests across 11 suites)
+# Execute fast unit suites (322 tests across 11 suites)
 pio test -e native
 
 # Execute longevity soak & wraparound suite last, only if unit tests pass (compiled with -O2, 13 tests)
 pio test -e native && pio test -e native_soak
 
-# Measure gcov line/function coverage across native unit suites
-PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov" pio test -e native && python3 test/coverage.py
+# Measure gcov line/branch/function coverage across native unit suites
+rm -rf .pio/build/native && PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov" pio test -e native && python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
 
 # Filter by module (e.g. scheduler, watering, terminal, ui, soak)
 pio test -e native -f test_scheduler

@@ -50,13 +50,13 @@ test/
 
 | Mock File | Implemented Functionality | State Reset Mechanism |
 |---|---|---|
-| `Arduino.h` | <ul><li>Time tracking: `millis()`, `micros()`, `delay()`, `delayMicroseconds()`, `setMockMillis()`, `advanceMockMillis()`, `setMockMicros()`, `advanceMockMicros()`</li><li>GPIO: Pin array `_mock_gpio[64]`, `pinMode()` (`OUTPUT`, `INPUT`, `INPUT_PULLUP`, `OUTPUT_OPEN_DRAIN`, `PULLUP`), `digitalWrite()`, `digitalRead()`, external stuck-LOW bus simulation (`_mock_gpio_ext_low`), plus ESP32 Core 3.x `periman` guard & active-LOW/HIGH glitch tracking (`_mock_enforce_periman`, `_mock_gpio_configured`, `_mock_gpio_glitch_low`, `_mock_gpio_glitch_high`)</li><li>Stream I/O: `MockSerial Serial` with input/output string buffers, `setRxBufferSize()`, compile-time format-checked `printf()`, chunked `read()`, buffer bounds checking</li><li>Interrupts: `digitalPinToInterrupt()`, `attachInterrupt()`, `detachInterrupt()` with pin/mode/ISR tracking (`_mock_isr_attached`, `_mock_isr_mode`, `_mock_isr_fn`), `FALLING`, `RISING`, `CHANGE`</li><li>Utilities: `strlcpy()`, `pgm_read_byte_near()`, `min()`, `max()`, `constrain()`, `abs()`, `String` adapter with indexing and slicing</li><li>Hardware stubs: `IRAM_ATTR`, `EspClass ESP` with `restart()` tracking and `reset()`</li><li>Critical sections: `portMUX_TYPE`, `portENTER_CRITICAL()`, `portEXIT_CRITICAL()`</li></ul> | `_mock_millis = 1000`<br>`_mock_micros = 1000000`<br>`memset(_mock_gpio, HIGH, 64)`<br>`Serial.reset()`<br>`ESP.reset()` |
-| `RTClib.h` | <ul><li>Pure algorithmic `DateTime` and `TimeSpan` matching Adafruit RTClib interface</li><li>Leap year determination, days-in-month calculations, day-of-week calculation</li><li>Arithmetic operators (`+`, `-`, `<`, `==`)</li><li>Configurable `RTC_DS3231` (`mockPresent`, `mockLostPower`, `mockI2cReadFail`, `mockAdjustFail`, `mockRawOverride`/`mockRawStatus`/`mockRawTime`, `adjust()`, `now()`, `resetMock()`) wired to DS3231 I2C register emulation on `Wire`</li></ul> | `resetMock()` / `RTClock()` |
-| `Preferences.h` | <ul><li>In-memory NVS key-value store: `std::map<std::string, std::map<std::string, std::vector<uint8_t>>>`</li><li>Binary blob access matching ESP32 Arduino semantics: `getBytesLength()`, `getBytes()` (returns `0` when stored length `> maxLen`), `putBytes()` (rejects `len == 0`)</li><li>Type-specific access: `getUShort()`, `putUShort()`, `getUInt()`, `putUInt()`, `getBool()`, `putBool()`</li><li>Namespace management & fault injection: `begin()` (rejects duplicate open), `end()`, `clear()`, `beginFail`, `writeFail`, `writeFailAfter`</li></ul> | `Preferences::resetStorage()` |
-| `FS.h` / `LittleFS.h` | <ul><li>In-memory file table: `std::map<std::string, std::string>` with `generation` tracking across format/reset</li><li>Stream operations: `seek()` (`SeekSet`, `SeekCur`, `SeekEnd`), `read()` (single-byte & buffer, honoring `readFail` and `readFailAfter`), `println()`, `flush()`, `available()`, `size()`</li><li>Filesystem operations: `open()`, `remove()`, `rename()`, `exists()`, `begin(formatOnFail)`, `format()`, `end()`, plus `mountFail`, `writeFail`, `partialWriteFail`, `readFail`, `readFailAfter`, `formatFail`, `postFormatMountFail`, `removeFail`, `removeFailPath`, `openFailPath`, `renameFail`, `maxTotalBytes`, and `bufferedSize` (pre-flush `VFSFileImpl::size()` emulation)</li></ul> | `LittleFS.reset()` |
-| `Wire.h` | <ul><li>I2C address detection simulation via `detectedAddresses` vector plus multi-slave register-transaction map (`setSlaveHandlers`, `write()`, `requestFrom()`, `read()`) powering real DS3231 raw BCD and vendored `LiquidCrystal_I2C` PCF8574 tests without `#ifdef UNIT_TEST` in `src/`</li><li>`begin()`, `begin(int, int)` (tracked via `beginCalls` / `initialized`), `end()`, `setTimeOut()` (recorded in `lastTimeoutMs`), `beginTransmission()`, `endTransmission()` return codes</li><li>Bus address reset: `reset()`</li></ul> | `Wire.reset()` (via `resetAllTestMocks()`) |
+| `Arduino.h` | <ul><li>Time tracking: `millis()`, `micros()`, `delay()`, `delayMicroseconds()` (carries accumulated sub-ms µs into `millis()` via `_mock_us_carry`), `setMockMillis()`, `advanceMockMillis()`, `setMockMicros()`, `advanceMockMicros()`</li><li>GPIO: Pin array `_mock_gpio[64]`, `pinMode()` (`OUTPUT`, `INPUT`, `INPUT_PULLUP`, `OUTPUT_OPEN_DRAIN`, `PULLUP`), `digitalWrite()`, `digitalRead()`, external stuck-LOW bus simulation (`_mock_gpio_ext_low`), plus ESP32 Core 3.x `periman` guard & active-LOW/HIGH glitch tracking (`_mock_enforce_periman`, `_mock_gpio_configured`, `_mock_gpio_glitch_low`, `_mock_gpio_glitch_high`)</li><li>Stream I/O: `MockSerial Serial` with input/output string buffers, `setRxBufferSize()`, compile-time format-checked `printf()`, chunked `read()`, buffer bounds checking</li><li>Interrupts: `digitalPinToInterrupt()`, `attachInterrupt()`, `detachInterrupt()` with pin/mode/ISR tracking (`_mock_isr_attached`, `_mock_isr_mode`, `_mock_isr_fn`), `FALLING`, `RISING`, `CHANGE`</li><li>Utilities: `strlcpy()`, `pgm_read_byte_near()`, `min()`, `max()`, `constrain()`, `abs()`, `String` adapter with indexing and slicing</li><li>Hardware stubs: `IRAM_ATTR`, `EspClass ESP` with `restart()` tracking and `reset()`</li><li>Critical sections: `portMUX_TYPE`, `portENTER_CRITICAL()`, `portEXIT_CRITICAL()`</li></ul> | `_mock_millis = 1000`<br>`_mock_micros = 1000000`<br>`_mock_us_carry = 0`<br>`memset(_mock_gpio, HIGH, 64)`<br>`Serial.reset()`<br>`ESP.reset()` |
+| `RTClib.h` | <ul><li>Pure algorithmic `DateTime` and `TimeSpan` matching Adafruit RTClib interface</li><li>Leap year determination, days-in-month calculations, day-of-week calculation</li><li>Arithmetic operators (`+`, `-`, `<`, `==`)</li><li>Configurable `RTC_DS3231` (`mockPresent`, `mockLostPower`, `mockI2cReadFail`, `mockAdjustFail`, `mockControlReg`, `mockRawOverride`/`mockRawStatus`/`mockRawTime`, `begin()` probing `0x68` via `Wire`, `adjust()`, `advanceHardwareClock()` preserving OSF, `now()`, `reregisterActive()`, `resetMock()`) wired to DS3231 I2C register emulation on `Wire`</li></ul> | `resetMock()` / `RTClock()` |
+| `Preferences.h` | <ul><li>In-memory NVS key-value store: `std::map<std::string, std::map<std::string, std::vector<uint8_t>>>`</li><li>Binary blob access matching ESP32 Arduino semantics: `isKey()`, `getBytesLength()`, `getBytes()` (returns `0` when stored length `> maxLen`), `putBytes()` (rejects `len == 0`)</li><li>Type-specific access: `getUShort()`, `putUShort()`, `getUInt()`, `putUInt()`, `getBool()`, `putBool()`</li><li>Namespace management & fault injection: `begin()` (rejects duplicate open; `readOnly = true` fails on uncreated namespace like `ESP_ERR_NVS_NOT_FOUND`), `end()`, `clear()`, `beginFail`, `writeFail`, `writeFailAfter`, `mockZeroBytesLength`</li></ul> | `Preferences::resetStorage()` |
+| `FS.h` / `LittleFS.h` | <ul><li>In-memory file table: `std::map<std::string, std::string>` with `generation` tracking across format/reset and refcounted open-handle tracking (`openFileCount`, `maxOpenFiles = 5`, asserted `== 0` in `tearDown()`)</li><li>Stream operations: `seek()` (`SeekSet`, `SeekCur`, `SeekEnd`), `read()` (single-byte & Core 3.x `size_t` buffer returning `0` on I/O error, honoring `readFail` and `readFailAfter`), `println()`, `flush()`, `available()`, `size()`</li><li>Filesystem operations: `open()`, `remove()`, `rename()`, `exists()`, `begin(formatOnFail)`, `format()`, `end()`, plus `mountFail`, `writeFail`, `partialWriteFail`, `readFail`, `readFailAfter`, `formatFail`, `postFormatMountFail`, `removeFail`, `removeFailPath`, `openFailPath`, `renameFail`, `maxTotalBytes`, and `bufferedSize = true` default (pre-flush `VFSFileImpl::size()` emulation)</li></ul> | `LittleFS.reset()` |
+| `Wire.h` | <ul><li>I2C address detection simulation via `detectedAddresses` vector plus multi-slave register-transaction map (`setSlaveHandlers`, 0-byte presence probe dispatch, `write()`, `requestFrom()`, `read()`) powering real DS3231 raw BCD and vendored `LiquidCrystal_I2C` PCF8574 tests without `#ifdef UNIT_TEST` in `src/`</li><li>`begin()`, `begin(int, int)` (tracked via `beginCalls` / `initialized` / `enforceInitialized`), `end()`, `setTimeOut()` (recorded in `lastTimeoutMs`), `beginTransmission()`, `endTransmission()` return codes</li><li>Bus & slave reset: `reset()` (clears `_slaves`; `resetAllTestMocks()` re-registers active `RTC_DS3231`)</li></ul> | `Wire.reset()` (via `resetAllTestMocks()`) |
 | `Print.h` | <ul><li>Minimal Arduino `Print` base class mock (`write(uint8_t)`, `write(const uint8_t*, size_t)` with Arduino-ESP32 short-circuit break on `0`, `print()`) enabling native compilation of `lib/LiquidCrystal_I2C`</li></ul> | Stateless |
-| `LiquidCrystal_I2C.h` | <ul><li>20×4 character grid buffer (`screen[4][21]`, `getRow()`) with cursor clamping and `size_t print()`</li><li>Fault injection (`mockI2cError`, `lastError()`, `clearError()` across prints, `clear()`, `backlight()`, `noBacklight()`, `display()`, `noDisplay()`) and wire-init tracking (`init(bool)`, `initWireCalls`)</li><li>Call counters (`printCalls`, `clearCalls`) and state flags (`backlightState`, `displayState`)</li></ul> | `Display()` / `clear()` |
+| `LiquidCrystal_I2C.h` | <ul><li>20×4 character grid buffer (`screen[4][21]`, `getRow()`) with `_cols - 1` cursor clamping, `Wire.enforceInitialized` bus checks, and `#ifndef LiquidCrystal_I2C_h` guard allowing coexistence with real vendored `lib/LiquidCrystal_I2C` in `test_lcd`</li><li>Fault injection (`mockI2cError`, `lastError()`, `clearError()` across prints, `clear()`, `backlight()`, `noBacklight()`, `display()`, `noDisplay()`) and wire-init tracking (`init(bool)`, `initWireCalls`)</li><li>Call counters (`printCalls`, `clearCalls`) and state flags (`backlightState`, `displayState`)</li></ul> | `Display()` / `clear()` |
 | `esp_task_wdt.h` | <ul><li>Stateful WDT stubs: `esp_task_wdt_reset()`, `esp_task_wdt_add()`, `esp_task_wdt_delete()` tracking `_mock_wdt_delete_calls`, `_mock_wdt_add_calls`, `_mock_wdt_reset_calls`, `_mock_wdt_reset_while_paused`, and `_mock_wdt_paused`</li></ul> | Reset in `resetAllTestMocks()` |
 | `esp_timer.h` | <ul><li>64-bit monotonic microsecond timer stub: `esp_timer_get_time()` backed by `_mock_esp_timer_us` (advanced in lockstep by `delay()`, `delayMicroseconds()`, `advanceMockMillis()`, and `advanceMockMicros()`, surviving 32-bit `millis()` wraparound)</li></ul> | `_mock_esp_timer_us = 1000000LL` (via `resetAllTestMocks()`) |
 | `driver/gpio.h`, `hal/gpio_ll.h`, `soc/gpio_struct.h` | <ul><li>ESP-IDF GPIO shims: `gpio_get_level()`, `gpio_set_level()` (pre-loads output latch directly before `pinMode()`), and IRAM-safe `gpio_ll_get_level(&GPIO, pin)` backed by `_mock_gpio`</li></ul> | Tied to `_mock_gpio` |
@@ -79,10 +79,11 @@ test/
 
 ### `test_lcd`
 * `test_lcd_init_fast_abort_on_nack_and_wire_begin_control`: Compiles the real vendored `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` against `Wire` slave handlers and verifies NACK fast-abort completes with zero `delay()`/`delayMicroseconds()` stalls, `init()`/`init(false)`/`oled_init()` never re-initialize `Wire`, and `init(true)` invokes `Wire.begin()` once.
-* `test_lcd_init_4bit_sequence_commands_and_backlight_flag`: Reconstructs every 4-bit HD44780 nibble latched on `En` transitions to verify the exact reset/init sequence (`0x30`, `0x30`, `0x30`, `0x20`, FunctionSet, DisplayOn, Clear, EntryMode, Home), DDRAM cursor addressing, text writes (`Rs=1`, `Rw=0`), and `LCD_BACKLIGHT` bit preservation across `backlight()`/`noBacklight()`.
+* `test_lcd_init_4bit_sequence_commands_and_backlight_flag`: Reconstructs every 4-bit HD44780 nibble latched on `En` transitions to verify the exact HD44780 Figure 24 reset/init sequence (`0x30`, `0x30`, `0x30`, `0x20`, FunctionSet `0x28`, DisplayOff `0x08`, Clear `0x01`, EntryMode `0x06`, DisplayOn `0x0C`), DDRAM cursor addressing, text writes (`Rs=1`, `Rw=0`), and `LCD_BACKLIGHT` bit preservation across `backlight()`/`noBacklight()`.
 * `test_lcd_mid_print_i2c_error_short_circuits_and_clear_error`: Injects an I2C failure mid-`print()` and verifies Arduino `Print` short-circuits immediately with zero extra I2C transactions for remaining characters, latches `lastError()`, and resumes cleanly after `clearError()`.
 * `test_lcd_set_cursor_bounds_uninitialized_guard_and_create_char`: Verifies pre-`init()` (`_numlines == 0`) `setCursor()` safety, out-of-range row clamping to row 3 (`0x54`), RAM + `PROGMEM` `createChar()` CGRAM writes, and `init(false, false)` dark initialization (`LCD_DISPLAYOFF` without transient pixel flash).
 * `test_lcd_state_rollback_on_i2c_error_preserves_backlight_and_display`: Verifies failed `noBacklight()`, `backlight()`, and `noDisplay()` I2C transfers roll back `_backlightval`/`_displaycontrol` so subsequent prints/commands after bus recovery preserve the real hardware state.
+* `test_display_real_lcd_wire_integration_delta_fault_and_recover`: Compiles real `src/Display.cpp` against real vendored `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` over `Wire` (`Wire.enforceInitialized = true`), verifying byte-level HD44780 DDRAM framing, zero-TX identical-frame dedup, character-span partial row deltas, 3-error recovery callback threshold, full 4-bit `recover()` shadow flush, and `backlightOff()`/`displayOff()` bit encoding.
 
 ### `test_rtclock`
 * `test_eu_dst_winter_and_summer_months`: Tests DST state classification across non-boundary months.
@@ -110,6 +111,7 @@ test/
 * `test_rtclock_software_clock_clamps_at_2099_max_valid`: Verifies `_incrementSoftwareClock()` advances normally up to `UNIX_MAX_VALID` (2099-12-31 23:59:59 UTC) and clamps cleanly without overflowing past 2099.
 * `test_rtclock_fallback_placeholder_respects_timezone_offset`: Verifies all cold-boot `!wasValid` fallback paths (missing RTC, OSF out-of-range, `!readOk`, invalid non-OSF date) immediately align `gState.now` to `TIMEZONE_OFFSET`, while repeated `begin()` during I2C recovery preserves elapsed software-clock uptime.
 * `test_rtclock_osf_out_of_range_bcd_begin_fallthrough_and_local_to_utc_clamp`: Verifies valid-BCD out-of-range fields under OSF report chip-present + `batteryLow`, invalid `prevTime` under OSF does not fall through to `commitUtc()`, and `localToUtc()` / `refreshLocalTime()` clamp epoch-zero and `UNIX_MAX_VALID` bounds.
+* `test_rtclock_p2_recovery_throttle_eosc_clear_and_dst_pass2_disambiguation`: Verifies `RTClock::onRecoveryThrottled()` preserves `_found` and retries bus recovery after the 10 s throttle, `_adjustAndVerify()` clears DS3231 `/EOSC` (`0x0E` bit 7) via checked `Wire` transactions, and `RTClock::set()` disambiguates EU DST fall-back Pass 2 against `oldUnixUTC`.
 
 ### `test_scheduler`
 * `test_scheduler_medio_next_slot`: Slot selection for 2-slot daily schedule across morning, midday, and night rollovers.
@@ -150,6 +152,7 @@ test/
 * `test_scheduler_cross_midnight_dup_and_dst_mid_hour_suspension_expiry`: Verifies cross-midnight `_isSlotDup()` checks on `dayOffset == 1`, DST fall-back mid-hour suspension expiry suppressing Pass-1 boot catch-up while still allowing Pass 2 to fire, and no NVS `sched_tr` writes on clock set while `!setup_done`.
 * `test_scheduler_dst_fallback_pass2_catchup_after_outage_and_custom_ref_midnight`: Verifies Pass-2 boot catch-up after an outage spanning DST fall-back suspension expiry and `custom_ref_day` midnight anchoring across `EVERY_X_DAYS` schedules.
 * `test_scheduler_compute_next_custom_1day_dup_skip_cycle_expired_and_collisions`: Verifies `computeNext()` skips duplicate 1-day custom slots across midnight, `isCycleExpired()` guards, and consecutive collision handling.
+* `test_scheduler_p2_dst_suppression_persists_catchup_stamping_and_sentinel`: Verifies persisted DST Pass-1 suppressions (`sched_sup`) survive reboot without firing Pass 1 or blocking Pass 2, direct `AUTO` fires stamp earlier catch-up window slots, `{0xFF, 0xFF}` `_lastTriggerSlot` sentinel avoids midnight `{0, 0}` collisions, and post-suspension hotplug catch-up / collision abandonment stamping hold.
 
 ### `test_storage`
 * `test_storage_export_hex_length_and_format`: Verifies exported string length equals `sizeof(AppConfigBlob) * 2` (72 hex chars for NVS v5 + CRC16) with valid uppercase hexadecimal representation.
@@ -179,6 +182,8 @@ test/
 * `test_storage_triggers_retry_exponential_backoff_and_flush`: Verifies failed `sched_tr` writes retry with exponential backoff in `Storage::update()` and flush immediately via `flushPendingTriggers()`.
 * `test_storage_unopened_nvs_surfaces_persistent_save_error`: Verifies unopened NVS (`!_ready`) immediately surfaces `hasPersistentSaveError()` and retries reopening the namespace on backoff.
 * `test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_history`: Verifies deferred NVS reopen avoids `uint32_t` backoff underflow when flash ops advance `millis()`, seeds `_configSeq` from existing flash slots, and fails closed on history cache queries when NVS is unopened.
+* `test_storage_p1_triggers_deferred_behind_cfg_and_nvs_reopen`: Verifies `saveLastTriggers()` defers flash writes while `_savePending` is true (preserving `cfg`-before-`sched_tr` ordering) and `tryReopen()` recovers NVS handles from `!_ready`.
+* `test_storage_p2_has_history_fail_closed_and_n1_migration_upgrade`: Verifies `hasHistoryData()` fails closed via `isKey(KEY_HBLOB)` when `getBytesLength()` returns `0`, and N-1 schema migration handles envelope size collisions and upgrades flash slots cleanly.
 
 ### `test_history`
 * `test_history_entry_to_line_format`: Validates ISO 8601 formatting (`YYYY-MM-DDTHH:MM,<trigger>,d0,d1,d2,d3`) across `AUTO` ('A'), `MANUAL` ('M'), and `CUSTOM` ('C') triggers.
@@ -218,6 +223,8 @@ test/
 * `test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_export_and_rot_backoff`: Verifies `>8` pending entry dedup via `prevValidPend`, RAM cache resync after corrupt-line scrubbing, canonical CSV export formatting, rotation failure backoff, and zeroing RAM state when forced-clear `format()` fails.
 * `test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_closed_nvs`: Verifies `clear(true)` on an unready FS still wipes/reformats mountable LittleFS and handles fail-closed unopened NVS safely.
 * `test_history_mounted_format_nvs_clear_early_rot_backoff_and_valid_line_count`: Verifies mounted `clear(true, true)` clears NVS `hblob` when `format()` succeeds but post-format `begin(false)` fails (while preserving `hblob` if `format()` fails), early `_rotateAndAppend()` open failures arm rotation backoff, and `_countLines()` counts only `_lineToEntry()`-valid records.
+* `test_history_p1_rejects_torn_csv_and_prevents_hblob_poisoning`: Verifies `_lineToEntry()` strictly rejects torn/truncated CSV rows and negative/out-of-range durations, and single-pass `_rebuildIndexFromDisk()` refuses to poison NVS `hblob` on transient read errors.
+* `test_history_p2_pending_unlink_truncate_and_over8_partial_replay_dedup`: Verifies failed `/hist_pend.txt` unlink truncates the journal (`"w"`) to prevent stale replay and `>8` pending entry partial-replay deduplication scans from the latest matched tail line.
 
 ### `test_terminal`
 * `test_terminal_help_command`: Help menu formatting and command presence.
@@ -263,6 +270,8 @@ test/
 * `test_terminal_no_arg_commands_reject_trailing_arguments`: Verifies all zero-argument CLI commands reject unexpected trailing arguments with `TXT_TERM_ERR_NO_ARGS`.
 * `test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard`: Verifies post-export input drain resets `_lastWasCr` cleanly and `set_time` respects `!setup_done` scheduler guards.
 * `test_terminal_reboot_active_notice_and_log_clears_tail_dirty`: Verifies `reboot` emits `TXT_TERM_REBOOT_ACTIVE` only when an active cycle has persisted recovery state (omitted for `TEST`), and `terminalAwareLog()` clears `_tailDirty` after redrawing a mid-line buffer.
+* `test_terminal_p1_import_setup_guard_and_custom_anchor_order`: Verifies `import_config` pre-anchors `custom_ref_day` before saving `cfg` and skips `scheduler.onModeChanged()` when `setup_done == false`.
+* `test_terminal_p2_tab_input_and_single_command_per_tick_cap`: Verifies `'\t'` maps to `' '` in `_insertChar()` and `Terminal::update()` dispatches at most 1 command per tick while swallowing CRLF cleanly.
 
 ### `test_ui`
 * `test_display_delta_rows_and_nullptr_preservation_across_refresh`: Verifies shadow-buffer delta writes, `nullptr` row preservation across `recover()` and 60s full refreshes, and absence of `0xFF` corruption bytes.
@@ -303,6 +312,8 @@ test/
 * `test_ui_display_off_fault_recovery_and_noop_edits_preserve_backoff`: Verifies display-off I2C fault recovery and that no-op edits preserve NVS retry backoff.
 * `test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards`: Verifies DST Pass-2 `cancel_susp`, single-write `PERSONALIZADO` anchoring and config-before-trigger persistence order on mode switch, active-watering menu guards, `MENU_WRAP_AROUND` boundaries, and `ScreenDateEdit` year clamping.
 * `test_ui_setup_completion_persists_cfg_before_triggers`: Verifies Setup Wizard completion pre-anchors `custom_ref_day` and persists `setup_done` + mode config to NVS before `scheduler.onModeChanged()` writes `sched_tr`.
+* `test_ui_setup_finish_commits_before_complete_screen_and_defers_triggers_on_cfg_fail`: Verifies selecting `"Finish >"` in `SETUP_ZONES` commits `setup_done`, `storage.save()`, and `scheduler.onModeChanged()` immediately before showing the informational completion screen (and defers `sched_tr` if `cfg` save fails).
+* `test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_evicts_menus`: Verifies unchanged `ScreenDateEdit`/`ScreenTimeEdit` clicks exit without rewriting RTC or wiping DST guards, and background auto-watering immediately evicts manual/custom/test menus.
 
 ### `test_watering`
 * `test_watering_general_builds_queue_and_skips_disabled`: Queue compilation validating that disabled zones and zones with `duration_min == 0` are excluded.
@@ -334,6 +345,7 @@ test/
 * `test_watering_max_retry_abort_stamps_auto_slot_and_wait_overhead_safety_gap`: Verifies `MAX_RECOVERY_RETRIES` abort stamps the elapsed `AUTO` slot against boot catch-up and includes inter-zone wait + relay deadtime in `SAFETY_GAP_SEC` checks.
 * `test_watering_completed_cycle_with_failed_nvs_clear_does_not_rewater_on_reboot`: Verifies `_finishCycle()` clears `KEY_RECV` before slow LittleFS writes and `begin()` refuses to re-water or duplicate history if an already-recorded cycle had a failed NVS clear before reboot.
 * `test_watering_stop_respects_effective_zone_cap`: Verifies `stop()` bounds partial zone runtime against `_effectiveZoneDurationMs()` even if `_zoneDurationMs` exceeds the 20-min hard cap.
+* `test_watering_p1_reboot_clear_during_test_retry_fail_suppresses_catchup_and_nvs_reopen`: Verifies `flushPendingRecoveryClear()` clears stale `KEY_RECV` during `TEST`/no-RTC runs, failed `retry_count++` NVS persistence suppresses `AUTO` catch-up, and `Storage::update()` reopens NVS when recovery clear is pending.
 
 ### `test_system`
 * `test_init_relay_pins_safe_core3_periman`: Exercises real `SystemBoot::initRelayPinsSafe()` under simulated ESP32 Core 3.x `periman` reset state with zero active-polarity boot glitches.
@@ -344,6 +356,7 @@ test/
 * `test_clear_i2c_bus_stuck_sda_runs_nine_clocks`: Uses external stuck-LOW bus override (`_mock_gpio_ext_low`) to verify `clearI2CBus()` bounds recovery clocks to 9 when SDA/SCL stay permanently LOW, returns `false`, and logs `TXT_LOG_I2C_SDA_STUCK` / `TXT_LOG_I2C_SCL_STUCK`.
 * `test_clear_i2c_bus_recovers_mid_read_ds3231_slave`: Simulates a mid-read DS3231 slave (including worst-case alternating `0xAA`) shifting out `0` bits on STOP's falling SCL edge and verifies `clearI2CBus()` clocks until SDA releases and completes STOP.
 * `test_boot_power_outage_across_suspension_expiry_suppresses_slot_and_allows_manual_resume`: Verifies full `bootSystem()` outage recovery across suspension expiry suppresses the elapsed slot while allowing an interrupted `MANUAL` cycle to resume.
+* `test_terminal_real_ui_integration_set_time_import_and_clear_history`: Exercises real `Terminal` <-> real `UI` integration (`import_config` exiting Setup Wizard to `ScreenIdle`, `set_time` live-refreshing open `ScreenDateEdit`/`ScreenTimeEdit`, `clear_history` returning `UI` to `ScreenIdle`, `stop` halting watering), plus `Preferences::begin(ns, true)` and `LittleFS.maxOpenFiles` mock fidelity checks.
 
 ### `test_soak`
 * `test_wraparound_49_day_millis_all_subsystems`: Sets `millis()`/`micros()` near `0xFFFFFFFF` (`49.7` days) and verifies overflow-safe subtraction across `Encoder` 4-state Gray-code quadrature, 100 ms `millis()` idle detent resync, and button debounce, `RTClock` software clock & 30s hardware poll throttle, `Display` 1s `sync()` / 10s–300s backoff / 6h `needsPeriodicRecover()`, `UI` idle timeout / backlight / display-off / wake across a full 32-bit sleep wrap, `Terminal` 30s `clear_history` expiry, and `WateringController` relay dead-time, idle/wait/active EMI pin refresh, inter-zone wait, zone duration, and history logging.
@@ -359,22 +372,23 @@ test/
   * `test_soak_cold_rtc_battery_inhibits_auto_and_defers_history_during_export`
   * `test_soak_transient_rtc_disconnect_preserves_triggers`
   * `test_soak_dst_fallback_mid_cycle_blackout_resumes_without_double_water`
-* `test_soak_120_days_chaotic_blackouts_and_faults`: 120-day deterministic PRNG fault-injection soak injecting random short blackouts across idle/active states, transient DS3231 disconnects with hotplug reconnect, I2C read corruption bursts, transient LCD I2C errors under `BACKLIGHT_TIMEOUT_NEVER`, and concurrent terminal/encoder activity while asserting zero double `AUTO` triggers within `<2h`, valid RTC/history state, and relay safety invariants at every step.
+* `test_soak_120_days_chaotic_blackouts_and_faults`: 120-day deterministic PRNG fault-injection soak injecting random short blackouts across idle/active states, transient DS3231 disconnects with hotplug reconnect, I2C read corruption bursts, genuine mid-run DS3231 OSF (`advanceHardwareClock()` preserving `mockLostPower`), transient NVS (`Preferences::writeFail`) and LittleFS (`LittleFS.writeFail`) write-failure bursts, transient LCD I2C errors under `BACKLIGHT_TIMEOUT_NEVER`, and concurrent terminal + real quadrature ISR (`Encoder::_isr()`) activity while asserting zero double `AUTO` triggers within `<2h`, valid RTC/history state, WDT/handle invariants, and relay safety invariants at every step.
 
 ---
 
 ## 4. Usage & Execution Commands
 
 ```bash
-# Execute fast unit suites (308 test cases across 11 suites; skips test_soak)
+# Execute fast unit suites (322 test cases across 11 suites; skips test_soak)
 pio test -e native
 
 # Execute soak & wraparound suite last, only if the 11 unit suites pass (-O2, 13 test cases)
 pio test -e native && pio test -e native_soak
 
-# Measure real gcov line/function coverage across native unit suites
+# Measure real gcov line/branch/function coverage across native unit suites
+rm -rf .pio/build/native
 PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov" pio test -e native
-python3 test/coverage.py
+python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
 
 # Execute specific test suite
 pio test -e native -f test_encoder
@@ -462,66 +476,66 @@ RUN_UT(test_specific_condition);
 
 ### CI/CD Pipeline (GitHub Actions)
 Continuous integration is defined in `.github/workflows/ci.yml` and executes on every push to active branches (`main`, `master`, `test-suite`, `migration/*`, `hardening/*`) and pull requests:
-* **Job 1 (`test-native`)**: Sets up Python, installs pinned PlatformIO (`6.2.0`), restores package cache, executes all 11 fast unit suites (`-Werror -Wundef -Wformat-security`) in the default configuration (`LANG_UI_PT` + `LANG_SERIAL_EN`), again under AddressSanitizer + UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-omit-frame-pointer -g`), again with alternate flags (`LANG_UI_EN` + `LANG_SERIAL_PT` + `LOG_LEVEL=LVL_DEBUG` + `MENU_WRAP_AROUND=0`), again with active-HIGH relays + `LOG_LEVEL=LVL_NONE` (`-DRELAY_ON=HIGH -DRELAY_OFF=LOW`), verifies `LOG_LEVEL=LVL_ERROR` + `AUTO_DST_DEFAULT=false` (including `test_appstate` and `test_storage`), verifies timezone-sensitive suites under both `-DTIMEZONE_OFFSET=1` and `-DTIMEZONE_OFFSET=-1`, enforces the gcov line coverage gate (`python3 test/coverage.py --min-line-pct 85`), and runs `pio test -e native_soak` across default TZ, ASan+UBSan, `TIMEZONE_OFFSET=+1`, and `TIMEZONE_OFFSET=-1` on an `ubuntu-latest` runner.
-* **Job 2 (`build-esp32`)**: Restores toolchain/platform cache and verifies full embedded firmware compilation (`-Werror -Wformat-security` on `src/` and `-Werror` on vendored `lib/LiquidCrystal_I2C`) across alternate debug flags (`EN` + `PT` + `LVL_DEBUG` + `MENU_WRAP_AROUND=0`), `LOG_LEVEL=LVL_WARN` + `AUTO_DST_DEFAULT=false` + active-HIGH relays, `LOG_LEVEL=LVL_NONE`, and the default release configuration via `pio run -e esp32dev`.
+* **Job 1 (`test-native`)**: Sets up Python, installs pinned PlatformIO (`6.2.0`), restores package cache, executes all 11 fast unit suites (`-Werror -Wundef -Wformat-security`) in the default configuration (`LANG_UI_PT` + `LANG_SERIAL_EN`), again under AddressSanitizer + UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-omit-frame-pointer -g`), again with alternate flags (`LANG_UI_EN` + `LANG_SERIAL_PT` + `LOG_LEVEL=LVL_DEBUG` + `MENU_WRAP_AROUND=0`), again with active-HIGH relays + `LOG_LEVEL=LVL_NONE` (`-DRELAY_ON=HIGH -DRELAY_OFF=LOW`), verifies `LOG_LEVEL=LVL_ERROR` + `AUTO_DST_DEFAULT=false` (including `test_appstate` and `test_storage`), verifies timezone-sensitive suites across `TIMEZONE_OFFSET=+1`, `-1`, `-12`, and `+14`, enforces the gcov line/branch/uncompiled-file coverage gate (`python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp`), and runs `pio test -e native_soak` across default TZ, ASan+UBSan, `TIMEZONE_OFFSET=+1`, `TIMEZONE_OFFSET=-1`, and `AUTO_DST_DEFAULT=false` on an `ubuntu-latest` runner.
+* **Job 2 (`build-esp32`)**: Restores toolchain/platform cache and verifies full embedded firmware compilation (`-Werror -Wformat-security` on `src/` and `-Werror` on vendored `lib/LiquidCrystal_I2C`) across alternate debug flags (`EN` + `PT` + `LVL_DEBUG` + `MENU_WRAP_AROUND=0`), `LOG_LEVEL=LVL_WARN` + `AUTO_DST_DEFAULT=false` + active-HIGH relays, `LOG_LEVEL=LVL_ERROR` + `TIMEZONE_OFFSET=+1` + `LCD_ADDR=0x26`, `LOG_LEVEL=LVL_NONE`, and the default release configuration via `pio run -e esp32dev`.
 
 ---
 
 ## 7. Code Coverage (`gcov`)
 
-Measured across the 11 fast unit suites (`env:native`, 308 tests) with GCC (`--coverage -O0 -lgcov`, default flags `LANG_UI_PT` / `LANG_SERIAL_EN` / `LOG_LEVEL=LVL_INFO`) using `test/coverage.py` (which aggregates the union of executed lines/functions across all compiled `src/` and `lib/` translation units and headers via `gcov --json-format --stdout`):
+Measured across the 11 fast unit suites (`env:native`, 322 tests) with GCC (`--coverage -O0 -lgcov`, default flags `LANG_UI_PT` / `LANG_SERIAL_EN` / `LOG_LEVEL=LVL_INFO`) using `test/coverage.py` (which aggregates the union of executed lines, non-throw branches, and functions across all compiled `src/` and `lib/` translation units and headers via `gcov -b --json-format --stdout` and fails on unexpected uncompiled production sources):
 
 ```bash
 # Linux / macOS:
 rm -rf .pio/build/native
 PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov" pio test -e native
-python3 test/coverage.py --min-line-pct 85
+python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
 
 # Windows PowerShell:
 Remove-Item -Recurse -Force .pio\build\native -ErrorAction SilentlyContinue
 $env:PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov"; pio test -e native
-python test/coverage.py --min-line-pct 85
+python test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
 ```
 
-| File | Lines | Line % | Functions | Func % |
-|---|---:|---:|---:|---:|
-| `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` | 163 / 251 | 64.9% | 21 / 47 | 44.7% |
-| `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.h` | 2 / 2 | 100.0% | 2 / 2 | 100.0% |
-| `src/AppState.cpp` | 110 / 114 | 96.5% | 14 / 14 | 100.0% |
-| `src/Display.cpp` | 361 / 390 | 92.6% | 21 / 21 | 100.0% |
-| `src/Display.h` | 9 / 9 | 100.0% | 9 / 9 | 100.0% |
-| `src/Encoder.cpp` | 93 / 93 | 100.0% | 6 / 6 | 100.0% |
-| `src/History.cpp` | 987 / 1090 | 90.6% | 53 / 53 | 100.0% |
-| `src/History.h` | 1 / 1 | 100.0% | 1 / 1 | 100.0% |
-| `src/RTClock.cpp` | 452 / 489 | 92.4% | 22 / 22 | 100.0% |
-| `src/RTClock.h` | 5 / 5 | 100.0% | 5 / 5 | 100.0% |
-| `src/Scheduler.cpp` | 664 / 697 | 95.3% | 21 / 21 | 100.0% |
-| `src/Scheduler.h` | 3 / 3 | 100.0% | 3 / 3 | 100.0% |
-| `src/Storage.cpp` | 618 / 733 | 84.3% | 28 / 28 | 100.0% |
-| `src/Storage.h` | 10 / 10 | 100.0% | 5 / 5 | 100.0% |
-| `src/SystemBoot.cpp` | 124 / 126 | 98.4% | 7 / 7 | 100.0% |
-| `src/Terminal.cpp` | 535 / 645 | 82.9% | 27 / 30 | 90.0% |
-| `src/UI.cpp` | 398 / 485 | 82.1% | 16 / 16 | 100.0% |
-| `src/UI.h` | 20 / 21 | 95.2% | 18 / 19 | 94.7% |
-| `src/WateringController.cpp` | 508 / 517 | 98.3% | 22 / 22 | 100.0% |
-| `src/WateringController.h` | 5 / 5 | 100.0% | 5 / 5 | 100.0% |
-| `src/log.h` | 31 / 35 | 88.6% | 1 / 1 | 100.0% |
-| `src/main.cpp` | 0 / 0 | 0.0% (not compiled) | 0 / 0 | 0.0% |
-| `src/ui/MenuBuilder.cpp` | 187 / 239 | 78.2% | 9 / 11 | 81.8% |
-| `src/ui/ScreenCommon.cpp` | 74 / 81 | 91.4% | 13 / 15 | 86.7% |
-| `src/ui/ScreenEditors.cpp` | 277 / 320 | 86.6% | 18 / 18 | 100.0% |
-| `src/ui/ScreenIdle.cpp` | 152 / 159 | 95.6% | 5 / 6 | 83.3% |
-| `src/ui/ScreenIdle.h` | 10 / 10 | 100.0% | 1 / 1 | 100.0% |
-| `src/ui/ScreenMenu.cpp` | 93 / 103 | 90.3% | 8 / 8 | 100.0% |
-| `src/ui/ScreenSetup.cpp` | 31 / 33 | 93.9% | 4 / 5 | 80.0% |
-| `src/ui/UIScreen.h` | 3 / 6 | 50.0% | 3 / 6 | 50.0% |
-| **Total `src/` (compiled)** | **5761 / 6419** | **89.7%** | **345 / 358** | **96.4%** |
-| **Total `src/` + `lib/` (compiled)** | **5926 / 6672** | **88.8%** | **368 / 407** | **90.4%** |
+| File | Lines | Line % | Branches | Branch % | Functions | Func % |
+|---|---:|---:|---:|---:|---:|---:|
+| `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` | 165 / 251 | 65.7% | 70 / 127 | 55.1% | 21 / 47 | 44.7% |
+| `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.h` | 2 / 2 | 100.0% | 0 / 0 | 100.0% | 2 / 2 | 100.0% |
+| `src/AppState.cpp` | 110 / 114 | 96.5% | 78 / 88 | 88.6% | 14 / 14 | 100.0% |
+| `src/Display.cpp` | 361 / 390 | 92.6% | 220 / 302 | 72.8% | 21 / 21 | 100.0% |
+| `src/Display.h` | 9 / 9 | 100.0% | 2 / 2 | 100.0% | 9 / 9 | 100.0% |
+| `src/Encoder.cpp` | 93 / 93 | 100.0% | 42 / 48 | 87.5% | 6 / 6 | 100.0% |
+| `src/History.cpp` | 1024 / 1140 | 89.8% | 991 / 1334 | 74.3% | 60 / 60 | 100.0% |
+| `src/History.h` | 1 / 1 | 100.0% | 0 / 0 | 100.0% | 1 / 1 | 100.0% |
+| `src/RTClock.cpp` | 518 / 565 | 91.7% | 436 / 561 | 77.7% | 23 / 23 | 100.0% |
+| `src/RTClock.h` | 6 / 6 | 100.0% | 2 / 2 | 100.0% | 6 / 6 | 100.0% |
+| `src/Scheduler.cpp` | 727 / 775 | 93.8% | 664 / 848 | 78.3% | 23 / 23 | 100.0% |
+| `src/Scheduler.h` | 3 / 3 | 100.0% | 0 / 0 | 100.0% | 3 / 3 | 100.0% |
+| `src/Storage.cpp` | 681 / 791 | 86.1% | 565 / 805 | 70.2% | 31 / 31 | 100.0% |
+| `src/Storage.h` | 11 / 11 | 100.0% | 18 / 18 | 100.0% | 6 / 6 | 100.0% |
+| `src/SystemBoot.cpp` | 126 / 127 | 99.2% | 47 / 50 | 94.0% | 7 / 7 | 100.0% |
+| `src/Terminal.cpp` | 561 / 669 | 83.9% | 427 / 558 | 76.5% | 28 / 31 | 90.3% |
+| `src/UI.cpp` | 421 / 505 | 83.4% | 355 / 506 | 70.2% | 17 / 17 | 100.0% |
+| `src/UI.h` | 19 / 20 | 95.0% | 0 / 0 | 100.0% | 17 / 18 | 94.4% |
+| `src/WateringController.cpp` | 506 / 515 | 98.3% | 397 / 479 | 82.9% | 23 / 23 | 100.0% |
+| `src/WateringController.h` | 7 / 7 | 100.0% | 9 / 10 | 90.0% | 6 / 6 | 100.0% |
+| `src/log.h` | 31 / 35 | 88.6% | 25 / 35 | 71.4% | 1 / 1 | 100.0% |
+| `src/main.cpp` | 0 / 0 | 0.0% (not compiled) | 0 / 0 | 0.0% | 0 / 0 | 0.0% |
+| `src/ui/MenuBuilder.cpp` | 187 / 239 | 78.2% | 103 / 175 | 58.9% | 9 / 11 | 81.8% |
+| `src/ui/ScreenCommon.cpp` | 74 / 81 | 91.4% | 39 / 45 | 86.7% | 13 / 15 | 86.7% |
+| `src/ui/ScreenEditors.cpp` | 295 / 335 | 88.1% | 205 / 284 | 72.2% | 18 / 18 | 100.0% |
+| `src/ui/ScreenIdle.cpp` | 152 / 159 | 95.6% | 104 / 126 | 82.5% | 5 / 6 | 83.3% |
+| `src/ui/ScreenIdle.h` | 10 / 10 | 100.0% | 0 / 0 | 100.0% | 1 / 1 | 100.0% |
+| `src/ui/ScreenMenu.cpp` | 97 / 107 | 90.7% | 90 / 111 | 81.1% | 8 / 8 | 100.0% |
+| `src/ui/ScreenSetup.cpp` | 25 / 27 | 92.6% | 10 / 11 | 90.9% | 4 / 5 | 80.0% |
+| `src/ui/UIScreen.h` | 3 / 6 | 50.0% | 0 / 0 | 100.0% | 3 / 6 | 50.0% |
+| **Total `src/` (compiled)** | **6058 / 6740** | **89.9%** | **4829 / 6398** | **75.5%** | **363 / 376** | **96.5%** |
+| **Total `src/` + `lib/` (compiled)** | **6225 / 6993** | **89.0%** | **4899 / 6525** | **75.1%** | **386 / 425** | **90.8%** |
 
 **Coverage gaps to keep in mind**:
-* `src/main.cpp` is intentionally not compiled in host-native tests (ESP32 WDT setup, `Serial.setRxBufferSize`, and `debugI2cScan`). Boot ordering and the cooperative tick loop live in `src/SystemBoot.cpp` (`bootSystem()` / `tickSystem()`, 98.4% line / 100.0% function coverage) and are shared directly with `test_system` and `test_soak`.
-* `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` (64.9% lines, 44.7% functions) retains unused upstream HD44780 API methods (cursor blink, display scroll, autoscroll).
-* `src/ui/MenuBuilder.cpp` (78.2%) and `src/UI.cpp` (82.1%) contain interactive menu branches and editor rotation paths that are only partially traversed by automated tests.
+* `src/main.cpp` is intentionally not compiled in host-native tests (ESP32 WDT setup, `Serial.setRxBufferSize`, and `debugI2cScan`). Boot ordering and the cooperative tick loop live in `src/SystemBoot.cpp` (`bootSystem()` / `tickSystem()`, 99.2% line / 94.0% branch / 100.0% function coverage) and are shared directly with `test_system` and `test_soak`.
+* `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` (65.7% lines, 55.1% branches, 44.7% functions) retains unused upstream HD44780 API methods (cursor blink, display scroll, autoscroll).
+* `src/ui/MenuBuilder.cpp` (78.2% lines, 58.9% branches) and `src/UI.cpp` (83.4% lines, 70.2% branches) contain interactive menu branches and editor rotation paths that are only partially traversed by automated tests.
 
 ---
 
