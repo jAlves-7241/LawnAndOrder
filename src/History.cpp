@@ -152,6 +152,8 @@ bool History::begin(bool formatOnFail) {
     _rotLineOverflow = false;
     _rotPendingInFile = false;
     _rotHadPriorPending = false;
+    _rotPendingLine[0] = '\0';
+    _rotLinePos = 0;
     _rotCorruptLines = 0;
     _defHead = 0;
     _defTail = 0;
@@ -160,6 +162,60 @@ bool History::begin(bool formatOnFail) {
     _log_suppressed_warn_err = 0;
     _lastMountRetryMs = millis();
     if (formatOnFail) _mountRetryAttempts = 0;
+
+    // Enforce pending factory-reset history wipe before normal mount/replay/cache load so
+    // pre-reset records can never resurrect across power loss or transient LittleFS failures.
+    if (storage.isHistoryWipePending()) {
+        if (gState.watering.active) {
+            _ready = false;
+            _lineCount = 0;
+            _cacheCount = 0;
+            for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
+            return false;
+        }
+        const uint8_t savedRetryAttempts = _mountRetryAttempts;
+        // Mount non-destructively first so Arduino-ESP32 initializes LittleFS partitionLabel_
+        // and a healthy FS can unlink files without an unnecessary NOR flash full format.
+        _ready = LittleFS.begin(false);
+        bool wiped = false;
+        clear(true, false, &wiped);
+        if (wiped) {
+            const bool nvsCleared = storage.isFactoryResetPending()
+                ? storage.clear()
+                : storage.clearHistoryWipePending();
+            if (!nvsCleared) {
+                // Keep History offline while the pending-wipe marker stays in NVS so newly
+                // recorded entries cannot be wiped on a subsequent reboot.
+                LittleFS.end();
+                _ready = false;
+                _lineCount = 0;
+                _cacheCount = 0;
+                for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
+                _lastMountRetryMs = millis();
+                _mountRetryAttempts = savedRetryAttempts;
+                return false;
+            }
+            if (_ready) {
+                _mountRetryAttempts = 0;
+                _rotFailAttempts = 0;
+                _lastRotFailMs = 0;
+            } else {
+                _mountRetryAttempts = savedRetryAttempts;
+            }
+            return _ready;
+        }
+        if (storage.isFactoryResetPending()) {
+            storage.clearDataKeysKeepHistoryWipe();
+        }
+        LittleFS.end();
+        _ready = false;
+        _lineCount = 0;
+        _cacheCount = 0;
+        for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
+        _lastMountRetryMs = millis();
+        _mountRetryAttempts = savedRetryAttempts;
+        return false;
+    }
 
     _ready = LittleFS.begin(false);
     if (!_ready) {
@@ -398,7 +454,8 @@ uint8_t History::readLast(uint8_t count, HistoryEntry out[]) const {
     return n;
 }
 
-bool History::clear(bool forceFormat, bool persistNvs) {
+bool History::clear(bool forceFormat, bool persistNvs, bool* outWiped) {
+    if (outWiped) *outWiped = false;
     if (forceFormat && gState.watering.active) {
         LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_CLEAR_ACTIVE);
         return false;
@@ -413,6 +470,9 @@ bool History::clear(bool forceFormat, bool persistNvs) {
         _rotState = RotState::IDLE;
         _rotPendingInFile = false;
         _rotHadPriorPending = false;
+        _rotLinePos = 0;
+        _rotWriteErr = false;
+        _rotLineOverflow = false;
     }
 
     if (_exportState != ExportState::IDLE) {
@@ -427,11 +487,33 @@ bool History::clear(bool forceFormat, bool persistNvs) {
         _log_suppressed_warn_err = 0;
     }
 
+    auto resetRamCache = [&]() {
+        _lineCount = 0;
+        _cacheCount = 0;
+        _rotCorruptLines = 0;
+        _rotFailAttempts = 0;
+        _lastRotFailMs = 0;
+        _defHead = 0;
+        _defTail = 0;
+        _rotPendingLine[0] = '\0';
+        _revision++;
+        for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
+    };
+
+    auto clearPendingResetFlag = [&]() -> bool {
+        if (!storage.isHistoryWipePending()) return true;
+        return storage.isFactoryResetPending()
+            ? storage.clear()
+            : storage.clearHistoryWipePending();
+    };
+
     if (!_ready) {
+        _rotPendingLine[0] = '\0';
         if (!forceFormat) {
             LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_NOT_READY);
             return false;
         }
+        LittleFS.end(); // Defensive: guarantee VFS is unregistered before formatting
         bool formatted = false;
         {
             ScopedWdtPause wdtPause;
@@ -441,17 +523,12 @@ bool History::clear(bool forceFormat, bool persistNvs) {
             _ready = formatted && LittleFS.begin(false);
         }
         if (!_ready) {
+            _lastMountRetryMs = millis();
             if (formatted) {
-                _lineCount = 0;
-                _cacheCount = 0;
-                _rotCorruptLines = 0;
-                _rotFailAttempts = 0;
-                _lastRotFailMs = 0;
-                _defHead = 0;
-                _defTail = 0;
-                _revision++;
-                for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
+                if (outWiped) *outWiped = true;
+                resetRamCache();
                 if (persistNvs) {
+                    clearPendingResetFlag();
                     storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, 0);
                 }
             }
@@ -484,6 +561,7 @@ bool History::clear(bool forceFormat, bool persistNvs) {
                 if (hadRamOnlyPending && !historyRemoved) {
                     _appendPendingLine(_rotPendingLine);
                 }
+                _rotPendingLine[0] = '\0';
                 // Resync RAM and NVS cache with actual on-disk state whenever any unlink failed
                 // (e.g. HISTORY_FILE was removed before a secondary file removal failed).
                 _rebuildIndexFromDisk(persistNvs);
@@ -499,17 +577,15 @@ bool History::clear(bool forceFormat, bool persistNvs) {
                 _ready = formatted && LittleFS.begin(false);
             }
             if (!_ready) {
-                _lineCount = 0;
-                _cacheCount = 0;
-                _rotCorruptLines = 0;
-                _rotFailAttempts = 0;
-                _lastRotFailMs = 0;
-                _defHead = 0;
-                _defTail = 0;
-                _revision++;
-                for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
-                if (formatted && persistNvs) {
-                    storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, 0);
+                _lastMountRetryMs = millis();
+                _mountRetryAttempts = 0;
+                resetRamCache();
+                if (formatted) {
+                    if (outWiped) *outWiped = true;
+                    if (persistNvs) {
+                        clearPendingResetFlag();
+                        storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, 0);
+                    }
                 }
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FORMAT_FAIL);
                 return false;
@@ -519,16 +595,19 @@ bool History::clear(bool forceFormat, bool persistNvs) {
         }
     }
 
-    _lineCount = 0;
-    _cacheCount = 0;
-    _rotCorruptLines = 0;
-    _rotFailAttempts = 0;
-    _lastRotFailMs = 0;
-    _defHead = 0;
-    _defTail = 0;
-    _revision++;
-    for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
+    if (outWiped) *outWiped = true;
+    resetRamCache();
     if (persistNvs) {
+        if (!clearPendingResetFlag()) {
+            // Keep History offline while the pending-wipe marker stays in NVS so newly
+            // recorded entries cannot be wiped on a subsequent reboot.
+            LittleFS.end();
+            _ready = false;
+            _lastMountRetryMs = millis();
+            _mountRetryAttempts = 0;
+            LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+            return false;
+        }
         storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, 0);
     }
     LOG_I(TXT_LOG_TAG_HIST, TXT_LOG_HIST_WIPED);
@@ -538,7 +617,10 @@ bool History::clear(bool forceFormat, bool persistNvs) {
 bool History::isReady() const { return _ready; }
 
 bool History::hasFileData() const {
-    return _ready && (_currentFileSize() > 0);
+    return _ready && (LittleFS.exists(HISTORY_FILE) ||
+                      LittleFS.exists(HIST_PENDING_FILE) ||
+                      LittleFS.exists(HIST_TMP_FILE) ||
+                      _defHead != _defTail);
 }
 
 uint16_t History::entryCount() const { return _lineCount; }

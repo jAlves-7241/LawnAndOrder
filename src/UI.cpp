@@ -313,12 +313,22 @@ bool UI::executeConfirmed(const char* tag) {
     if (!strcmp(tag, "reset")) {
         LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_RESET);
         wateringCtrl.stop();
-        if (!storage.clear()) {
+        if (!storage.beginFactoryReset()) {
             _screenInfo.setup(TXT_ERR_TITLE, TXT_IDLE_NVS_ERR, "", "", MenuID::DEF_AVANCADO);
             changeScreen(&_screenInfo);
             return true;
         }
-        history.clear(true, false);
+        bool histWiped = false;
+        history.clear(true, false, &histWiped);
+        if (histWiped) {
+            // LittleFS is confirmed wiped; erase the entire NVS namespace including rst_p.
+            storage.clear();
+        } else {
+            // LittleFS wipe failed; erase pre-reset NVS data keys while retaining RST_PENDING_HIST
+            // so the next boot enters setup cleanly and never resurrects pre-reset history.
+            storage.clearDataKeysKeepHistoryWipe();
+        }
+        wateringCtrl.deenergizeRelays();
         Serial.flush();   // Garantir que logs pendentes no buffer UART são transmitidos
         delay(50);
         ESP.restart();

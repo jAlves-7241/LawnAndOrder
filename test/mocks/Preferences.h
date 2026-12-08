@@ -47,11 +47,29 @@ public:
     }
 
     bool clear() {
-        if (!_currentNs.empty() && !_readOnly && !writeFail) {
-            _storage[_currentNs].clear();
-            return true;
+        if (opDelayMs > 0) advanceMockMillis(opDelayMs);
+        if (_currentNs.empty() || _readOnly || writeFail) return false;
+        if (writeFailAfter >= 0) {
+            if (writeFailAfter == 0) return false;
+            writeFailAfter--;
         }
-        return false;
+        _storage[_currentNs].clear();
+        return true;
+    }
+
+    bool remove(const char* key) {
+        if (opDelayMs > 0) advanceMockMillis(opDelayMs);
+        if (_currentNs.empty() || _readOnly || !key || key[0] == '\0' || strlen(key) > 15U || writeFail) return false;
+        auto nsIt = _storage.find(_currentNs);
+        if (nsIt == _storage.end()) return false;
+        auto keyIt = nsIt->second.find(key);
+        if (keyIt == nsIt->second.end()) return false; // Matches ESP-IDF nvs_erase_key ESP_ERR_NVS_NOT_FOUND
+        if (writeFailAfter >= 0) {
+            if (writeFailAfter == 0) return false;
+            writeFailAfter--;
+        }
+        nsIt->second.erase(keyIt);
+        return true;
     }
 
     size_t putBytes(const char* key, const void* value, size_t len) {
@@ -89,6 +107,18 @@ public:
         if (!len || len > maxLen) return 0; // Matches real ESP32 Arduino Preferences::getBytes()
         memcpy(buf, _storage[_currentNs][key].data(), len);
         return len;
+    }
+
+    size_t putUChar(const char* key, uint8_t value) {
+        return putBytes(key, &value, sizeof(value));
+    }
+
+    uint8_t getUChar(const char* key, uint8_t defaultValue = 0) {
+        uint8_t val = 0;
+        if (getBytes(key, &val, sizeof(val)) == sizeof(val)) {
+            return val;
+        }
+        return defaultValue;
     }
 
     size_t putUShort(const char* key, uint16_t value) {

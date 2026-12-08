@@ -135,6 +135,14 @@ public:
     // Returns false if NVS is unavailable or the erase fails.
     bool clear();
 
+    // Two-phase write-ahead factory reset intent (`rst_p`) so NVS + LittleFS wipes stay
+    // atomic across power loss and LittleFS format failures without resurrecting stale data.
+    bool beginFactoryReset();
+    bool isFactoryResetPending();
+    bool isHistoryWipePending();
+    bool clearDataKeysKeepHistoryWipe(bool resetPendingRam = true);
+    bool clearHistoryWipePending();
+
     // Persist atomic CRC-protected history cache (`hblob`) to NVS
     bool loadHistoryCache(void* dest, size_t size, uint16_t& lineCount, uint32_t* outFileSize = nullptr);
     void saveHistoryCache(const void* src, size_t size, uint16_t lineCount, uint32_t fileSize = 0);
@@ -176,6 +184,7 @@ private:
     bool     _backupSeeded = false;
 
     static uint32_t _retryBackoffMs(uint8_t attempts);
+    void _resetRamMetadata();
     void _seedSlotMetadata();
     bool _saveInternal(bool isRetry);
     bool _saveLastTriggersInternal(bool isRetry);

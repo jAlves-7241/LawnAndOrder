@@ -13,6 +13,10 @@ static const char* KEY_HBLOB    = "hblob";
 static const char* KEY_SCHED_TR = "sched_tr";
 static const char* KEY_SCHED_SUP = "sched_sup";
 static const char* KEY_RECV     = "recv";
+static const char* KEY_RST_PEND = "rst_p";
+static const uint8_t RST_PENDING_NONE = 0;
+static const uint8_t RST_PENDING_ALL  = 1;
+static const uint8_t RST_PENDING_HIST = 2;
 static const uint8_t CFG_SLOT_MAGIC = 0xA5;
 static const size_t HIST_CACHE_MAX_BYTES = 64;
 static_assert(sizeof(HistoryEntry) * HISTORY_DISPLAY <= HIST_CACHE_MAX_BYTES,
@@ -329,6 +333,14 @@ bool Storage::load() {
         LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_LOAD_FAILED);
         return false;
     }
+    if (isFactoryResetPending()) {
+        _configSeq = 0;
+        _activeSlot = 0;
+        _backupSeeded = false;
+        _lastLoadResult = ConfigLoadResult::EMPTY;
+        LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_EMPTY);
+        return false;
+    }
 
     AppConfigBlob blobA = {}, blobB = {};
     uint32_t seqA = 0, seqB = 0;
@@ -454,6 +466,15 @@ bool Storage::_saveInternal(bool isRetry) {
         }
         return false;
     }
+    if (isFactoryResetPending() && !clearDataKeysKeepHistoryWipe(false)) {
+        _savePending = true;
+        _lastSaveRetryMs = millis();
+        if (!_saveErrorLogged) {
+            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
+            _saveErrorLogged = true;
+        }
+        return false;
+    }
 
     AppConfigBlob blob = {};
     _stateToBlob(blob);
@@ -539,7 +560,7 @@ bool Storage::_saveInternal(bool isRetry) {
 }
 
 void Storage::_seedSlotMetadata() {
-    if (!_ready) return;
+    if (!_ready || isFactoryResetPending()) return;
     AppConfigBlob blobA = {}, blobB = {};
     uint32_t seqA = 0, seqB = 0;
     bool envA = false, envB = false;
@@ -677,6 +698,21 @@ void Storage::flushPendingTriggers() {
     _saveLastTriggersInternal(true);
 }
 
+void Storage::_resetRamMetadata() {
+    _savePending = false;
+    _saveErrorLogged = false;
+    _saveRetryAttempts = 0;
+    _triggersSavePending = false;
+    _triggersSaveErrorLogged = false;
+    _triggersRetryAttempts = 0;
+    memset(_pendingTriggers, 0, sizeof(_pendingTriggers));
+    memset(_pendingSuppressed, 0, sizeof(_pendingSuppressed));
+    _configSeq = 0;
+    _activeSlot = 0;
+    _backupSeeded = false;
+    _lastLoadResult = ConfigLoadResult::EMPTY;
+}
+
 // ─────────────────────────────────────────────────────────
 bool Storage::clear() {
     if (!_ready && !tryReopen()) {
@@ -687,18 +723,78 @@ bool Storage::clear() {
         LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
         return false;
     }
-    _savePending = false;
-    _saveErrorLogged = false;
-    _saveRetryAttempts = 0;
-    _triggersSavePending = false;
-    _triggersSaveErrorLogged = false;
-    _triggersRetryAttempts = 0;
-    memset(_pendingTriggers, 0, sizeof(_pendingTriggers));
-    _configSeq = 0;
-    _activeSlot = 0;
-    _backupSeeded = false;
-    _lastLoadResult = ConfigLoadResult::EMPTY;
+    _resetRamMetadata();
     LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_MEM_CLEARED);
+    return true;
+}
+
+bool Storage::beginFactoryReset() {
+    if (!_ready && !tryReopen()) {
+        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_NS_FAIL);
+        return false;
+    }
+    if (prefs.putUChar(KEY_RST_PEND, RST_PENDING_ALL) != 1) {
+        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
+        return false;
+    }
+    return true;
+}
+
+bool Storage::isFactoryResetPending() {
+    if (!_ready || !prefs.isKey(KEY_RST_PEND)) return false;
+    return prefs.getUChar(KEY_RST_PEND, RST_PENDING_NONE) == RST_PENDING_ALL;
+}
+
+bool Storage::isHistoryWipePending() {
+    if (!_ready || !prefs.isKey(KEY_RST_PEND)) return false;
+    const uint8_t state = prefs.getUChar(KEY_RST_PEND, RST_PENDING_NONE);
+    return (state == RST_PENDING_ALL || state == RST_PENDING_HIST);
+}
+
+bool Storage::clearDataKeysKeepHistoryWipe(bool resetPendingRam) {
+    if (!_ready && !tryReopen()) {
+        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_NS_FAIL);
+        return false;
+    }
+    static const char* const DATA_KEYS[] = {
+        KEY_CFG, KEY_CFG_B, KEY_HBLOB, KEY_SCHED_TR, KEY_SCHED_SUP, KEY_RECV
+    };
+    bool ok = true;
+    for (size_t i = 0; i < sizeof(DATA_KEYS) / sizeof(DATA_KEYS[0]); i++) {
+        if (prefs.isKey(DATA_KEYS[i]) && !prefs.remove(DATA_KEYS[i])) {
+            ok = false;
+        }
+    }
+    if (!ok) {
+        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
+        return false;
+    }
+    if (prefs.putUChar(KEY_RST_PEND, RST_PENDING_HIST) != 1) {
+        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
+        return false;
+    }
+    if (resetPendingRam) {
+        _resetRamMetadata();
+    } else {
+        _configSeq = 0;
+        _activeSlot = 0;
+        _backupSeeded = false;
+        _lastLoadResult = ConfigLoadResult::EMPTY;
+    }
+    LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_MEM_CLEARED);
+    return true;
+}
+
+bool Storage::clearHistoryWipePending() {
+    if (!_ready && !tryReopen()) {
+        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_NS_FAIL);
+        return false;
+    }
+    if (!prefs.isKey(KEY_RST_PEND)) return true;
+    if (!prefs.remove(KEY_RST_PEND)) {
+        LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_HIST);
+        return false;
+    }
     return true;
 }
 
@@ -706,7 +802,7 @@ bool Storage::clear() {
 bool Storage::loadHistoryCache(void* dest, size_t size, uint16_t& lineCount, uint32_t* outFileSize) {
     lineCount = 0;
     if (outFileSize) *outFileSize = 0;
-    if (!_ready || !dest || size == 0 || size > HIST_CACHE_MAX_BYTES) return false;
+    if (!_ready || isHistoryWipePending() || !dest || size == 0 || size > HIST_CACHE_MAX_BYTES) return false;
 
     const size_t expectedLen = sizeof(HistoryNvsHeader) + size + sizeof(uint16_t);
     const size_t storedLen = prefs.getBytesLength(KEY_HBLOB);
@@ -744,7 +840,7 @@ bool Storage::loadHistoryCache(void* dest, size_t size, uint16_t& lineCount, uin
 }
 
 void Storage::saveHistoryCache(const void* src, size_t size, uint16_t lineCount, uint32_t fileSize) {
-    if (!_ready || !src || size == 0 || size > HIST_CACHE_MAX_BYTES) return;
+    if (!_ready || isHistoryWipePending() || !src || size == 0 || size > HIST_CACHE_MAX_BYTES) return;
 
     const size_t totalLen = sizeof(HistoryNvsHeader) + size + sizeof(uint16_t);
     uint8_t buf[sizeof(HistoryNvsHeader) + HIST_CACHE_MAX_BYTES + sizeof(uint16_t)];
@@ -775,6 +871,7 @@ bool Storage::hasHistoryData() {
     // (corrupt CRC/size or NVS_VERSION upgrade), so History::begin() never destructively
     // formats LittleFS on a transient mount error when history may exist on flash.
     if (!_ready) return true;
+    if (isHistoryWipePending()) return false;
     uint8_t buf[sizeof(HistoryNvsHeader) + HIST_CACHE_MAX_BYTES + sizeof(uint16_t)];
     const size_t storedLen = prefs.getBytesLength(KEY_HBLOB);
     if (storedLen == 0) return prefs.isKey(KEY_HBLOB);
@@ -804,7 +901,7 @@ bool Storage::loadLastTriggers(uint32_t* out, size_t count, uint32_t* suppressed
     if (suppressedOut) {
         for (size_t i = 0; i < count; i++) suppressedOut[i] = 0;
     }
-    if (!_ready) return false;
+    if (!_ready || isFactoryResetPending()) return false;
 
     auto readSlotBlob = [&](const char* key, uint32_t* dest) -> bool {
         SchedTriggersBlob blob = {};
@@ -869,6 +966,15 @@ bool Storage::_saveLastTriggersInternal(bool isRetry) {
         }
         return false;
     }
+    if (isFactoryResetPending() && !clearDataKeysKeepHistoryWipe(false)) {
+        _triggersSavePending = true;
+        _lastTriggersRetryMs = millis();
+        if (!_triggersSaveErrorLogged) {
+            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_TRIG);
+            _triggersSaveErrorLogged = true;
+        }
+        return false;
+    }
 
     auto writeSlotBlob = [&](const char* key, const uint32_t* src) -> bool {
         SchedTriggersBlob blob = {};
@@ -924,7 +1030,7 @@ bool Storage::loadRecoveryState(RecoveryState& rs) {
     static_assert(sizeof(RecoveryState) == 36, "RecoveryState must be 36 bytes");
     static_assert(offsetof(RecoveryState, crc16) == 34,
                   "RecoveryState must have no padding before crc16");
-    if (!_ready) return false;
+    if (!_ready || isFactoryResetPending()) return false;
     RecoveryState tmp = {};
     const size_t storedLen = prefs.getBytesLength(KEY_RECV);
     if (storedLen == 0) return false;
@@ -957,6 +1063,12 @@ bool Storage::loadRecoveryState(RecoveryState& rs) {
 
 bool Storage::saveRecoveryState(const RecoveryState& rs, bool quietError) {
     if (!_ready) return false;
+    if (isFactoryResetPending() && !clearDataKeysKeepHistoryWipe(false)) {
+        if (!quietError) {
+            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_RECV);
+        }
+        return false;
+    }
     RecoveryState copy;
     memset(&copy, 0, sizeof(RecoveryState));
     copy = rs;
