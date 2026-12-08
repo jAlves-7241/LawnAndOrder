@@ -1,5 +1,4 @@
 #include <unity.h>
-#include <new>
 #include "TestCommon.h"
 #include "../../test/mocks/TestCommon.cpp"
 #include "../../src/AppState.cpp"
@@ -31,6 +30,29 @@ static Encoder testEnc(PIN_CLK, PIN_DT, PIN_SW);
 static UI      testUi(testDisp, testEnc);
 
 struct UnitTestAccess {
+static void resetUi(UI& u) {
+    u._currentScreen = nullptr;
+    u._screenIdle = ScreenIdle();
+    u._screenMenu = ScreenMenu();
+    u._screenInfo = ScreenInfo();
+    u._screenConfirm = ScreenConfirm();
+    u._screenDone = ScreenDone();
+    u._screenDurPick = ScreenDurPick();
+    u._screenDateEdit = ScreenDateEdit();
+    u._screenTimeEdit = ScreenTimeEdit();
+    u._screenSetupWelcome = ScreenSetupWelcome();
+    u._inSetup = false;
+    u._setupStep = SetupStep::WELCOME;
+    u._configChanged = false;
+    u._prevWateringActive = false;
+    u._postWaterRecoverPending = false;
+    u._lastActivity = 0;
+    u._wateringEndedMs = 0;
+    u._dateYear = 2026;
+    u._dateMonth = 1;
+    u._dateDay = 1;
+}
+
 static void simulateClick(UI& u) {
     digitalWrite(PIN_SW, LOW);
     u.update();
@@ -2562,8 +2584,7 @@ void setUp(void) {
     testDisp = Display();
     testDisp.begin();
     testEnc.begin();
-    testUi.~UI();
-    new (&testUi) UI(testDisp, testEnc);
+    UnitTestAccess::resetUi(testUi);
 }
 
 void tearDown(void) {

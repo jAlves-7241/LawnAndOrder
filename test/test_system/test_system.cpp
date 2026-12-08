@@ -1,6 +1,5 @@
 #define HAS_TERMINAL_AWARE_LOG 1
 #include <unity.h>
-#include <new>
 #include "TestCommon.h"
 #include "../../test/mocks/TestCommon.cpp"
 #include "../../src/AppState.cpp"
@@ -40,32 +39,67 @@ static void sysRecoverI2C() {
     recoverI2CWith(sysDisp, rtclock, _sysI2cState);
 }
 
-void setUp(void) {
-    resetAllTestMocks();
-    _sysI2cState = {};
-    digitalWrite(PIN_CLK, HIGH);
-    digitalWrite(PIN_DT, HIGH);
-    digitalWrite(PIN_SW, HIGH);
+struct UnitTestAccess {
+static void resetEncoder(Encoder& e) {
+    if (e._attached) {
+        detachInterrupt(digitalPinToInterrupt(e._clk));
+        detachInterrupt(digitalPinToInterrupt(e._dt));
+        e._attached = false;
+    }
+    if (Encoder::_inst == &e) {
+        Encoder::_inst = nullptr;
+    }
+    e._delta = 0;
+    e._btn_prev = false;
+    e._last_reading = false;
+    e._btn_last_ms = 0;
+    e._qem_state = 0x03U;
+    e._qem_accum = 0;
+    e._isr_seq = 0;
+    e._last_seq_seen = 0;
+    e._last_seq_ms = 0;
+}
+
+static void resetUi(UI& u) {
+    u._currentScreen = nullptr;
+    u._screenIdle = ScreenIdle();
+    u._screenMenu = ScreenMenu();
+    u._screenInfo = ScreenInfo();
+    u._screenConfirm = ScreenConfirm();
+    u._screenDone = ScreenDone();
+    u._screenDurPick = ScreenDurPick();
+    u._screenDateEdit = ScreenDateEdit();
+    u._screenTimeEdit = ScreenTimeEdit();
+    u._screenSetupWelcome = ScreenSetupWelcome();
+    u._inSetup = false;
+    u._setupStep = SetupStep::WELCOME;
+    u._configChanged = false;
+    u._prevWateringActive = false;
+    u._postWaterRecoverPending = false;
+    u._lastActivity = 0;
+    u._wateringEndedMs = 0;
+    u._dateYear = 2026;
+    u._dateMonth = 1;
+    u._dateDay = 1;
+}
+
+static void resetRamForReboot(uint32_t bootUtc, bool resetWire = true) {
+    if (resetWire) {
+        Wire.reset();
+        Wire.enforceInitialized = true;
+    }
     rtclock = RTClock();
+    rtclock._rtc.advanceHardwareClock(DateTime(bootUtc));
     storage = Storage();
     history = History();
     wateringCtrl = WateringController();
     scheduler = Scheduler();
     terminal = Terminal();
-    storage.begin();
     sysDisp = Display();
-    sysDisp.begin();
-    sysEnc.~Encoder();
-    new (&sysEnc) Encoder(PIN_CLK, PIN_DT, PIN_SW);
-    ui.~UI();
-    new (&ui) UI(sysDisp, sysEnc);
+    resetEncoder(sysEnc);
+    resetUi(ui);
 }
 
-void tearDown(void) {
-    wateringCtrl.stop();
-}
-
-struct UnitTestAccess {
 static void test_init_relay_pins_safe_core3_periman(void) {
     // Pre-seed GPIO latch to active state (RELAY_ON) so a glitch onto OUTPUT would be caught
     memset(_mock_gpio, RELAY_ON, sizeof(_mock_gpio));
@@ -248,23 +282,14 @@ static void test_boot_system_full_order_and_recovery_invariants(void) {
     TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
 
     // Reconstruct RAM singletons to simulate power-on while preserving NVS
-    Wire.reset();
     _afterI2cHookCalled = false;
-    rtclock = RTClock();
-    rtclock._rtc.adjust(DateTime(bootUtc));
-    storage = Storage();
-    history = History();
-    wateringCtrl = WateringController();
-    scheduler = Scheduler();
-    terminal = Terminal();
-    sysDisp = Display();
-    ui.~UI();
-    new (&ui) UI(sysDisp, sysEnc);
+    resetRamForReboot(bootUtc);
 
     bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, testAfterI2cHook });
 
     TEST_ASSERT_TRUE(_afterI2cHookCalled);
     TEST_ASSERT_GREATER_OR_EQUAL_UINT32(1, Wire.beginCalls);
+    TEST_ASSERT_TRUE(Wire.initialized);
     TEST_ASSERT_TRUE(gState.suspended);
     TEST_ASSERT_FALSE(wateringCtrl.isActive()); // suspension evaluated BEFORE recovery
     TEST_ASSERT_EQUAL_PTR(&ui.getScreenIdle(), ui._currentScreen);
@@ -275,13 +300,7 @@ static void test_boot_system_full_order_and_recovery_invariants(void) {
     TEST_ASSERT_TRUE(storage.save());
     TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
 
-    rtclock = RTClock();
-    rtclock._rtc.adjust(DateTime(bootUtc));
-    storage = Storage();
-    wateringCtrl = WateringController();
-    scheduler = Scheduler();
-    ui.~UI();
-    new (&ui) UI(sysDisp, sysEnc);
+    resetRamForReboot(bootUtc);
 
     bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
@@ -297,13 +316,7 @@ static void test_boot_system_full_order_and_recovery_invariants(void) {
     memset(bad, 0xCC, sizeof(bad));
     prefs.putBytes("cfg", bad, sizeof(bad));
     prefs.putBytes("cfg_b", bad, sizeof(bad));
-    rtclock = RTClock();
-    rtclock._rtc.adjust(DateTime(bootUtc));
-    storage = Storage();
-    wateringCtrl = WateringController();
-    scheduler = Scheduler();
-    ui.~UI();
-    new (&ui) UI(sysDisp, sysEnc);
+    resetRamForReboot(bootUtc);
 
     bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
     TEST_ASSERT_TRUE(storage.configLoadFailed());
@@ -434,17 +447,7 @@ static void test_boot_power_outage_across_suspension_expiry_suppresses_slot_and_
     gState.suspended_until = suspEndUtc;
     TEST_ASSERT_TRUE(storage.save());
 
-    Wire.reset();
-    rtclock = RTClock();
-    rtclock._rtc.adjust(DateTime(bootUtc));
-    storage = Storage();
-    history = History();
-    wateringCtrl = WateringController();
-    scheduler = Scheduler();
-    terminal = Terminal();
-    sysDisp = Display();
-    ui.~UI();
-    new (&ui) UI(sysDisp, sysEnc);
+    resetRamForReboot(bootUtc);
 
     bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
     TEST_ASSERT_FALSE(gState.suspended);
@@ -470,14 +473,7 @@ static void test_boot_power_outage_across_suspension_expiry_suppresses_slot_and_
     rs.trigger = WaterTrigger::MANUAL;
     TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
 
-    Wire.reset();
-    rtclock = RTClock();
-    rtclock._rtc.adjust(DateTime(bootUtc));
-    storage = Storage();
-    wateringCtrl = WateringController();
-    scheduler = Scheduler();
-    ui.~UI();
-    new (&ui) UI(sysDisp, sysEnc);
+    resetRamForReboot(bootUtc);
 
     bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
@@ -485,7 +481,129 @@ static void test_boot_power_outage_across_suspension_expiry_suppresses_slot_and_
     wateringCtrl.stop();
 }
 
+static void test_terminal_real_ui_integration_set_time_import_and_clear_history(void) {
+    // 1. Mock fidelity sanity: Preferences read-only open on nonexistent namespace fails (ESP_ERR_NVS_NOT_FOUND),
+    //    and LittleFS enforces maxOpenFiles (default 5 on ESP32).
+    Preferences pMissing;
+    TEST_ASSERT_FALSE(pMissing.begin("no_such_ns", true));
+
+    // Boot cleanly into Setup Wizard (fresh NVS, setup_done == false)
+    const uint32_t bootUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime();
+    resetRamForReboot(bootUtc);
+    bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
+    TEST_ASSERT_TRUE(ui.inSetup());
+    TEST_ASSERT_EQUAL_PTR(&ui.getScreenSetupWelcome(), ui._currentScreen);
+
+    // Build a valid 72-hex config blob with setup_done = true to import via Serial
+    AppState saved = gState;
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Z1", true, 5 };
+    char validHex[sizeof(AppConfigBlob) * 2 + 1];
+    storage.exportConfigHex(validHex, sizeof(validHex));
+    gState = saved;
+
+    // 2. import_config over Serial transitions real UI out of Setup Wizard directly to ScreenIdle
+    Serial.reset();
+    Serial.feedInput(std::string("import_config ") + validHex + "\r\n");
+    while (Serial.available() > 0) {
+        terminal.update();
+    }
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_FALSE(ui.inSetup());
+    TEST_ASSERT_EQUAL_PTR(&ui.getScreenIdle(), ui._currentScreen);
+
+    // 3. set_time over Serial live-refreshes open real ScreenDateEdit and ScreenTimeEdit
+    ui.dispatchAction("date_edit:rtc");
+    TEST_ASSERT_EQUAL_PTR(&ui.getScreenDateEdit(), ui._currentScreen);
+    Serial.reset();
+    Serial.feedInput("set_time 2026-07-20 14:35:00\r\n");
+    terminal.update();
+    TEST_ASSERT_EQUAL_UINT16(2026, ui.getScreenDateEdit()._deYear);
+    TEST_ASSERT_EQUAL_UINT8(7, ui.getScreenDateEdit()._deMonth);
+    TEST_ASSERT_EQUAL_UINT8(20, ui.getScreenDateEdit()._deDay);
+    TEST_ASSERT_TRUE(strstr(sysDisp._lcd.getRow(1), "2026") != nullptr);
+
+    ui.getScreenTimeEdit().setup(TimeEditContext::RTC, 0, MenuID::DEF, false);
+    ui.changeScreen(&ui.getScreenTimeEdit());
+    Serial.reset();
+    Serial.feedInput("set_time 2026-07-21 09:42:00\r\n");
+    terminal.update();
+    TEST_ASSERT_EQUAL_UINT8(9, ui.getScreenTimeEdit()._teHour);
+    TEST_ASSERT_EQUAL_UINT8(42, ui.getScreenTimeEdit()._teMin);
+    TEST_ASSERT_TRUE(strstr(sysDisp._lcd.getRow(1), "[09] : 42") != nullptr);
+
+    // 4. clear_history over Serial clears history and returns real UI to ScreenIdle
+    HistoryEntry he = { 2026, 7, 21, 9, 42, { 5, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(he);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    ui.goMenu(MenuID::HISTORICO);
+    TEST_ASSERT_EQUAL_PTR(&ui.getScreenMenu(), ui._currentScreen);
+    Serial.reset();
+    Serial.feedInput("clear_history\r\n");
+    terminal.update();
+    Serial.feedInput("y\r\n");
+    terminal.update();
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_EQUAL_PTR(&ui.getScreenIdle(), ui._currentScreen);
+
+    // 5. stop over Serial aborts active watering and lets real UI return cleanly
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 10);
+    tickSystem(ui);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    Serial.reset();
+    Serial.feedInput("stop\r\n");
+    terminal.update();
+    tickSystem(ui);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+
+    // 6. Verify LittleFS open-file handle cap (maxOpenFiles = 5) and RAII release
+    {
+        File f1 = LittleFS.open("/t1.txt", "w");
+        File f2 = LittleFS.open("/t2.txt", "w");
+        File f3 = LittleFS.open("/t3.txt", "w");
+        File f4 = LittleFS.open("/t4.txt", "w");
+        File f5 = LittleFS.open("/t5.txt", "w");
+        File f6 = LittleFS.open("/t6.txt", "w");
+        TEST_ASSERT_TRUE((bool)f1);
+        TEST_ASSERT_TRUE((bool)f5);
+        TEST_ASSERT_FALSE((bool)f6); // 6th simultaneous handle rejected
+        TEST_ASSERT_EQUAL_UINT32(5, (uint32_t)LittleFS.openFileCount);
+    }
+    TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)LittleFS.openFileCount);
+}
+
 };
+
+void setUp(void) {
+    resetAllTestMocks();
+    _sysI2cState = {};
+    digitalWrite(PIN_CLK, HIGH);
+    digitalWrite(PIN_DT, HIGH);
+    digitalWrite(PIN_SW, HIGH);
+    rtclock = RTClock();
+    storage = Storage();
+    history = History();
+    wateringCtrl = WateringController();
+    scheduler = Scheduler();
+    terminal = Terminal();
+    storage.begin();
+    sysDisp = Display();
+    sysDisp.begin();
+    UnitTestAccess::resetEncoder(sysEnc);
+    UnitTestAccess::resetUi(ui);
+}
+
+void tearDown(void) {
+    wateringCtrl.stop();
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_reset_while_paused);
+    TEST_ASSERT_FALSE(_mock_wdt_paused);
+    if (!history.isExporting() && !history.isRotating()) {
+        TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)LittleFS.openFileCount);
+    }
+}
 
 int main(void) {
     UNITY_BEGIN();
@@ -497,5 +615,6 @@ int main(void) {
     RUN_UT(test_clear_i2c_bus_stuck_sda_runs_nine_clocks);
     RUN_UT(test_clear_i2c_bus_recovers_mid_read_ds3231_slave);
     RUN_UT(test_boot_power_outage_across_suspension_expiry_suppresses_slot_and_allows_manual_resume);
+    RUN_UT(test_terminal_real_ui_integration_set_time_import_and_clear_history);
     return UNITY_END();
 }

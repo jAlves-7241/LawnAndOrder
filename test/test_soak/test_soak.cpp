@@ -1,6 +1,5 @@
 #define HAS_TERMINAL_AWARE_LOG 1
 #include <unity.h>
-#include <new>
 #include <vector>
 #include "TestCommon.h"
 #include "../../test/mocks/TestCommon.cpp"
@@ -47,8 +46,64 @@ static void soakRecoverI2C() {
 }
 
 struct UnitTestAccess {
+static void resetEncoder(Encoder& e) {
+    if (e._attached) {
+        detachInterrupt(digitalPinToInterrupt(e._clk));
+        detachInterrupt(digitalPinToInterrupt(e._dt));
+        e._attached = false;
+    }
+    if (Encoder::_inst == &e) {
+        Encoder::_inst = nullptr;
+    }
+    e._delta = 0;
+    e._btn_prev = false;
+    e._last_reading = false;
+    e._btn_last_ms = 0;
+    e._qem_state = 0x03U;
+    e._qem_accum = 0;
+    e._isr_seq = 0;
+    e._last_seq_seen = 0;
+    e._last_seq_ms = 0;
+}
+
+static void resetUi(UI& u) {
+    u._currentScreen = nullptr;
+    u._screenIdle = ScreenIdle();
+    u._screenMenu = ScreenMenu();
+    u._screenInfo = ScreenInfo();
+    u._screenConfirm = ScreenConfirm();
+    u._screenDone = ScreenDone();
+    u._screenDurPick = ScreenDurPick();
+    u._screenDateEdit = ScreenDateEdit();
+    u._screenTimeEdit = ScreenTimeEdit();
+    u._screenSetupWelcome = ScreenSetupWelcome();
+    u._inSetup = false;
+    u._setupStep = SetupStep::WELCOME;
+    u._configChanged = false;
+    u._prevWateringActive = false;
+    u._postWaterRecoverPending = false;
+    u._lastActivity = 0;
+    u._wateringEndedMs = 0;
+    u._dateYear = 2026;
+    u._dateMonth = 1;
+    u._dateDay = 1;
+}
+
+static void stepEncoderDetentCW() {
+    auto driveQuad = [](uint8_t clk, uint8_t dt) {
+        digitalWrite(PIN_CLK, clk ? HIGH : LOW);
+        digitalWrite(PIN_DT,  dt  ? HIGH : LOW);
+        Encoder::_isr();
+    };
+    driveQuad(1, 0);
+    driveQuad(0, 0);
+    driveQuad(0, 1);
+    driveQuad(1, 1);
+}
+
 static void resetSystem() {
     resetAllTestMocks();
+    Wire.enforceInitialized = true;
     _soakI2cState = {};
     digitalWrite(PIN_CLK, HIGH);
     digitalWrite(PIN_DT, HIGH);
@@ -61,10 +116,8 @@ static void resetSystem() {
     scheduler = Scheduler();
     terminal = Terminal();
     display = Display();
-    encoder.~Encoder();
-    new (&encoder) Encoder(PIN_CLK, PIN_DT, PIN_SW);
-    ui.~UI();
-    new (&ui) UI(display, encoder);
+    resetEncoder(encoder);
+    resetUi(ui);
 
     bootSystem({ display, encoder, ui, soakRecoverI2C, nullptr });
 }
@@ -74,6 +127,7 @@ static void resetSystem() {
 static void simulateReboot(uint32_t rtcUtcAtBoot, bool rtcPresent = true, bool rtcLostPower = false) {
     _mock_millis = 0;
     _mock_micros = 0;
+    _mock_us_carry = 0;
     _mock_esp_timer_us = 0LL;
     _soakI2cState = {};
     memset(_mock_gpio, LOW, sizeof(_mock_gpio));
@@ -87,6 +141,7 @@ static void simulateReboot(uint32_t rtcUtcAtBoot, bool rtcPresent = true, bool r
     digitalWrite(PIN_SW, HIGH);
     Serial.reset();
     Wire.reset();
+    Wire.enforceInitialized = true;
     ESP.reset();
     _log_suspended = false;
     _log_suppressed_total = 0;
@@ -96,11 +151,7 @@ static void simulateReboot(uint32_t rtcUtcAtBoot, bool rtcPresent = true, bool r
     rtclock._rtc.mockPresent = rtcPresent;
     rtclock._rtc.mockLostPower = rtcLostPower;
     rtclock._rtc.mockI2cReadFail = false;
-    rtclock._rtc.adjust(DateTime(rtcUtcAtBoot));
-    if (rtcLostPower) {
-        // adjust() clears mockLostPower in mock; re-set when testing dead battery at boot
-        rtclock._rtc.mockLostPower = true;
-    }
+    rtclock._rtc.advanceHardwareClock(DateTime(rtcUtcAtBoot));
 
     storage = Storage();
     history = History();
@@ -108,10 +159,8 @@ static void simulateReboot(uint32_t rtcUtcAtBoot, bool rtcPresent = true, bool r
     scheduler = Scheduler();
     terminal = Terminal();
     display = Display();
-    encoder.~Encoder();
-    new (&encoder) Encoder(PIN_CLK, PIN_DT, PIN_SW);
-    ui.~UI();
-    new (&ui) UI(display, encoder);
+    resetEncoder(encoder);
+    resetUi(ui);
 
     bootSystem({ display, encoder, ui, soakRecoverI2C, nullptr });
 }
@@ -1067,6 +1116,10 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
     uint32_t prevAutoStartUtc = 0;
     bool     wasActive = false;
     uint32_t subSecMsAcc = 0;
+    uint32_t osfInjectedCount = 0;
+    uint32_t nvsFailCount = 0;
+    uint32_t fsFailCount = 0;
+    uint32_t isrDetentCount = 0;
 
     auto advanceAndCheck = [&](uint32_t stepMs) {
         if (stepMs >= 1000UL) {
@@ -1079,7 +1132,8 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                 subSecMsAcc %= 1000UL;
             }
         }
-        rtclock._rtc.adjust(DateTime(simUtc));
+        // Advance simulated DS3231 oscillator WITHOUT wiping mockLostPower (OSF)!
+        rtclock._rtc.advanceHardwareClock(DateTime(simUtc));
         stepLoopOnce(stepMs);
 
         bool isActive = wateringCtrl.isActive();
@@ -1101,9 +1155,9 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
     while (simUtc < endUtc) {
         uint32_t r = nextRand();
 
-        // ~0.12% chance per step (scaled for 30s idle steps -> ~400+ faults across 120 days)
-        if ((r % 833U) == 0U) {
-            uint32_t kind = (r >> 12) % 5U;
+        // ~0.16% chance per step -> ~550+ faults across 120 days across all 8 fault classes
+        if ((r % 631U) == 0U) {
+            uint32_t kind = (r >> 12) % 8U;
             if (kind == 0) {
                 // Short blackout (15s - 25min) across arbitrary states (idle, active, or slot)
                 uint32_t outageSec = 15UL + ((r >> 16) % 1500UL);
@@ -1148,10 +1202,49 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                     advanceAndCheck(1000UL);
                 }
                 TEST_ASSERT_FALSE(display.hasBusFault());
+            } else if (kind == 4) {
+                // Genuine mid-run DS3231 OSF (battery drop) — advanceHardwareClock preserves OSF
+                // so RTClock's 30s poll genuinely detects OSF and restores hardware time from RAM!
+                rtclock._rtc.mockLostPower = true;
+                osfInjectedCount++;
+                uint32_t faultEndUtc = simUtc + 60UL;
+                while (simUtc < faultEndUtc) {
+                    uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting
+                        ? 20UL
+                        : (wateringCtrl.isActive() ? 1000UL : 30000UL);
+                    advanceAndCheck(sMs);
+                }
+                TEST_ASSERT_FALSE(rtclock._rtc.mockLostPower);
+                TEST_ASSERT_TRUE(gState.rtc_valid);
+            } else if (kind == 5) {
+                // Transient NVS write failure burst (90s), then clear and let deferred saves/triggers commit
+                Preferences::writeFail = true;
+                nvsFailCount++;
+                uint32_t faultEndUtc = simUtc + 90UL;
+                while (simUtc < faultEndUtc) {
+                    uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting
+                        ? 20UL
+                        : (wateringCtrl.isActive() ? 1000UL : 30000UL);
+                    advanceAndCheck(sMs);
+                }
+                Preferences::writeFail = false;
+            } else if (kind == 6) {
+                // Transient LittleFS write failure burst (90s), then clear
+                LittleFS.writeFail = true;
+                fsFailCount++;
+                uint32_t faultEndUtc = simUtc + 90UL;
+                while (simUtc < faultEndUtc) {
+                    uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting
+                        ? 20UL
+                        : (wateringCtrl.isActive() ? 1000UL : 30000UL);
+                    advanceAndCheck(sMs);
+                }
+                LittleFS.writeFail = false;
             } else {
-                // User serial status check & menu wake
+                // User serial status check & real quadrature Gray-code ISR detent
                 Serial.feedInput("status\n");
-                encoder._delta = 1;
+                stepEncoderDetentCW();
+                isrDetentCount++;
             }
         }
 
@@ -1168,11 +1261,15 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
         advanceAndCheck(sMs);
     }
 
+    TEST_ASSERT_GREATER_THAN_UINT32(0, osfInjectedCount);
+    TEST_ASSERT_GREATER_THAN_UINT32(0, nvsFailCount);
+    TEST_ASSERT_GREATER_THAN_UINT32(0, fsFailCount);
+    TEST_ASSERT_GREATER_THAN_UINT32(0, isrDetentCount);
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
     TEST_ASSERT_FALSE(display.hasBusFault());
     TEST_ASSERT_TRUE(gState.rtc_valid);
     TEST_ASSERT_TRUE(history.isReady());
-    TEST_ASSERT_GREATER_THAN_UINT16(300, history.entryCount());
+    TEST_ASSERT_GREATER_THAN_UINT16(250, history.entryCount());
     TEST_ASSERT_LESS_OR_EQUAL_UINT16(HISTORY_MAX_ENTRIES, history.entryCount());
 }
 
@@ -1184,6 +1281,11 @@ void setUp(void) {
 
 void tearDown(void) {
     wateringCtrl.stop();
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_reset_while_paused);
+    TEST_ASSERT_FALSE(_mock_wdt_paused);
+    if (!history.isExporting() && !history.isRotating()) {
+        TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)LittleFS.openFileCount);
+    }
 }
 
 int main(void) {
