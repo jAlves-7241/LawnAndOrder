@@ -152,7 +152,8 @@ test/
 * `test_scheduler_cross_midnight_dup_and_dst_mid_hour_suspension_expiry`: Verifies cross-midnight `_isSlotDup()` checks on `dayOffset == 1`, DST fall-back mid-hour suspension expiry suppressing Pass-1 boot catch-up while still allowing Pass 2 to fire, and no NVS `sched_tr` writes on clock set while `!setup_done`.
 * `test_scheduler_dst_fallback_pass2_catchup_after_outage_and_custom_ref_midnight`: Verifies Pass-2 boot catch-up after an outage spanning DST fall-back suspension expiry and `custom_ref_day` midnight anchoring across `EVERY_X_DAYS` schedules.
 * `test_scheduler_compute_next_custom_1day_dup_skip_cycle_expired_and_collisions`: Verifies `computeNext()` skips duplicate 1-day custom slots across midnight, `isCycleExpired()` guards, and consecutive collision handling.
-* `test_scheduler_p2_dst_suppression_persists_catchup_stamping_and_sentinel`: Verifies persisted DST Pass-1 suppressions (`sched_sup`) survive reboot without firing Pass 1 or blocking Pass 2, direct `AUTO` fires stamp earlier catch-up window slots, `{0xFF, 0xFF}` `_lastTriggerSlot` sentinel avoids midnight `{0, 0}` collisions, and post-suspension hotplug catch-up / collision abandonment stamping hold.
+* `test_scheduler_p2_dst_suppressed_persists_reboot_and_is_cycle_expired`: Verifies persisted DST Pass-1 suppressions (`sched_sup`) survive reboot without firing Pass 1 or blocking Pass 2, and `computeNext()` / `isCycleExpired()` respect persisted Pass-1 suppressions.
+* `test_scheduler_p2_direct_fire_stamps_catchup_post_susp_hotplug_midnight_and_collision`: Verifies direct `AUTO` fires stamp earlier catch-up window slots, post-suspension RTC hotplug recovers missed post-expiry slots, `{0xFF, 0xFF}` `_lastTriggerSlot` sentinel avoids midnight `{0, 0}` collisions, and abandoned deferred collisions are stamped cleanly.
 
 ### `test_storage`
 * `test_storage_export_hex_length_and_format`: Verifies exported string length equals `sizeof(AppConfigBlob) * 2` (72 hex chars for NVS v5 + CRC16) with valid uppercase hexadecimal representation.
@@ -182,8 +183,8 @@ test/
 * `test_storage_triggers_retry_exponential_backoff_and_flush`: Verifies failed `sched_tr` writes retry with exponential backoff in `Storage::update()` and flush immediately via `flushPendingTriggers()`.
 * `test_storage_unopened_nvs_surfaces_persistent_save_error`: Verifies unopened NVS (`!_ready`) immediately surfaces `hasPersistentSaveError()` and retries reopening the namespace on backoff.
 * `test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_history`: Verifies deferred NVS reopen avoids `uint32_t` backoff underflow when flash ops advance `millis()`, seeds `_configSeq` from existing flash slots, and fails closed on history cache queries when NVS is unopened.
-* `test_storage_p1_triggers_deferred_behind_cfg_and_nvs_reopen`: Verifies `saveLastTriggers()` defers flash writes while `_savePending` is true (preserving `cfg`-before-`sched_tr` ordering) and `tryReopen()` recovers NVS handles from `!_ready`.
-* `test_storage_p2_has_history_fail_closed_and_n1_migration_upgrade`: Verifies `hasHistoryData()` fails closed via `isKey(KEY_HBLOB)` when `getBytesLength()` returns `0`, and N-1 schema migration handles envelope size collisions and upgrades flash slots cleanly.
+* `test_storage_defers_triggers_behind_pending_cfg_and_try_reopen`: Verifies `saveLastTriggers()` defers flash writes while `_savePending` is true (preserving `cfg`-before-`sched_tr` ordering) and `tryReopen()` recovers NVS handles from `!_ready`.
+* `test_storage_p2_has_history_fail_closed_is_key_and_suppressed_triggers_roundtrip`: Verifies `hasHistoryData()` fails closed via `isKey(KEY_HBLOB)` when `getBytesLength()` returns `0`, and `sched_sup` persists/round-trips alongside `sched_tr`.
 
 ### `test_history`
 * `test_history_entry_to_line_format`: Validates ISO 8601 formatting (`YYYY-MM-DDTHH:MM,<trigger>,d0,d1,d2,d3`) across `AUTO` ('A'), `MANUAL` ('M'), and `CUSTOM` ('C') triggers.
@@ -223,8 +224,8 @@ test/
 * `test_history_over_8_pending_dedup_corrupt_cache_resync_canonical_export_and_rot_backoff`: Verifies `>8` pending entry dedup via `prevValidPend`, RAM cache resync after corrupt-line scrubbing, canonical CSV export formatting, rotation failure backoff, and zeroing RAM state when forced-clear `format()` fails.
 * `test_history_force_clear_unready_still_wipes_mountable_fs_and_fail_closed_nvs`: Verifies `clear(true)` on an unready FS still wipes/reformats mountable LittleFS and handles fail-closed unopened NVS safely.
 * `test_history_mounted_format_nvs_clear_early_rot_backoff_and_valid_line_count`: Verifies mounted `clear(true, true)` clears NVS `hblob` when `format()` succeeds but post-format `begin(false)` fails (while preserving `hblob` if `format()` fails), early `_rotateAndAppend()` open failures arm rotation backoff, and `_countLines()` counts only `_lineToEntry()`-valid records.
-* `test_history_p1_rejects_torn_csv_and_prevents_hblob_poisoning`: Verifies `_lineToEntry()` strictly rejects torn/truncated CSV rows and negative/out-of-range durations, and single-pass `_rebuildIndexFromDisk()` refuses to poison NVS `hblob` on transient read errors.
-* `test_history_p2_pending_unlink_truncate_and_over8_partial_replay_dedup`: Verifies failed `/hist_pend.txt` unlink truncates the journal (`"w"`) to prevent stale replay and `>8` pending entry partial-replay deduplication scans from the latest matched tail line.
+* `test_history_rebuild_read_error_does_not_poison_nvs_hblob`: Verifies `_lineToEntry()` strictly rejects torn/truncated CSV rows and negative/out-of-range durations, and single-pass `_rebuildIndexFromDisk()` refuses to poison NVS `hblob` on transient read errors.
+* `test_history_p2_pending_truncate_fallback_and_large_partial_replay_dedup`: Verifies failed `/hist_pend.txt` unlink truncates the journal (`"w"`) to prevent stale replay and `>8` pending entry partial-replay deduplication scans from the latest matched tail line.
 
 ### `test_terminal`
 * `test_terminal_help_command`: Help menu formatting and command presence.
@@ -270,8 +271,8 @@ test/
 * `test_terminal_no_arg_commands_reject_trailing_arguments`: Verifies all zero-argument CLI commands reject unexpected trailing arguments with `TXT_TERM_ERR_NO_ARGS`.
 * `test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard`: Verifies post-export input drain resets `_lastWasCr` cleanly and `set_time` respects `!setup_done` scheduler guards.
 * `test_terminal_reboot_active_notice_and_log_clears_tail_dirty`: Verifies `reboot` emits `TXT_TERM_REBOOT_ACTIVE` only when an active cycle has persisted recovery state (omitted for `TEST`), and `terminalAwareLog()` clears `_tailDirty` after redrawing a mid-line buffer.
-* `test_terminal_p1_import_setup_guard_and_custom_anchor_order`: Verifies `import_config` pre-anchors `custom_ref_day` before saving `cfg` and skips `scheduler.onModeChanged()` when `setup_done == false`.
-* `test_terminal_p2_tab_input_and_single_command_per_tick_cap`: Verifies `'\t'` maps to `' '` in `_insertChar()` and `Terminal::update()` dispatches at most 1 command per tick while swallowing CRLF cleanly.
+* `test_terminal_import_config_setup_done_guard_and_preanchors_custom_ref_day`: Verifies `import_config` pre-anchors `custom_ref_day` before saving `cfg` and skips `scheduler.onModeChanged()` when `setup_done == false`.
+* `test_terminal_p2_single_cmd_per_tick_and_tab_separator`: Verifies `'\t'` maps to `' '` in `_insertChar()` and `Terminal::update()` dispatches at most 1 command per tick while swallowing CRLF cleanly.
 
 ### `test_ui`
 * `test_display_delta_rows_and_nullptr_preservation_across_refresh`: Verifies shadow-buffer delta writes, `nullptr` row preservation across `recover()` and 60s full refreshes, and absence of `0xFF` corruption bytes.

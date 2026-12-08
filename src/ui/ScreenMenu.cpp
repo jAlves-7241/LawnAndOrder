@@ -39,7 +39,7 @@ void ScreenMenu::update(UI& ui) {
     if ((_mid == MenuID::MANUAL || _mid == MenuID::CUSTOM_ZONAS || _mid == MenuID::TESTES) &&
         gState.watering.active && !_lastWateringActive) {
         _lastWateringActive = true;
-        ui.showWateringActiveInfo(MenuID::MAIN);
+        ui.showWateringActiveInfo(_mid == MenuID::TESTES ? MenuID::DEF : MenuID::MAIN);
         return;
     }
     if ((_mid == MenuID::MAIN && _lastWateringActive != gState.watering.active) ||

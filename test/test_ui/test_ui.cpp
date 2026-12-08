@@ -2559,6 +2559,7 @@ static void test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_
     gState.watering.active = true;
     testUi.update();
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::DEF, testUi.getScreenInfo()._backMenu);
 
     gState.custom_sel[0] = true;
     testUi.dispatchAction("dur_pick:custom");

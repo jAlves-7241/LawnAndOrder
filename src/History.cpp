@@ -209,6 +209,9 @@ bool History::begin(bool formatOnFail) {
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
             } else if (!LittleFS.remove(HIST_PENDING_FILE)) {
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+                // Fallback: truncate pending journal so already-replayed lines cannot replay again
+                File trunc = LittleFS.open(HIST_PENDING_FILE, "w");
+                if (trunc) trunc.close();
             }
             if (replayed > 0) {
                 replayedPending = true;
@@ -1520,6 +1523,8 @@ void History::update() {
             if (allFallbackOk && LittleFS.exists(HIST_PENDING_FILE) &&
                 !LittleFS.remove(HIST_PENDING_FILE)) {
                 LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+                File trunc = LittleFS.open(HIST_PENDING_FILE, "w");
+                if (trunc) trunc.close();
             }
             // Rebuild consistent state from the actual file (single pass; skip NVS on read error)
             _rebuildIndexFromDisk(true);
