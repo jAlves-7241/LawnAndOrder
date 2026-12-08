@@ -59,11 +59,9 @@ public:
     uint8_t endTransmission(bool sendStop = true) {
         (void)sendStop;
         if (enforceInitialized && !initialized) return 4;
-        if (!_txBuf.empty()) {
-            auto it = _slaves.find(_lastAddr);
-            if (it != _slaves.end() && it->second.first) {
-                return it->second.first(_lastAddr, _txBuf.data(), _txBuf.size());
-            }
+        auto it = _slaves.find(_lastAddr);
+        if (it != _slaves.end() && it->second.first) {
+            return it->second.first(_lastAddr, _txBuf.empty() ? nullptr : _txBuf.data(), _txBuf.size());
         }
         for (uint8_t a : detectedAddresses) {
             if (a == _lastAddr) return 0;
@@ -94,6 +92,7 @@ public:
 
     void reset() {
         detectedAddresses.clear();
+        _slaves.clear();
         beginCalls = 0;
         beginFail = false;
         initialized = false;

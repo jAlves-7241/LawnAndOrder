@@ -58,21 +58,31 @@ typedef uint8_t byte;
 // Mock Timing
 extern uint32_t _mock_millis;
 extern uint32_t _mock_micros;
+extern uint32_t _mock_us_carry;
 extern int64_t  _mock_esp_timer_us;
 
 inline uint32_t millis() { return _mock_millis; }
 inline uint32_t micros() { return _mock_micros; }
+inline void _advanceMockSubMsUs(uint32_t us) {
+    _mock_micros += us;
+    _mock_esp_timer_us += (int64_t)us;
+    _mock_us_carry += us;
+    if (_mock_us_carry >= 1000UL) {
+        _mock_millis += _mock_us_carry / 1000UL;
+        _mock_us_carry %= 1000UL;
+    }
+}
 inline void delay(uint32_t ms) {
     _mock_millis += ms;
     _mock_micros += ms * 1000UL;
     _mock_esp_timer_us += (int64_t)ms * 1000LL;
 }
 inline void delayMicroseconds(unsigned int us) {
-    _mock_micros += us;
-    _mock_esp_timer_us += (int64_t)us;
+    _advanceMockSubMsUs((uint32_t)us);
 }
 inline void setMockMillis(uint32_t ms) {
     _mock_millis = ms;
+    _mock_us_carry = 0;
     _mock_esp_timer_us = (int64_t)ms * 1000LL;
 }
 inline void advanceMockMillis(uint32_t ms) {
@@ -84,8 +94,7 @@ inline void setMockMicros(uint32_t us) {
     _mock_micros = us;
 }
 inline void advanceMockMicros(uint32_t us) {
-    _mock_micros += us;
-    _mock_esp_timer_us += (int64_t)us;
+    _advanceMockSubMsUs(us);
 }
 
 // Interrupt tracking stubs

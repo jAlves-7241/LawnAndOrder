@@ -1,4 +1,5 @@
 #include <unity.h>
+#include <algorithm>
 #include <vector>
 #include <utility>
 
@@ -8,10 +9,12 @@
 #include "../../src/AppState.cpp"
 #include "../../lib/LiquidCrystal_I2C/LiquidCrystal_I2C.h"
 #include "../../lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp"
+#include "Display.h"
+#include "../../src/Display.cpp"
 
 namespace {
 
-static const uint8_t TEST_LCD_ADDR = 0x27;
+static const uint8_t TEST_LCD_ADDR = LCD_ADDR;
 
 struct PcfCapture {
     std::vector<uint8_t> rawBytes;
@@ -31,6 +34,11 @@ static PcfCapture gPcf;
 
 static uint8_t mockPcfTx(uint8_t addr, const uint8_t* txBuf, size_t txLen) {
     if (addr != TEST_LCD_ADDR) return 2;
+    const bool present = std::find(Wire.detectedAddresses.begin(),
+                                   Wire.detectedAddresses.end(),
+                                   addr) != Wire.detectedAddresses.end();
+    if (!present) return 2;
+    if (txLen == 0) return 0; // 0-byte presence probe ACK without latching data
     gPcf.txCount++;
     if (gPcf.failAfterTx > 0 && gPcf.txCount >= gPcf.failAfterTx) {
         return gPcf.failCode;
@@ -80,7 +88,7 @@ void setUp(void) {
 }
 
 void tearDown(void) {
-    Wire.setSlaveHandlers(0, nullptr, nullptr);
+    Wire.setSlaveHandlers(TEST_LCD_ADDR, nullptr, nullptr);
 }
 
 void test_lcd_init_fast_abort_on_nack_and_wire_begin_control(void) {
@@ -367,6 +375,102 @@ void test_lcd_state_rollback_on_i2c_error_preserves_backlight_and_display(void) 
     TEST_ASSERT_EQUAL_HEX8(LCD_DISPLAYCONTROL | LCD_DISPLAYOFF | LCD_CURSORON | LCD_BLINKOFF, rbCmds[0].second);
 }
 
+static uint32_t _dispErrCbCalls = 0;
+static void testDispErrCb() {
+    _dispErrCbCalls++;
+}
+
+void test_display_real_lcd_wire_integration_delta_fault_and_recover(void) {
+    // End-to-end integration: real Display.cpp -> real lib/LiquidCrystal_I2C.cpp -> Wire -> PCF8574
+    Wire.enforceInitialized = true;
+    Wire.begin();
+    Wire.detectedAddresses.push_back(TEST_LCD_ADDR);
+    _dispErrCbCalls = 0;
+
+    Display disp;
+    disp.setErrorCallback(testDispErrCb);
+    disp.begin();
+    TEST_ASSERT_FALSE(disp.hasBusFault());
+    TEST_ASSERT_TRUE(disp.isBacklightOn());
+
+    // Verify 4-bit HD44780 reset nibbles were sent by Display::begin()
+    auto initNibbles = decodeLatchedNibbles(gPcf.rawBytes);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(14, (uint32_t)initNibbles.size());
+    TEST_ASSERT_EQUAL_HEX8(0x30, initNibbles[0].second);
+    TEST_ASSERT_EQUAL_HEX8(0x20, initNibbles[3].second);
+
+    // 1. setRows() writes all 4 rows with exact DDRAM offsets (0x00, 0x40, 0x14, 0x54) and backlight ON
+    gPcf.reset();
+    disp.setRows("Row0", "Row1", "Row2", "Row3");
+    TEST_ASSERT_FALSE(disp.hasBusFault());
+    auto frameBytes = decodeBytesFrom(decodeLatchedNibbles(gPcf.rawBytes), 0);
+    // 4 rows * (1 setCursor cmd + 20 data chars) = 84 HD44780 bytes
+    TEST_ASSERT_EQUAL_UINT32(84, (uint32_t)frameBytes.size());
+    TEST_ASSERT_EQUAL_HEX8(LCD_SETDDRAMADDR | 0x00, frameBytes[0].second);
+    TEST_ASSERT_EQUAL_CHAR('R', (char)frameBytes[1].second);
+    TEST_ASSERT_EQUAL_CHAR('0', (char)frameBytes[4].second);
+    TEST_ASSERT_EQUAL_HEX8(LCD_SETDDRAMADDR | 0x40, frameBytes[21].second);
+    TEST_ASSERT_EQUAL_HEX8(LCD_SETDDRAMADDR | 0x14, frameBytes[42].second);
+    TEST_ASSERT_EQUAL_HEX8(LCD_SETDDRAMADDR | 0x54, frameBytes[63].second);
+    for (uint8_t b : gPcf.rawBytes) {
+        TEST_ASSERT_TRUE((b & LCD_BACKLIGHT) != 0);
+    }
+
+    // 2. Identical setRows() emits ZERO I2C transactions (shadow delta dedup)
+    gPcf.reset();
+    disp.setRows("Row0", "Row1", "Row2", "Row3");
+    TEST_ASSERT_EQUAL_UINT32(0, gPcf.txCount);
+
+    // 3. Partial row update emits ONLY row 1 changed column span ("Changed1" = cols 0..7 -> 1 setCursor + 8 chars = 9 bytes)
+    gPcf.reset();
+    disp.setRows(nullptr, "Changed1", nullptr, nullptr);
+    auto deltaBytes = decodeBytesFrom(decodeLatchedNibbles(gPcf.rawBytes), 0);
+    TEST_ASSERT_EQUAL_UINT32(9, (uint32_t)deltaBytes.size());
+    TEST_ASSERT_EQUAL_HEX8(LCD_SETDDRAMADDR | 0x40, deltaBytes[0].second);
+    TEST_ASSERT_EQUAL_CHAR('C', (char)deltaBytes[1].second);
+    TEST_ASSERT_EQUAL_CHAR('1', (char)deltaBytes[8].second);
+
+    // 4. Mid-frame I2C fault trips hasBusFault(); 3 consecutive failures invoke recovery callback,
+    //    and recover() re-runs real 4-bit HD44780 init + flushes all 4 shadow rows coherently
+    gPcf.reset();
+    gPcf.failAfterTx = 10; // fail midway through row 2 write
+    gPcf.failCode = 4;
+    disp.setRows(nullptr, nullptr, "FaultRow2", "FaultRow3");
+    TEST_ASSERT_TRUE(disp.hasBusFault());
+    // 2 more failed retries across cooldown reach the 3-error recovery threshold
+    for (int retry = 0; retry < 2; retry++) {
+        advanceMockMillis(1100);
+        gPcf.reset();
+        gPcf.failAfterTx = 1;
+        gPcf.failCode = 4;
+        disp.sync();
+    }
+    TEST_ASSERT_EQUAL_UINT32(1, _dispErrCbCalls);
+
+    // Bus recovers: recover() re-runs real 4-bit HD44780 init and flushes all 4 shadow rows coherently
+    gPcf.reset();
+    disp.recover();
+    TEST_ASSERT_FALSE(disp.hasBusFault());
+    auto recNibbles = decodeLatchedNibbles(gPcf.rawBytes);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(14 + 84 * 2, (uint32_t)recNibbles.size());
+    TEST_ASSERT_EQUAL_HEX8(0x30, recNibbles[0].second);
+    TEST_ASSERT_EQUAL_HEX8(0x20, recNibbles[3].second);
+
+    // 5. backlightOff() + displayOff() emit LCD_NOBACKLIGHT and LCD_DISPLAYOFF over real PCF8574 I2C
+    gPcf.reset();
+    disp.backlightOff();
+    TEST_ASSERT_FALSE(disp.isBacklightOn());
+    for (uint8_t b : gPcf.rawBytes) {
+        TEST_ASSERT_TRUE((b & LCD_BACKLIGHT) == 0);
+    }
+    gPcf.reset();
+    disp.displayOff();
+    TEST_ASSERT_FALSE(disp.isDisplayOn());
+    auto sleepCmds = decodeBytesFrom(decodeLatchedNibbles(gPcf.rawBytes), 0);
+    TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)sleepCmds.size());
+    TEST_ASSERT_EQUAL_HEX8(LCD_DISPLAYCONTROL | LCD_DISPLAYOFF | LCD_CURSOROFF | LCD_BLINKOFF, sleepCmds[0].second);
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_lcd_init_fast_abort_on_nack_and_wire_begin_control);
@@ -374,5 +478,6 @@ int main(void) {
     RUN_TEST(test_lcd_mid_print_i2c_error_short_circuits_and_clear_error);
     RUN_TEST(test_lcd_set_cursor_bounds_uninitialized_guard_and_create_char);
     RUN_TEST(test_lcd_state_rollback_on_i2c_error_preserves_backlight_and_display);
+    RUN_TEST(test_display_real_lcd_wire_integration_delta_fault_and_recover);
     return UNITY_END();
 }

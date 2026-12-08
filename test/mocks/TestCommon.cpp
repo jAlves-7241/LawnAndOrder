@@ -5,6 +5,7 @@
 // Define global mock variables
 uint32_t _mock_millis = 1000;
 uint32_t _mock_micros = 1000000;
+uint32_t _mock_us_carry = 0;
 int64_t  _mock_esp_timer_us = 1000000LL;
 uint8_t _mock_gpio[64] = {};
 uint8_t _mock_gpio_mode[64] = {};
@@ -31,6 +32,7 @@ void terminalAwareLog(const char* msg) {
 void resetAllTestMocks() {
     _mock_millis = 1000;
     _mock_micros = 1000000;
+    _mock_us_carry = 0;
     _mock_esp_timer_us = 1000000LL;
     memset(_mock_gpio, HIGH, sizeof(_mock_gpio));
     memset(_mock_gpio_mode, 0, sizeof(_mock_gpio_mode));
@@ -47,6 +49,7 @@ void resetAllTestMocks() {
     LittleFS.reset();
     Preferences::resetStorage();
     Wire.reset();
+    RTC_DS3231::reregisterActive();
     ESP.reset();
     _log_suspended = false;
     _log_suppressed_total = 0;

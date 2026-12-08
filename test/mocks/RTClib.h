@@ -177,9 +177,16 @@ public:
         }
     }
 
+    static void reregisterActive() {
+        if (activeInstance) {
+            activeInstance->_registerWire();
+        }
+    }
+
     bool begin() {
         _registerWire();
-        return mockPresent;
+        Wire.beginTransmission(0x68);
+        return Wire.endTransmission() == 0;
     }
     bool lostPower() { return mockLostPower; }
     void adjust(const DateTime& dt) {
@@ -187,6 +194,11 @@ public:
         _current = dt;
         mockLostPower = false;
         mockRawOverride = false;
+    }
+    // Advances the simulated DS3231 hardware oscillator without clearing OSF (mockLostPower)
+    // or raw register overrides — use in soak/fault tests to step hardware time realistically.
+    void advanceHardwareClock(const DateTime& dt) {
+        _current = dt;
     }
     DateTime now() { return _current; }
     void resetMock() {

@@ -21,8 +21,10 @@ public:
     std::string removeFailPath;
     std::string openFailPath;
     bool renameFail = false;
-    bool bufferedSize = false;
+    bool bufferedSize = true;
     size_t maxTotalBytes = 0;
+    size_t openFileCount = 0;
+    size_t maxOpenFiles = 5; // Matches ESP32 LittleFS default max_open_files
 
     void reset() {
         mounted = false;
@@ -37,8 +39,10 @@ public:
         removeFailPath.clear();
         openFailPath.clear();
         renameFail = false;
-        bufferedSize = false;
+        bufferedSize = true;
         maxTotalBytes = 0;
+        openFileCount = 0;
+        maxOpenFiles = 5;
         files.clear();
         generation++;
     }
@@ -48,6 +52,7 @@ public:
             if (formatOnFail && !formatFail) {
                 files.clear();
                 generation++;
+                openFileCount = 0;
                 mountFail = false;
                 writeFail = false;
                 partialWriteFail = false;
@@ -58,7 +63,7 @@ public:
                 removeFailPath.clear();
                 openFailPath.clear();
                 renameFail = false;
-                bufferedSize = false;
+                bufferedSize = true;
                 maxTotalBytes = 0;
                 mounted = true;
                 return true;
@@ -74,6 +79,7 @@ public:
         if (formatFail) return false;
         files.clear();
         generation++;
+        openFileCount = 0;
         mountFail = postFormatMountFail;
         postFormatMountFail = false;
         writeFail = false;
@@ -84,7 +90,7 @@ public:
         removeFailPath.clear();
         openFailPath.clear();
         renameFail = false;
-        bufferedSize = false;
+        bufferedSize = true;
         maxTotalBytes = 0;
         return true;
     }
@@ -96,22 +102,26 @@ public:
     File open(const char* path, const char* mode = "r") {
         if (!mounted || !path || path[0] != '/') return File();
         if (!openFailPath.empty() && openFailPath == path) return File();
+        if (maxOpenFiles > 0 && openFileCount >= maxOpenFiles) return File();
         std::string p(path);
         std::string m(mode ? mode : "r");
 
         if (m == "w") {
             files[p] = "";
-            return File(p, m, &files, &generation, generation, &writeFail, nullptr, &bufferedSize, &partialWriteFail, nullptr, &maxTotalBytes);
+            openFileCount++;
+            return File(p, m, &files, &generation, generation, &writeFail, nullptr, &bufferedSize, &partialWriteFail, nullptr, &maxTotalBytes, &openFileCount);
         } else if (m == "a") {
             if (files.find(p) == files.end()) {
                 files[p] = "";
             }
-            return File(p, m, &files, &generation, generation, &writeFail, nullptr, &bufferedSize, &partialWriteFail, nullptr, &maxTotalBytes);
+            openFileCount++;
+            return File(p, m, &files, &generation, generation, &writeFail, nullptr, &bufferedSize, &partialWriteFail, nullptr, &maxTotalBytes, &openFileCount);
         } else {
             // Read mode
             auto it = files.find(p);
             if (it == files.end()) return File();
-            return File(p, m, &files, &generation, generation, nullptr, &readFail, &bufferedSize, nullptr, &readFailAfter);
+            openFileCount++;
+            return File(p, m, &files, &generation, generation, nullptr, &readFail, &bufferedSize, nullptr, &readFailAfter, nullptr, &openFileCount);
         }
     }
 

@@ -1,7 +1,10 @@
 #pragma once
+#ifndef LiquidCrystal_I2C_h
+#define LiquidCrystal_I2C_h
 
 #include <stdint.h>
 #include <string.h>
+#include "Wire.h"
 
 class LiquidCrystal_I2C {
 public:
@@ -36,8 +39,16 @@ public:
 
     void init(bool initWire, bool displayOn = true, int8_t backlightOn = -1) {
         lastInstance = this;
-        if (initWire) initWireCalls++;
+        if (initWire) {
+            initWireCalls++;
+            Wire.begin();
+        }
         initCalls++;
+        if (Wire.enforceInitialized && !Wire.initialized) {
+            _i2cErr = 4;
+            initialized = false;
+            return;
+        }
         _i2cErr = mockI2cError;
         if (_i2cErr != 0) {
             initialized = false;
@@ -55,44 +66,24 @@ public:
     void clearError() { _i2cErr = 0; }
 
     void backlight() {
-        if (_i2cErr != 0) return;
-        if (mockI2cError != 0) {
-            _i2cErr = mockI2cError;
-            return;
-        }
+        if (!_checkBus()) return;
         backlightState = true;
     }
     void noBacklight() {
-        if (_i2cErr != 0) return;
-        if (mockI2cError != 0) {
-            _i2cErr = mockI2cError;
-            return;
-        }
+        if (!_checkBus()) return;
         backlightState = false;
     }
     void display() {
-        if (_i2cErr != 0) return;
-        if (mockI2cError != 0) {
-            _i2cErr = mockI2cError;
-            return;
-        }
+        if (!_checkBus()) return;
         displayState = true;
     }
     void noDisplay() {
-        if (_i2cErr != 0) return;
-        if (mockI2cError != 0) {
-            _i2cErr = mockI2cError;
-            return;
-        }
+        if (!_checkBus()) return;
         displayState = false;
     }
 
     void clear() {
-        if (_i2cErr != 0) return;
-        if (mockI2cError != 0) {
-            _i2cErr = mockI2cError;
-            return;
-        }
+        if (!_checkBus()) return;
         for (int r = 0; r < 4; r++) {
             memset(screen[r], ' ', 20);
             screen[r][20] = '\0';
@@ -103,17 +94,19 @@ public:
     }
 
     void setCursor(uint8_t col, uint8_t row) {
-        if (_i2cErr != 0) return;
-        if (mockI2cError != 0) {
-            _i2cErr = mockI2cError;
-            return;
-        }
-        cursorCol = (col < _cols) ? col : _cols;
+        if (!_checkBus()) return;
+        uint8_t maxCol = (_cols > 0) ? (uint8_t)(_cols - 1) : 0;
+        cursorCol = (col < _cols) ? col : maxCol;
         cursorRow = (row < 4) ? row : 3;
     }
 
     size_t print(const char* s) {
         if (_i2cErr != 0) return 0;
+        if (Wire.enforceInitialized && !Wire.initialized) {
+            _i2cErr = 4;
+            printCalls++;
+            return 0;
+        }
         if (mockI2cError != 0) {
             _i2cErr = mockI2cError;
             printCalls++;
@@ -135,4 +128,20 @@ public:
     }
 
     void createChar(uint8_t location, uint8_t charmap[]) { (void)location; (void)charmap; }
+
+private:
+    bool _checkBus() {
+        if (_i2cErr != 0) return false;
+        if (Wire.enforceInitialized && !Wire.initialized) {
+            _i2cErr = 4;
+            return false;
+        }
+        if (mockI2cError != 0) {
+            _i2cErr = mockI2cError;
+            return false;
+        }
+        return true;
+    }
 };
+
+#endif // LiquidCrystal_I2C_h

@@ -5,6 +5,7 @@
 #include <string.h>
 #include <string>
 #include <map>
+#include <memory>
 #include <vector>
 
 #define SeekSet 0
@@ -28,6 +29,29 @@ public:
     bool* bufferedSizePtr = nullptr;
     size_t* maxTotalBytesPtr = nullptr;
 
+    struct OpenHandleGuard {
+        size_t* openCountPtr = nullptr;
+        const uint64_t* fsGenPtr = nullptr;
+        uint64_t openGen = 0;
+        bool released = false;
+
+        OpenHandleGuard(size_t* cntPtr, const uint64_t* genPtr, uint64_t gen)
+            : openCountPtr(cntPtr), fsGenPtr(genPtr), openGen(gen), released(false) {}
+
+        void release() {
+            if (!released) {
+                released = true;
+                if (openCountPtr && (!fsGenPtr || *fsGenPtr == openGen) && *openCountPtr > 0) {
+                    (*openCountPtr)--;
+                }
+            }
+        }
+
+        ~OpenHandleGuard() { release(); }
+    };
+
+    std::shared_ptr<OpenHandleGuard> _handleGuard;
+
     File() : filesMapPtr(nullptr), fsGenPtr(nullptr), openGen(0),
              readPos(0), committedSize(0), isOpen(false),
              writeFailPtr(nullptr), partialWritePtr(nullptr),
@@ -38,12 +62,16 @@ public:
          const uint64_t* genPtr, uint64_t gen,
          bool* wfPtr = nullptr, bool* rfPtr = nullptr,
          bool* bufSizePtr = nullptr, bool* pwPtr = nullptr,
-         int* rfAfterPtr = nullptr, size_t* maxBytesPtr = nullptr)
+         int* rfAfterPtr = nullptr, size_t* maxBytesPtr = nullptr,
+         size_t* openCountPtr = nullptr)
         : path(p), mode(m), filesMapPtr(mapPtr), fsGenPtr(genPtr), openGen(gen),
           readPos(0), committedSize(0), isOpen(true),
           writeFailPtr(wfPtr), partialWritePtr(pwPtr),
           readFailPtr(rfPtr), readFailAfterPtr(rfAfterPtr),
           bufferedSizePtr(bufSizePtr), maxTotalBytesPtr(maxBytesPtr) {
+        if (openCountPtr) {
+            _handleGuard = std::make_shared<OpenHandleGuard>(openCountPtr, genPtr, gen);
+        }
         if (std::string* c = _content()) {
             committedSize = c->size();
         }
@@ -57,6 +85,10 @@ public:
 
     void close() {
         _commitOrRollback();
+        if (_handleGuard) {
+            _handleGuard->release();
+            _handleGuard.reset();
+        }
         isOpen = false;
         filesMapPtr = nullptr;
         fsGenPtr = nullptr;
@@ -119,13 +151,13 @@ public:
         return (unsigned char)(*c)[readPos++];
     }
 
-    int read(uint8_t* buf, size_t size) {
-        if (mode != "r") return -1;
+    size_t read(uint8_t* buf, size_t size) {
+        if (mode != "r") return 0;
         std::string* c = _content();
         if (!c || !buf || size == 0 || readPos >= c->size()) return 0;
         if (readFailPtr && *readFailPtr) return 0;
         if (readFailAfterPtr && *readFailAfterPtr >= 0) {
-            if (*readFailAfterPtr == 0) return -1;
+            if (*readFailAfterPtr == 0) return 0; // Matches ESP32 Core 3.x VFSFileImpl::read (size_t 0 on I/O error)
             (*readFailAfterPtr)--;
         }
         size_t avail = c->size() - readPos;
@@ -134,7 +166,7 @@ public:
             memcpy(buf, c->data() + readPos, toRead);
             readPos += toRead;
         }
-        return (int)toRead;
+        return toRead;
     }
 
     size_t size() const {

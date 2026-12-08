@@ -29,6 +29,13 @@ public:
     bool begin(const char* name, bool readOnly = false) {
         if (opDelayMs > 0) advanceMockMillis(opDelayMs);
         if (!_currentNs.empty() || beginFail || !name || name[0] == '\0' || strlen(name) > 15U) return false;
+        if (readOnly) {
+            // Matches ESP-IDF nvs_open(NVS_READONLY): fails with ESP_ERR_NVS_NOT_FOUND if namespace never created
+            if (_storage.find(name) == _storage.end()) return false;
+        } else {
+            // Matches ESP-IDF nvs_open(NVS_READWRITE): creates namespace entry in NVS immediately
+            _storage[name];
+        }
         _currentNs = name;
         _readOnly = readOnly;
         return true;

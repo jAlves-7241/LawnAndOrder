@@ -66,6 +66,11 @@ void setUp(void) {
 
 void tearDown(void) {
     wateringCtrl.stop();
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_reset_while_paused);
+    TEST_ASSERT_FALSE(_mock_wdt_paused);
+    if (!history.isExporting() && !history.isRotating()) {
+        TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)LittleFS.openFileCount);
+    }
 }
 
 struct UnitTestAccess {
