@@ -1191,6 +1191,107 @@ static void test_storage_p2_has_history_fail_closed_is_key_and_suppressed_trigge
     TEST_ASSERT_FALSE(mig);
 }
 
+static void test_storage_factory_reset_pending_states_and_guards(void) {
+    // Seed config, history cache, triggers, and recovery state in NVS
+    gState.setup_done = true;
+    gState.mode = AppMode::INTENSO;
+    TEST_ASSERT_TRUE(storage.save());
+
+    HistoryEntry cache[HISTORY_DISPLAY] = {};
+    cache[0] = { 2026, 6, 10, 8, 0, { 10, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    storage.saveHistoryCache(cache, sizeof(cache), 1, 28);
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+
+    uint32_t trIn[MAX_SLOTS_PER_MODE] = { 1780000000UL, 0, 0, 0 };
+    uint32_t supIn[MAX_SLOTS_PER_MODE] = { 1780000060UL, 0, 0, 0 };
+    storage.saveLastTriggers(trIn, MAX_SLOTS_PER_MODE, supIn);
+
+    RecoveryState recIn = {};
+    recIn.active = true;
+    recIn.start_unix_time = 1780000000UL;
+    recIn.queueLen = 1;
+    recIn.queuePos = 0;
+    recIn.queue[0] = { 0, 600000UL };
+    recIn.trigger = WaterTrigger::AUTO;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(recIn));
+
+    // 1. Write failure on beginFactoryReset() leaves existing NVS untouched
+    Preferences::writeFail = true;
+    TEST_ASSERT_FALSE(storage.beginFactoryReset());
+    Preferences::writeFail = false;
+    TEST_ASSERT_FALSE(storage.isFactoryResetPending());
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+
+    // 2. Commit RST_PENDING_ALL: all data readers fail-closed and saveHistoryCache is blocked
+    TEST_ASSERT_TRUE(storage.beginFactoryReset());
+    TEST_ASSERT_TRUE(storage.isFactoryResetPending());
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+
+    initAppState();
+    TEST_ASSERT_FALSE(storage.load());
+    TEST_ASSERT_EQUAL(ConfigLoadResult::EMPTY, storage.lastLoadResult());
+    TEST_ASSERT_FALSE(storage.configLoadFailed());
+
+    uint16_t hcLines = 99;
+    TEST_ASSERT_FALSE(storage.loadHistoryCache(cache, sizeof(cache), hcLines));
+    uint32_t trOut[MAX_SLOTS_PER_MODE] = {}, supOut[MAX_SLOTS_PER_MODE] = {};
+    TEST_ASSERT_FALSE(storage.loadLastTriggers(trOut, MAX_SLOTS_PER_MODE, supOut));
+    RecoveryState recOut = {};
+    TEST_ASSERT_FALSE(storage.loadRecoveryState(recOut));
+
+    // 3. While RST_PENDING_ALL is set and NVS is write-failed, save() refuses to write new config
+    gState.setup_done = true;
+    gState.mode = AppMode::FRACO;
+    Preferences::writeFail = true;
+    TEST_ASSERT_FALSE(storage.save());
+    TEST_ASSERT_TRUE(storage.isFactoryResetPending());
+    Preferences::writeFail = false;
+
+    // 4. clearDataKeysKeepHistoryWipe() erases all 6 data keys and downgrades to RST_PENDING_HIST
+    TEST_ASSERT_TRUE(storage.clearDataKeysKeepHistoryWipe());
+    TEST_ASSERT_FALSE(storage.isFactoryResetPending());
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+
+    // New settings can be saved & reloaded cleanly while RST_PENDING_HIST stays active
+    gState.setup_done = true;
+    gState.mode = AppMode::FRACO;
+    TEST_ASSERT_TRUE(storage.save());
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_EQUAL(AppMode::FRACO, gState.mode);
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+    // saveHistoryCache stays blocked while history wipe is pending
+    storage.saveHistoryCache(cache, sizeof(cache), 1, 28);
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+
+    // 5. clearHistoryWipePending() removes rst_p without touching newly saved config
+    TEST_ASSERT_TRUE(storage.clearHistoryWipePending());
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+    TEST_ASSERT_TRUE(storage.clearHistoryWipePending()); // idempotent when absent
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_EQUAL(AppMode::FRACO, gState.mode);
+
+    // 6. Auto-downgrade on save() when RST_PENDING_ALL recovers without boot clear
+    TEST_ASSERT_TRUE(storage.beginFactoryReset());
+    TEST_ASSERT_TRUE(storage.isFactoryResetPending());
+    gState.mode = AppMode::MEDIO;
+    TEST_ASSERT_TRUE(storage.save());
+    TEST_ASSERT_FALSE(storage.isFactoryResetPending());
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+    TEST_ASSERT_TRUE(storage.clearHistoryWipePending());
+
+    // 7. When !_ready, reset-pending queries fail safe (false) while hasHistoryData fails closed (true)
+    storage = Storage();
+    TEST_ASSERT_FALSE(storage.isFactoryResetPending());
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+    TEST_ASSERT_TRUE(storage.hasHistoryData());
+}
+
 };
 
 void setUp(void) {
@@ -1232,5 +1333,6 @@ int main(void) {
     RUN_UT(test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_history);
     RUN_UT(test_storage_defers_triggers_behind_pending_cfg_and_try_reopen);
     RUN_UT(test_storage_p2_has_history_fail_closed_is_key_and_suppressed_triggers_roundtrip);
+    RUN_UT(test_storage_factory_reset_pending_states_and_guards);
     return UNITY_END();
 }

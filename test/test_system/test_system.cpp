@@ -575,6 +575,128 @@ static void test_terminal_real_ui_integration_set_time_import_and_clear_history(
     TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)LittleFS.openFileCount);
 }
 
+static void test_factory_reset_power_loss_and_flash_failure_never_resurrect_history(void) {
+    const uint32_t bootUtc = DateTime(2026, 7, 15, 7, 30, 0).unixtime();
+
+    auto bootFresh = [&]() {
+        resetRamForReboot(bootUtc);
+        bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
+    };
+
+    // Seed an active configured device with config, triggers, recovery state, and LittleFS history
+    auto seedPopulatedDevice = [&]() {
+        Preferences::resetStorage();
+        LittleFS.reset();
+        bootFresh();
+        gState.setup_done = true;
+        gState.mode = AppMode::INTENSO;
+        gState.zones[0] = { "Zone 1", true, 10 };
+        TEST_ASSERT_TRUE(storage.save());
+
+        uint32_t tr[MAX_SLOTS_PER_MODE] = { bootUtc - 300U, 0, 0, 0 };
+        storage.saveLastTriggers(tr, MAX_SLOTS_PER_MODE);
+
+        RecoveryState rs = {};
+        rs.active = true;
+        rs.start_unix_time = bootUtc - 60UL;
+        rs.queueLen = 1;
+        rs.queuePos = 0;
+        rs.queue[0] = { 0, 600000UL };
+        rs.trigger = WaterTrigger::MANUAL;
+        TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
+
+        HistoryEntry old1 = { 2026, 7, 10, 8, 0, { 10, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+        history.record(old1);
+        LittleFS.files["/hist_pend.txt"] = "2026-07-11T08:00,M,6,0,0,0\r\n";
+        TEST_ASSERT_TRUE(LittleFS.exists(HISTORY_FILE));
+    };
+
+    // 1. Power loss right after beginFactoryReset() (before history.clear() and storage.clear() ran):
+    //    Reboot must enter clean Setup Wizard, never resume old recovery/triggers, and wipe both stores.
+    seedPopulatedDevice();
+    TEST_ASSERT_TRUE(storage.beginFactoryReset());
+    LittleFS.end(); // simulate power loss before history.clear() ran
+
+    bootFresh();
+    TEST_ASSERT_FALSE(gState.setup_done);
+    TEST_ASSERT_FALSE(storage.configLoadFailed());
+    TEST_ASSERT_TRUE(ui.inSetup());
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_FALSE(LittleFS.exists(HISTORY_FILE));
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_pend.txt"));
+    TEST_ASSERT_FALSE(storage.isFactoryResetPending());
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+
+    // 2. Power loss after history.clear() succeeded, before storage.clear() ran:
+    //    Reboot finishes storage.clear() cleanly without pausing WDT to format healthy empty FS.
+    seedPopulatedDevice();
+    TEST_ASSERT_TRUE(storage.beginFactoryReset());
+    bool wiped = false;
+    TEST_ASSERT_TRUE(history.clear(true, false, &wiped));
+    TEST_ASSERT_TRUE(wiped);
+    LittleFS.end(); // power loss before storage.clear()
+    _mock_wdt_delete_calls = 0;
+
+    bootFresh();
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_delete_calls);
+    TEST_ASSERT_FALSE(gState.setup_done);
+    TEST_ASSERT_TRUE(ui.inSetup());
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_FALSE(storage.isFactoryResetPending());
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+
+    // 3. Factory reset during LittleFS removeFail + formatFail:
+    //    Reboot enters clean Setup Wizard with History offline (zero resurrected history!).
+    //    User completes setup and saves new settings; once LittleFS recovers, history.update()
+    //    completes the pending wipe, preserves newly saved settings, and clears RST_PENDING_HIST.
+    seedPopulatedDevice();
+    LittleFS.removeFail = true;
+    LittleFS.formatFail = true;
+    ESP.reset();
+    TEST_ASSERT_TRUE(ui.executeConfirmed("reset"));
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+
+    // Reboot while flash fault persists -> clean setup, History offline, NO resurrected history
+    setMockMillis(10000UL);
+    bootFresh();
+    TEST_ASSERT_FALSE(gState.setup_done);
+    TEST_ASSERT_FALSE(storage.configLoadFailed());
+    TEST_ASSERT_TRUE(ui.inSetup());
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+
+    // User completes setup while LittleFS is still unavailable
+    gState.mode = AppMode::FRACO;
+    ui.completeSetup();
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_FALSE(ui.inSetup());
+
+    // Transient flash fault clears; backoff retry wipes old files without touching new config
+    LittleFS.removeFail = false;
+    LittleFS.formatFail = false;
+    advanceMockMillis(60000UL);
+    history.update();
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_FALSE(LittleFS.exists(HISTORY_FILE));
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_pend.txt"));
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+
+    // Subsequent reboot preserves the new post-reset config and clean empty history
+    LittleFS.end();
+    bootFresh();
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_EQUAL(AppMode::FRACO, gState.mode);
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+}
+
 };
 
 void setUp(void) {
@@ -616,5 +738,6 @@ int main(void) {
     RUN_UT(test_clear_i2c_bus_recovers_mid_read_ds3231_slave);
     RUN_UT(test_boot_power_outage_across_suspension_expiry_suppresses_slot_and_allows_manual_resume);
     RUN_UT(test_terminal_real_ui_integration_set_time_import_and_clear_history);
+    RUN_UT(test_factory_reset_power_loss_and_flash_failure_never_resurrect_history);
     return UNITY_END();
 }

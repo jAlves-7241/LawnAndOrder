@@ -1588,6 +1588,62 @@ static void test_terminal_p2_single_cmd_per_tick_and_tab_separator(void) {
     TEST_ASSERT_EQUAL_UINT8(30, gState.now.min);
 }
 
+static void test_terminal_clear_history_retries_leftover_pending_and_clears_reset_marker(void) {
+    gState.rtc_valid = true;
+
+    // 1. After partial clear_history deletes /history.csv but fails on /hist_pend.txt,
+    //    retrying plain clear_history must NOT report "History is empty." — it must delete /hist_pend.txt.
+    HistoryEntry e1 = { 2026, 6, 15, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e1);
+    LittleFS.files["/hist_pend.txt"] = "2026-06-16T08:00,M,6,0,0,0\r\n";
+
+    LittleFS.removeFailPath = "/hist_pend.txt";
+    Serial.reset();
+    Serial.feedInput("clear_history\n");
+    terminal.update();
+    Serial.feedInput("y\n");
+    terminal.update();
+    LittleFS.removeFailPath.clear();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_WIPE_FAIL) != std::string::npos);
+    TEST_ASSERT_FALSE(LittleFS.exists(HISTORY_FILE));
+    TEST_ASSERT_TRUE(LittleFS.exists("/hist_pend.txt"));
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_TRUE(history.hasFileData());
+
+    Serial.reset();
+    Serial.feedInput("clear_history\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(terminal._pendingClearHistory);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_HIST_EMPTY) == std::string::npos);
+    Serial.feedInput("y\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_WIPE_OK) != std::string::npos);
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_pend.txt"));
+    TEST_ASSERT_FALSE(history.hasFileData());
+
+    // 2. clear_history force while RST_PENDING_HIST is set repairs FS and clears the reset marker
+    //    so newly recorded history survives the next reboot.
+    TEST_ASSERT_TRUE(storage.beginFactoryReset());
+    TEST_ASSERT_TRUE(storage.clearDataKeysKeepHistoryWipe());
+    LittleFS.end();
+    history._ready = false;
+
+    Serial.reset();
+    Serial.feedInput("clear_history force\n");
+    terminal.update();
+    Serial.feedInput("y\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_WIPE_OK) != std::string::npos);
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+
+    HistoryEntry postRepair = { 2026, 6, 17, 9, 0, { 7, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(postRepair);
+    history = History();
+    TEST_ASSERT_TRUE(history.begin(true));
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+}
+
 };
 
 int main(void) {
@@ -1637,5 +1693,6 @@ int main(void) {
     RUN_UT(test_terminal_reboot_active_notice_and_log_clears_tail_dirty);
     RUN_UT(test_terminal_import_config_setup_done_guard_and_preanchors_custom_ref_day);
     RUN_UT(test_terminal_p2_single_cmd_per_tick_and_tab_separator);
+    RUN_UT(test_terminal_clear_history_retries_leftover_pending_and_clears_reset_marker);
     return UNITY_END();
 }

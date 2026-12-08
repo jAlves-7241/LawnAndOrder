@@ -2022,6 +2022,127 @@ static void test_history_p2_pending_truncate_fallback_and_large_partial_replay_d
     TEST_ASSERT_EQUAL_UINT8(10, last3[2].day);
 }
 
+static void test_history_clear_out_wiped_backoff_and_pending_reset_enforcement(void) {
+    gState.rtc_valid = true;
+
+    // 1. outWiped distinguishes format() success + post-format remount fail (wiped=true)
+    //    from format() failure (wiped=false), and updates _lastMountRetryMs on both paths.
+    HistoryEntry e1 = { 2026, 6, 10, 8, 0, { 10, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e1);
+    setMockMillis(500000UL);
+    LittleFS.removeFail = true;
+    LittleFS.formatFail = true;
+    bool wiped = true;
+    TEST_ASSERT_FALSE(history.clear(true, false, &wiped));
+    TEST_ASSERT_FALSE(wiped);
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT32(500000UL, history._lastMountRetryMs);
+    TEST_ASSERT_EQUAL_UINT8(0, history._mountRetryAttempts);
+
+    // Immediate next update() tick must respect backoff instead of thrashing remount
+    LittleFS.removeFail = false;
+    LittleFS.formatFail = false;
+    advanceMockMillis(1000UL);
+    history.update();
+    TEST_ASSERT_FALSE(history.isReady());
+
+    // Unmounted clear(true) with postFormatMountFail: flash IS wiped (wiped=true) while !_ready
+    advanceMockMillis(5000UL);
+    LittleFS.postFormatMountFail = true;
+    wiped = false;
+    TEST_ASSERT_FALSE(history.clear(true, false, &wiped));
+    TEST_ASSERT_TRUE(wiped);
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT32(millis(), history._lastMountRetryMs);
+    TEST_ASSERT_FALSE(LittleFS.exists(HISTORY_FILE));
+
+    // 2. hasFileData() detects leftover /hist_pend.txt, /hist_tmp.csv, and deferred RAM queue
+    LittleFS.mountFail = false;
+    TEST_ASSERT_TRUE(history.begin(false));
+    TEST_ASSERT_FALSE(history.hasFileData());
+
+    LittleFS.files["/hist_pend.txt"] = "2026-06-11T08:00,M,5,0,0,0\r\n";
+    TEST_ASSERT_TRUE(history.hasFileData());
+    LittleFS.remove("/hist_pend.txt");
+    TEST_ASSERT_FALSE(history.hasFileData());
+
+    LittleFS.files["/hist_tmp.csv"] = "stale\r\n";
+    TEST_ASSERT_TRUE(history.hasFileData());
+    LittleFS.remove("/hist_tmp.csv");
+    TEST_ASSERT_FALSE(history.hasFileData());
+
+    history._deferredQueue[0] = e1;
+    history._defHead = 1;
+    history._defTail = 0;
+    TEST_ASSERT_TRUE(history.hasFileData());
+    TEST_ASSERT_TRUE(history.clear(false));
+    TEST_ASSERT_FALSE(history.hasFileData());
+
+    // 3. History::begin() enforces pending factory-reset wipe: refuses to resurrect old files
+    //    when LittleFS fails, preserves update() exponential backoff, respects watering guard,
+    //    and fails closed if clearing rst_p in NVS fails.
+    history.record(e1);
+    LittleFS.files["/hist_pend.txt"] = "2026-06-12T08:00,C,6,0,0,0\r\n";
+    TEST_ASSERT_TRUE(storage.beginFactoryReset());
+    TEST_ASSERT_TRUE(storage.clearDataKeysKeepHistoryWipe());
+
+    // Watering active guard during pending wipe: must not format or resurrect
+    gState.watering.active = true;
+    history = History();
+    TEST_ASSERT_FALSE(history.begin(true));
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    gState.watering.active = false;
+
+    // Repeated removeFail + formatFail: never resurrects old history and escalates backoff
+    LittleFS.removeFail = true;
+    LittleFS.formatFail = true;
+    setMockMillis(100000UL);
+    history = History();
+    TEST_ASSERT_FALSE(history.begin(true));
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+
+    advanceMockMillis(60000UL);
+    history.update();
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT8(1, history._mountRetryAttempts);
+
+    // LittleFS recovers, but NVS writeFail blocks clearing rst_p -> must stay offline (fail-closed)
+    LittleFS.removeFail = false;
+    LittleFS.formatFail = false;
+    Preferences::writeFail = true;
+    advanceMockMillis(300000UL);
+    history.update();
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_FALSE(LittleFS.exists(HISTORY_FILE));
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_pend.txt"));
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+    TEST_ASSERT_EQUAL_UINT8(2, history._mountRetryAttempts);
+
+    // NVS recovers -> next backoff retry clears rst_p cleanly and brings History online empty
+    Preferences::writeFail = false;
+    advanceMockMillis(1800000UL);
+    history.update();
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+    TEST_ASSERT_EQUAL_UINT8(0, history._mountRetryAttempts);
+
+    // 4. clear(true, /*persistNvs=*/true) while RST_PENDING_HIST is set also fails closed on NVS fail
+    TEST_ASSERT_TRUE(storage.beginFactoryReset());
+    TEST_ASSERT_TRUE(storage.clearDataKeysKeepHistoryWipe());
+    Preferences::writeFail = true;
+    TEST_ASSERT_FALSE(history.clear(true, true));
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+    Preferences::writeFail = false;
+    TEST_ASSERT_TRUE(history.clear(true, true));
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+}
+
 };
 
 int main(void) {
@@ -2065,5 +2186,6 @@ int main(void) {
     RUN_UT(test_history_mounted_format_nvs_clear_early_rot_backoff_and_valid_line_count);
     RUN_UT(test_history_rebuild_read_error_does_not_poison_nvs_hblob);
     RUN_UT(test_history_p2_pending_truncate_fallback_and_large_partial_replay_dedup);
+    RUN_UT(test_history_clear_out_wiped_backoff_and_pending_reset_enforcement);
     return UNITY_END();
 }

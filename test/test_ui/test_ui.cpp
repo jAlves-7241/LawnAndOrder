@@ -2567,6 +2567,77 @@ static void test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_
     gState.watering.active = false;
 }
 
+static void test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear_fail(void) {
+    initUiIdleFixture();
+    gState.setup_done = true;
+    gState.mode = AppMode::INTENSO;
+    TEST_ASSERT_TRUE(storage.save());
+
+    // 1. Factory reset when LittleFS unlink + format both fail:
+    //    erases old config keys, retains RST_PENDING_HIST (not RST_PENDING_ALL),
+    //    de-energizes relays, and reboots so next boot never resurrects old history.
+    HistoryEntry oldEntry = { 2026, 6, 10, 8, 0, { 10, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(oldEntry);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    digitalWrite(PIN_RELAY_1, RELAY_ON); // simulate stray latch while idle
+
+    LittleFS.removeFail = true;
+    LittleFS.formatFail = true;
+    ESP.reset();
+    TEST_ASSERT_TRUE(testUi.executeConfirmed("reset"));
+    LittleFS.removeFail = false;
+    LittleFS.formatFail = false;
+
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_FALSE(storage.isFactoryResetPending());
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+    initAppState();
+    TEST_ASSERT_FALSE(storage.load());
+    TEST_ASSERT_EQUAL(ConfigLoadResult::EMPTY, storage.lastLoadResult());
+
+    // 2. Factory reset when LittleFS.format() succeeds but post-format remount fails:
+    //    outWiped == true -> entire NVS namespace is cleared (zero keys, including rst_p).
+    TEST_ASSERT_TRUE(storage.clearHistoryWipePending());
+    LittleFS.mountFail = false;
+    TEST_ASSERT_TRUE(history.begin(true));
+    gState.setup_done = true;
+    TEST_ASSERT_TRUE(storage.save());
+    history.record(oldEntry);
+
+    LittleFS.removeFail = true;
+    LittleFS.postFormatMountFail = true;
+    ESP.reset();
+    TEST_ASSERT_TRUE(testUi.executeConfirmed("reset"));
+    LittleFS.removeFail = false;
+    LittleFS.mountFail = false;
+
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_FALSE(history.isReady());
+    TEST_ASSERT_FALSE(LittleFS.exists(HISTORY_FILE));
+    TEST_ASSERT_FALSE(storage.isFactoryResetPending());
+    TEST_ASSERT_FALSE(storage.isHistoryWipePending());
+    TEST_ASSERT_FALSE(storage.hasHistoryData());
+
+    // 3. Factory reset when beginFactoryReset() commits rst_p, LittleFS wipes cleanly,
+    //    but final storage.clear() fails -> RST_PENDING_ALL stays durably in NVS for boot recovery.
+    TEST_ASSERT_TRUE(history.begin(true));
+    gState.setup_done = true;
+    TEST_ASSERT_TRUE(storage.save());
+    history.record(oldEntry);
+
+    Preferences::writeFailAfter = 1; // 1st NVS write (beginFactoryReset) succeeds; storage.clear() fails
+    ESP.reset();
+    TEST_ASSERT_TRUE(testUi.executeConfirmed("reset"));
+    Preferences::writeFailAfter = -1;
+
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_FALSE(LittleFS.exists(HISTORY_FILE));
+    TEST_ASSERT_TRUE(storage.isFactoryResetPending());
+    TEST_ASSERT_TRUE(storage.isHistoryWipePending());
+}
+
 };
 
 void setUp(void) {
@@ -2669,5 +2740,6 @@ int main(void) {
     RUN_UT(test_ui_setup_completion_persists_cfg_before_triggers);
     RUN_UT(test_ui_setup_finish_commits_before_complete_screen_and_defers_triggers_on_cfg_fail);
     RUN_UT(test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_evicts_menus);
+    RUN_UT(test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear_fail);
     return UNITY_END();
 }
