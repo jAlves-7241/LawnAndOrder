@@ -346,8 +346,9 @@ static void test_scheduler_on_watering_done_does_not_skip_adjacent_minute_slot(v
 
 static void test_scheduler_cycle_expired_bounds_and_overflow_safety(void) {
     gState.mode = AppMode::MEDIO;
-    uint32_t startUnix = 1781500000UL;
-    SystemTime current = { 2026, 6, 15, 8, 5, 0, 1, (uint32_t)(startUnix + 300UL) };
+    uint32_t currentUnix = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 5, 0)).unixtime();
+    uint32_t startUnix = currentUnix - 300UL;
+    SystemTime current = { 2026, 6, 15, 8, 5, 0, 1, currentUnix };
 
     // 0s remaining duration is invalid -> treated as expired
     TEST_ASSERT_TRUE(scheduler.isCycleExpired(startUnix, current, 0));

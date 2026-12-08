@@ -86,23 +86,24 @@ static void test_eu_dst_october_transition_boundary(void) {
 
 static void test_utc_to_local_conversion(void) {
     gState.auto_dst = true;
+    auto expectedHour = [](int h) -> uint8_t { return (uint8_t)(((h % 24) + 24) % 24); };
 
-    // Winter: UTC 10:00 -> Local 10:00 + TIMEZONE_OFFSET (0 for PT) = 10:00
+    // Winter: UTC 10:00 -> Local 10:00 + TIMEZONE_OFFSET (wraps day cleanly for -12..+14)
     DateTime winterUtc(2026, 1, 15, 10, 0, 0);
     DateTime winterLocal = RTClock::utcToLocal(winterUtc);
-    TEST_ASSERT_EQUAL_UINT8(10 + TIMEZONE_OFFSET, winterLocal.hour());
+    TEST_ASSERT_EQUAL_UINT8(expectedHour(10 + TIMEZONE_OFFSET), winterLocal.hour());
     TEST_ASSERT_EQUAL_UINT8(0, winterLocal.minute());
 
-    // Summer: UTC 10:00 -> Local 10:00 + TIMEZONE_OFFSET + 1h (DST) = 11:00
+    // Summer: UTC 10:00 -> Local 10:00 + TIMEZONE_OFFSET + 1h (DST)
     DateTime summerUtc(2026, 7, 15, 10, 0, 0);
     DateTime summerLocal = RTClock::utcToLocal(summerUtc);
-    TEST_ASSERT_EQUAL_UINT8(10 + TIMEZONE_OFFSET + 1, summerLocal.hour());
+    TEST_ASSERT_EQUAL_UINT8(expectedHour(10 + TIMEZONE_OFFSET + 1), summerLocal.hour());
     TEST_ASSERT_EQUAL_UINT8(0, summerLocal.minute());
 
     // Disable auto_dst -> Summer should NOT add DST hour
     gState.auto_dst = false;
     DateTime summerLocalNoDst = RTClock::utcToLocal(summerUtc);
-    TEST_ASSERT_EQUAL_UINT8(10 + TIMEZONE_OFFSET, summerLocalNoDst.hour());
+    TEST_ASSERT_EQUAL_UINT8(expectedHour(10 + TIMEZONE_OFFSET), summerLocalNoDst.hour());
 }
 
 static void test_rtclock_leap_year_dst_calculation(void) {

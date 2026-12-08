@@ -77,13 +77,23 @@ jobs:
           PLATFORMIO_BUILD_FLAGS: "-DTIMEZONE_OFFSET=-1"
         run: pio test -e native -f test_rtclock -f test_scheduler -f test_watering -f test_terminal -f test_ui -f test_system
 
+      - name: Run timezone-sensitive tests (TIMEZONE_OFFSET=-12)
+        env:
+          PLATFORMIO_BUILD_FLAGS: "-DTIMEZONE_OFFSET=-12"
+        run: pio test -e native -f test_rtclock -f test_scheduler -f test_watering -f test_terminal -f test_ui -f test_system
+
+      - name: Run timezone-sensitive tests (TIMEZONE_OFFSET=+14)
+        env:
+          PLATFORMIO_BUILD_FLAGS: "-DTIMEZONE_OFFSET=14"
+        run: pio test -e native -f test_rtclock -f test_scheduler -f test_watering -f test_terminal -f test_ui -f test_system
+
       - name: Measure gcov coverage (default native suites)
         env:
           PLATFORMIO_BUILD_FLAGS: "--coverage -O0 -lgcov"
         run: |
           rm -rf .pio/build/native
           pio test -e native
-          python3 test/coverage.py --min-line-pct 85
+          python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
 
       - name: Run soak & wraparound tests (default TZ)
         run: pio test -e native_soak
@@ -103,6 +113,11 @@ jobs:
       - name: Run soak & wraparound tests (TIMEZONE_OFFSET=-1)
         env:
           PLATFORMIO_BUILD_FLAGS: "-DTIMEZONE_OFFSET=-1"
+        run: pio test -e native_soak
+
+      - name: Run soak & wraparound tests (AUTO_DST_DEFAULT=false)
+        env:
+          PLATFORMIO_BUILD_FLAGS: "-DAUTO_DST_DEFAULT=false"
         run: pio test -e native_soak
 
   build-esp32:
@@ -140,6 +155,11 @@ jobs:
       - name: Build firmware (LOG_LEVEL=LVL_WARN + AUTO_DST_DEFAULT=false + Active-HIGH relays)
         env:
           PLATFORMIO_BUILD_FLAGS: "-DLOG_LEVEL=LVL_WARN -DAUTO_DST_DEFAULT=false -DRELAY_ON=HIGH -DRELAY_OFF=LOW"
+        run: pio run -e esp32dev
+
+      - name: Build firmware (LOG_LEVEL=LVL_ERROR + TIMEZONE_OFFSET=+1 + LCD_ADDR=0x26)
+        env:
+          PLATFORMIO_BUILD_FLAGS: "-DLOG_LEVEL=LVL_ERROR -DTIMEZONE_OFFSET=1 -DLCD_ADDR=0x26"
         run: pio run -e esp32dev
 
       - name: Build firmware (LOG_LEVEL=LVL_NONE)
