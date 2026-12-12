@@ -1,4 +1,4 @@
-# Lawn & Order — Controlador de Rega Autónomo (ESP32)
+# Lawn & Order - Controlador de Rega Autónomo (ESP32)
 
 Sistema de rega automática para jardim, baseado em ESP32, com ecrã LCD 2004 (I2C), encoder rotativo, relógio de tempo real (RTC) e controlo de até 4 zonas de rega através de relés. A execução da rega e da interface é orientada por ciclo e não espera pelo fim de uma rega; algumas operações curtas de periféricos, LittleFS e NVS são síncronas. O histórico é guardado em LittleFS, as configurações em NVS Flash, e existe um terminal de comandos via Serial.
 
