@@ -824,8 +824,11 @@ static void test_scheduler_catchup_dense_slots_newest_and_overlap_guard(void) {
     scheduler.begin();
     scheduler.update();
     TEST_ASSERT_TRUE(wateringCtrl._active);
-    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._lastTriggerUnix[0]);
-    TEST_ASSERT_TRUE(scheduler._lastTriggerUnix[1] > 0UL);
+    // Slot 1 (08:20, newest missed) fires at now (08:25), while older missed slot 0 (08:00)
+    // is stamped at its own slot UTC so a subsequent reboot cannot double-water.
+    TEST_ASSERT_EQUAL_UINT32(RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime(),
+                             scheduler._lastTriggerUnix[0]);
+    TEST_ASSERT_EQUAL_UINT32(gState.now.unix, scheduler._lastTriggerUnix[1]);
     wateringCtrl.stop();
 
     // Exact-second / dead-time overlap against 08:30 next slot with 15-min cycle (901s total)
@@ -2249,6 +2252,149 @@ static void test_scheduler_p2_direct_fire_stamps_catchup_post_susp_hotplug_midni
     TEST_ASSERT_EQUAL_UINT8(25, scheduler.skippedMin());
 }
 
+static void test_scheduler_dst_fallback_long_custom_collision_preserves_pass2_and_catchup_stamps_older_slots(void) {
+    // 1. EU DST fall-back night (2026-10-25): CUSTOM run collides with Pass 1 (00:05 UTC) and
+    //    finishes 35 min later (00:40 UTC, > 30 min catch-up window, < 60 min before Pass 2).
+    //    _stampAbandonedCollisionSlot() must NOT write _lastTriggerUnix[0], so Pass 2 (01:05 UTC) fires!
+    storage.clear();
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.auto_dst = true;
+    gState.suspended = false;
+    gState.suspended_until = 0;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    const DateTime pass1Utc(2026, 10, 25, 0, 5, 0);
+    const DateTime pass1End35Utc(2026, 10, 25, 0, 40, 0);
+    const DateTime pass2Utc(2026, 10, 25, 1, 5, 0);
+    const DateTime pass1Loc = RTClock::utcToLocal(pass1Utc);
+    gState.mode = AppMode::PERSONALIZADO;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { (uint8_t)pass1Loc.hour(), (uint8_t)pass1Loc.minute() };
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+
+    auto setUtcNow = [](uint32_t utc) {
+        const DateTime loc = RTClock::utcToLocal(DateTime(utc));
+        gState.now = { (uint16_t)loc.year(), (uint8_t)loc.month(), (uint8_t)loc.day(),
+                       (uint8_t)loc.hour(), (uint8_t)loc.minute(), (uint8_t)loc.second(),
+                       (uint8_t)loc.dayOfTheWeek(), utc };
+    };
+
+    bool sel[NUM_ZONES] = { true, false, false, false };
+    setUtcNow(pass1Utc.unixtime() - 301UL);
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.startCustom(sel, 20));
+
+    // Pass 1 arrives at 00:05 UTC while CUSTOM is active -> deferred collision
+    setUtcNow(pass1Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
+
+    // CUSTOM finishes naturally 35 min later (00:40 UTC) -> Pass 1 catch-up expired (>30 min),
+    // abandoned slot must NOT stamp _lastTriggerUnix[0] and kill Pass 2!
+    wateringCtrl._active = false;
+    gState.watering.active = false;
+    setUtcNow(pass1End35Utc.unixtime() + 1UL);
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_TRUE(scheduler.hasSkippedSlot());
+    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._lastTriggerUnix[0]);
+
+    // Pass 2 arrives at 01:05 UTC -> MUST fire cleanly!
+    setUtcNow(pass2Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL(WaterTrigger::AUTO, wateringCtrl.activeTrigger());
+    wateringCtrl.stop();
+
+    // Same scenario with explicit manual stop() at +35 min also preserves Pass 2
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    setUtcNow(pass1Utc.unixtime() - 301UL);
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.startCustom(sel, 20));
+    setUtcNow(pass1Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
+    setUtcNow(pass1End35Utc.unixtime() + 1UL);
+    wateringCtrl.stop();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._lastTriggerUnix[0]);
+    setUtcNow(pass2Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.stop();
+
+    // 2. Catch-up of newer missed slot (07:15) must stamp older missed slot (07:00) within
+    //    SCHED_CATCHUP_WINDOW_S so a subsequent reboot at 07:26 cannot double-water.
+    storage.clear();
+    gState.auto_dst = false;
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 2;
+    cs.slots[0] = { 7, 0 };
+    cs.slots[1] = { 7, 15 };
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+
+    const uint32_t t720 = RTClock::localToUtc(DateTime(2026, 6, 15, 7, 20, 0)).unixtime();
+    setUtcNow(t720);
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT32(t720, scheduler._lastTriggerUnix[1]);
+    TEST_ASSERT_NOT_EQUAL(0UL, scheduler._lastTriggerUnix[0]);
+    wateringCtrl.stop();
+
+    // Reboot at 07:26 (still within 30 min of 07:00): must NOT fire slot 0
+    const uint32_t t726 = t720 + 6UL * 60UL;
+    setUtcNow(t726);
+    scheduler = Scheduler();
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // 3. EU DST Spring-Forward night (2026-03-29): two custom slots inside the skipped hour
+    //    (skipH:10 and skipH:30) map to 01:00 UTC. Catching up slot 0 must stamp slot 1 so a
+    //    reboot 10 min later does NOT double-water slot 1.
+    storage.clear();
+    gState.auto_dst = true;
+    const uint8_t skipH = (uint8_t)((1 + TIMEZONE_OFFSET + 24) % 24);
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 2;
+    cs.slots[0] = { skipH, 10 };
+    cs.slots[1] = { skipH, 30 };
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+
+    const uint32_t preJumpUtc = DateTime(2026, 3, 29, 0, 59, 30).unixtime();
+    const uint32_t jumpUtc    = DateTime(2026, 3, 29, 1, 0, 0).unixtime();
+    setUtcNow(preJumpUtc);
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    setUtcNow(jumpUtc);
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_NOT_EQUAL(0UL, scheduler._lastTriggerUnix[0]);
+    TEST_ASSERT_NOT_EQUAL(0UL, scheduler._lastTriggerUnix[1]);
+    wateringCtrl.stop();
+
+    // Reboot at 01:10 UTC: slot 1 was stamped -> must NOT fire a second catch-up
+    setUtcNow(jumpUtc + 600UL);
+    scheduler = Scheduler();
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+}
+
 };
 
 int main(void) {
@@ -2308,5 +2454,6 @@ int main(void) {
     RUN_UT(test_scheduler_compute_next_custom_1day_dup_skip_cycle_expired_and_collisions);
     RUN_UT(test_scheduler_p2_dst_suppressed_persists_reboot_and_is_cycle_expired);
     RUN_UT(test_scheduler_p2_direct_fire_stamps_catchup_post_susp_hotplug_midnight_and_collision);
+    RUN_UT(test_scheduler_dst_fallback_long_custom_collision_preserves_pass2_and_catchup_stamps_older_slots);
     return UNITY_END();
 }

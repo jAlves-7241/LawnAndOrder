@@ -1290,6 +1290,13 @@ static void test_storage_factory_reset_pending_states_and_guards(void) {
     TEST_ASSERT_FALSE(storage.isFactoryResetPending());
     TEST_ASSERT_FALSE(storage.isHistoryWipePending());
     TEST_ASSERT_TRUE(storage.hasHistoryData());
+
+    // 8. Storage::begin() clears stale _pendingSuppressed along with _pendingTriggers
+    storage._pendingTriggers[0] = 1700000000UL;
+    storage._pendingSuppressed[0] = 1700000100UL;
+    TEST_ASSERT_TRUE(storage.begin());
+    TEST_ASSERT_EQUAL_UINT32(0UL, storage._pendingTriggers[0]);
+    TEST_ASSERT_EQUAL_UINT32(0UL, storage._pendingSuppressed[0]);
 }
 
 };

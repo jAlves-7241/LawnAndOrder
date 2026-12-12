@@ -1406,6 +1406,7 @@ static void test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard(v
 static void test_terminal_reboot_active_notice_and_log_clears_tail_dirty(void) {
     // 1. reboot while a recoverable MANUAL cycle is active prints TXT_TERM_REBOOT_ACTIVE
     wateringCtrl.begin();
+    gState.setup_done = true;
     gState.rtc_valid = true;
     gState.zones[0] = { "Z1", true, 5 };
     gState.zones[1].enabled = false;
@@ -1421,6 +1422,38 @@ static void test_terminal_reboot_active_notice_and_log_clears_tail_dirty(void) {
     terminal.update();
     TEST_ASSERT_TRUE(ESP.rebooted);
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) != std::string::npos);
+
+    // 1b. reboot while setup_done is false or AUTO is disabled/suspended omits TXT_TERM_REBOOT_ACTIVE
+    gState.setup_done = false;
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) == std::string::npos);
+    gState.setup_done = true;
+    wateringCtrl.stop();
+
+    gState.mode = AppMode::DESATIVADO;
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::AUTO));
+    advanceMockMillis(RELAY_DEADTIME_MS + 10);
+    wateringCtrl.update();
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) == std::string::npos);
+
+    gState.mode = AppMode::MEDIO;
+    gState.suspended = true;
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) == std::string::npos);
+    gState.suspended = false;
     wateringCtrl.stop();
 
     // 2. reboot while a non-recoverable TEST cycle is active (even if stale active recovery

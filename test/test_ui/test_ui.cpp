@@ -2638,6 +2638,67 @@ static void test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear
     TEST_ASSERT_TRUE(storage.isHistoryWipePending());
 }
 
+static void test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_watering(void) {
+    // 1. When rtclock.isBatteryLow() is latched while gState.rtc_valid is true (runtime OSF
+    //    recovery), confirming Date/Time without changing fields must call rtclock.set() so
+    //    the "Check RTC battery!" warning clears.
+    initUiIdleFixture();
+    rtclock._rtc.resetMock();
+    rtclock._rtc.adjust(DateTime(2026, 6, 15, 10, 30, 20));
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+    TEST_ASSERT_FALSE(rtclock.isBatteryLow());
+
+    // Trigger runtime OSF recovery so gState.rtc_valid stays true while _batteryLow latches true
+    rtclock._rtc.mockLostPower = true;
+    advanceMockMillis(30001UL);
+    rtclock.update();
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+    TEST_ASSERT_TRUE(rtclock.isBatteryLow());
+    testUi._lastActivity = millis();
+
+    const uint32_t revBefore = rtclock.manualRevision();
+    testUi.dispatchAction("date_edit:rtc");
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDateEdit(), testUi._currentScreen);
+    simulateClick(testUi); // Y -> M
+    simulateClick(testUi); // M -> D
+    simulateClick(testUi); // D -> TimeEdit
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenTimeEdit(), testUi._currentScreen);
+    simulateClick(testUi); // H -> M
+    simulateClick(testUi); // M -> commits because batteryLow is true!
+    TEST_ASSERT_EQUAL_UINT32(revBefore + 1UL, rtclock.manualRevision());
+    TEST_ASSERT_FALSE(rtclock.isBatteryLow());
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDone(), testUi._currentScreen);
+
+    // 2. Background watering starting while on ScreenDurPick(CUSTOM_RUN) evicts immediately
+    //    on update() and also blocks same-tick handleClick().
+    initUiIdleFixture();
+    gState.watering.active = false;
+    gState.custom_sel[0] = true;
+    testUi.dispatchAction("dur_pick:custom");
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDurPick(), testUi._currentScreen);
+    gState.watering.active = true;
+    testUi.update();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::MAIN, testUi.getScreenInfo()._backMenu);
+
+    // Same-tick handleClick() guard on ScreenDurPick(CUSTOM_RUN)
+    gState.watering.active = false;
+    testUi.dispatchAction("dur_pick:custom");
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDurPick(), testUi._currentScreen);
+    gState.watering.active = true;
+    testUi.getScreenDurPick().handleClick(testUi);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::MAIN, testUi.getScreenInfo()._backMenu);
+
+    // Non-CUSTOM_RUN ScreenDurPick (e.g. CFG_ZONE) is NOT evicted when watering is active
+    testUi.dispatchAction("cfgz:0");
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDurPick(), testUi._currentScreen);
+    testUi.update();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDurPick(), testUi._currentScreen);
+    gState.watering.active = false;
+}
+
 };
 
 void setUp(void) {
@@ -2741,5 +2802,6 @@ int main(void) {
     RUN_UT(test_ui_setup_finish_commits_before_complete_screen_and_defers_triggers_on_cfg_fail);
     RUN_UT(test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_evicts_menus);
     RUN_UT(test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear_fail);
+    RUN_UT(test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_watering);
     return UNITY_END();
 }
