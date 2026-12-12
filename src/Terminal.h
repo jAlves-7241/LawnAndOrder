@@ -33,6 +33,7 @@ private:
         void (Terminal::*handler)(char* args);    // unified handler
         const char* help;                        // help line (nullptr = alias, skip in help)
         const char* helpExtra;                   // optional second help line (e.g. example)
+        bool        acceptsArgs;                 // false => reject non-empty args in _processCommand
     };
     static const CmdEntry CMD_TABLE[];
     static const uint8_t  CMD_COUNT;
@@ -52,7 +53,16 @@ private:
     void _cmdI2cScan(char* args);
     void _cmdStop(char* args);
 
+    // Status section printers
+    void _printStatusClock() const;
+    void _printStatusSchedule() const;
+    void _printStatusHealth() const;
+    void _printStatusZones() const;
+    void _printStatusWatering() const;
+
     // Input state machine helpers
+    void _resetAnsi();
+    void _resetPendingClear();
     void _drainInput();
     bool _feedAnsi(char c);
     void _handleAnsiSequence();

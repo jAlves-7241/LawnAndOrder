@@ -111,7 +111,8 @@ static bool _validateImportBlob(const AppConfigBlob& blob) {
         return false;
     }
     if (blob.backlight_timeout_ms != BACKLIGHT_TIMEOUT_NEVER &&
-        (blob.backlight_timeout_ms < 30000UL || blob.backlight_timeout_ms > 3600000UL)) {
+        (blob.backlight_timeout_ms < BACKLIGHT_TIMEOUT_MIN_MS ||
+         blob.backlight_timeout_ms > BACKLIGHT_TIMEOUT_MAX_MS)) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_BACKLIGHT);
         return false;
     }
@@ -120,18 +121,18 @@ static bool _validateImportBlob(const AppConfigBlob& blob) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_SUSP_END);
         return false;
     }
-    if (blob.custom_ref_day != 0xFFFFFFFFUL && blob.custom_ref_day > CUSTOM_REF_DAY_MAX) {
+    if (blob.custom_ref_day != CUSTOM_REF_DAY_UNSET && blob.custom_ref_day > CUSTOM_REF_DAY_MAX) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_REF_DAY);
         return false;
     }
     for (int i = 0; i < NUM_ZONES; i++) {
-        if (blob.zones[i].duration_min > 20 ||
+        if (blob.zones[i].duration_min > ZONE_MAX_DUR_MIN ||
             (blob.zones[i].enabled && blob.zones[i].duration_min == 0)) {
             LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_ZONE_DUR);
             return false;
         }
     }
-    if (blob.custom_interval_days == 0 || blob.custom_interval_days > 14) {
+    if (blob.custom_interval_days == 0 || blob.custom_interval_days > CUSTOM_INTERVAL_MAX_DAYS) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_INTERVAL);
         return false;
     }
@@ -328,6 +329,26 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
     return false;
 }
 
+static uint8_t _pickPreferredSlot(bool okA, bool okB, bool envA, bool envB,
+                                  uint32_t seqA, uint32_t seqB) {
+    if (okA && okB) {
+        if (envA != envB) return envB ? 1 : 0;
+        return ((int32_t)(seqB - seqA) > 0) ? 1 : 0;
+    }
+    return okA ? 0 : 1;
+}
+
+static uint32_t _maxValidSlotSeq(uint8_t primaryIdx, const bool slotOk[2],
+                                 const uint32_t slotSeq[2]) {
+    uint32_t maxSeq = slotSeq[primaryIdx];
+    const uint8_t other = (uint8_t)(1U - primaryIdx);
+    if (slotOk[other] && slotSeq[other] != 0 &&
+        (maxSeq == 0 || (int32_t)(slotSeq[other] - maxSeq) > 0)) {
+        maxSeq = slotSeq[other];
+    }
+    return maxSeq;
+}
+
 // ─────────────────────────────────────────────────────────
 bool Storage::load() {
     if (!_ready) {
@@ -372,18 +393,7 @@ bool Storage::load() {
     }
 
     // Choose order: newer sequence first (wrap-safe signed delta); enveloped preferred over legacy
-    uint8_t firstIdx = 0;
-    if (okA && okB) {
-        if (envA != envB) {
-            firstIdx = envB ? 1 : 0;
-        } else if ((int32_t)(seqB - seqA) > 0) {
-            firstIdx = 1;
-        } else {
-            firstIdx = 0;
-        }
-    } else {
-        firstIdx = okA ? 0 : 1;
-    }
+    const uint8_t firstIdx = _pickPreferredSlot(okA, okB, envA, envB, seqA, seqB);
 
     const bool slotOk[2] = { okA, okB };
     const uint32_t slotSeq[2] = { seqA, seqB };
@@ -416,13 +426,7 @@ bool Storage::load() {
     }
 
     _activeSlot = chosen;
-    uint32_t maxSeq = slotSeq[chosen];
-    const uint8_t otherSlot = (uint8_t)(1U - chosen);
-    if (slotOk[otherSlot] && slotSeq[otherSlot] != 0 &&
-        (maxSeq == 0 || (int32_t)(slotSeq[otherSlot] - maxSeq) > 0)) {
-        maxSeq = slotSeq[otherSlot];
-    }
-    _configSeq = maxSeq;
+    _configSeq = _maxValidSlotSeq(chosen, slotOk, slotSeq);
     const bool slotMigrated = migA || migB;
     _backupSeeded = (okA && okB && envA && envB && !usedBackup && !slotMigrated);
     _lastLoadResult = ConfigLoadResult::OK;
@@ -571,29 +575,11 @@ void Storage::_seedSlotMetadata() {
     const bool okB = _readConfigSlot(KEY_CFG_B, blobB, seqB, envB, errB);
     if (!okA && !okB) return;
 
-    uint8_t bestIdx = 0;
-    if (okA && okB) {
-        if (envA != envB) {
-            bestIdx = envB ? 1 : 0;
-        } else if ((int32_t)(seqB - seqA) > 0) {
-            bestIdx = 1;
-        } else {
-            bestIdx = 0;
-        }
-    } else {
-        bestIdx = okA ? 0 : 1;
-    }
-
+    const uint8_t bestIdx = _pickPreferredSlot(okA, okB, envA, envB, seqA, seqB);
     const bool slotOk[2] = { okA, okB };
     const uint32_t slotSeq[2] = { seqA, seqB };
-    uint32_t maxSeq = slotSeq[bestIdx];
-    const uint8_t other = (uint8_t)(1U - bestIdx);
-    if (slotOk[other] && slotSeq[other] != 0 &&
-        (maxSeq == 0 || (int32_t)(slotSeq[other] - maxSeq) > 0)) {
-        maxSeq = slotSeq[other];
-    }
     _activeSlot = bestIdx;
-    _configSeq = maxSeq;
+    _configSeq = _maxValidSlotSeq(bestIdx, slotOk, slotSeq);
     _backupSeeded = false;
 }
 
@@ -1181,7 +1167,7 @@ bool Storage::importConfigHex(const char* hexIn, uint32_t (*resolveLocalDayFn)()
     // unset custom_ref_day commit in a single NVS config save ahead of sched_tr.
     if (resolveLocalDayFn && gState.setup_done &&
         gState.mode == AppMode::PERSONALIZADO &&
-        gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid) {
+        gState.custom_ref_day == CUSTOM_REF_DAY_UNSET && gState.rtc_valid) {
         const ModeSchedule& cs = MODE_SCHEDULES[customMode];
         if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
             const uint32_t anchorDay = resolveLocalDayFn();
@@ -1250,23 +1236,16 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
     // (avoids keeping a second full AppState copy on ESP32's 8 KB loopTask stack).
     uint8_t zoneDur[NUM_ZONES];
     bool zoneEn[NUM_ZONES];
-    uint16_t totalMin = 0;
-    uint8_t enCount = 0;
     for (int i = 0; i < NUM_ZONES; i++) {
         zoneEn[i] = !!blob.zones[i].enabled;
-        zoneDur[i] = (blob.zones[i].duration_min <= 20) ? blob.zones[i].duration_min : 8;
+        zoneDur[i] = (blob.zones[i].duration_min <= ZONE_MAX_DUR_MIN) ? blob.zones[i].duration_min : 8;
         if (zoneDur[i] == 0) zoneEn[i] = false;
-        if (zoneEn[i] && zoneDur[i] > 0) {
-            totalMin += zoneDur[i];
-            enCount++;
-        }
     }
-    if (enCount > 1) totalMin += (uint16_t)(enCount - 1U);
-    const uint16_t minSpacing = (totalMin > 0) ? totalMin : 1U;
+    const uint16_t minSpacing = computeMinCustomSpacing(zoneDur, zoneEn);
 
     ModeSchedule candCs = MODE_SCHEDULES[customMode];
     candCs.interval_days = blob.custom_interval_days;
-    if (candCs.interval_days == 0 || candCs.interval_days > 14) candCs.interval_days = 1;
+    if (candCs.interval_days == 0 || candCs.interval_days > CUSTOM_INTERVAL_MAX_DAYS) candCs.interval_days = 1;
     candCs.slot_count = blob.custom_slot_count;
     if (candCs.slot_count == 0 || candCs.slot_count > MAX_SLOTS_PER_MODE) candCs.slot_count = 1;
     for (int i = 0; i < MAX_SLOTS_PER_MODE; i++) {
@@ -1286,8 +1265,9 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
 
     gState.mode = (AppMode)blob.mode;
     if (blob.backlight_timeout_ms != BACKLIGHT_TIMEOUT_NEVER &&
-        (blob.backlight_timeout_ms < 30000UL || blob.backlight_timeout_ms > 3600000UL)) {
-        gState.backlight_timeout_ms = 120000UL; // Fallback para 2 minutos
+        (blob.backlight_timeout_ms < BACKLIGHT_TIMEOUT_MIN_MS ||
+         blob.backlight_timeout_ms > BACKLIGHT_TIMEOUT_MAX_MS)) {
+        gState.backlight_timeout_ms = BACKLIGHT_TIMEOUT_DEFAULT_MS; // Fallback para 2 minutos
     } else {
         gState.backlight_timeout_ms = blob.backlight_timeout_ms;
     }
@@ -1298,8 +1278,8 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
     } else {
         gState.suspended_until = blob.suspended_until;
     }
-    gState.custom_ref_day = (blob.custom_ref_day != 0xFFFFFFFFUL && blob.custom_ref_day > CUSTOM_REF_DAY_MAX)
-                            ? 0xFFFFFFFFUL : blob.custom_ref_day;
+    gState.custom_ref_day = (blob.custom_ref_day != CUSTOM_REF_DAY_UNSET && blob.custom_ref_day > CUSTOM_REF_DAY_MAX)
+                            ? CUSTOM_REF_DAY_UNSET : blob.custom_ref_day;
     gState.auto_dst = !!blob.auto_dst;
     gState.setup_done = !!blob.setup_done;
     if (gState.mode == AppMode::DESATIVADO) {

@@ -248,11 +248,10 @@ void UI::completeSetup() {
     _lastActivity = millis();
     gState.setup_done = true;
     if (gState.mode == AppMode::PERSONALIZADO &&
-        gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid) {
+        gState.custom_ref_day == CUSTOM_REF_DAY_UNSET && gState.rtc_valid) {
         const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
         if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
-            DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
-            gState.custom_ref_day = localDate.unixtime() / 86400UL;
+            gState.custom_ref_day = RTClock::localDay1970(gState.now.year, gState.now.month, gState.now.day);
         }
     }
     // Persist setup_done + config (and pre-anchored custom_ref_day) BEFORE
@@ -461,11 +460,10 @@ void UI::dispatchAction(const char* action) {
             return;
         }
         if (!_inSetup && gState.mode == AppMode::PERSONALIZADO &&
-            gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid && gState.setup_done) {
+            gState.custom_ref_day == CUSTOM_REF_DAY_UNSET && gState.rtc_valid && gState.setup_done) {
             const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
             if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
-                DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
-                gState.custom_ref_day = localDate.unixtime() / 86400UL;
+                gState.custom_ref_day = RTClock::localDay1970(gState.now.year, gState.now.month, gState.now.day);
             }
         }
         // Persist new mode (and pre-anchored custom_ref_day) BEFORE onModeChanged()
@@ -591,7 +589,8 @@ void UI::dispatchAction(const char* action) {
         unsigned long ms = strtoul(action + 3, &endp, 10);
         if (action[3] < '0' || action[3] > '9' || endp == action + 3 ||
             *endp != '\0' || errno == ERANGE || ms > BACKLIGHT_TIMEOUT_NEVER ||
-            (ms != BACKLIGHT_TIMEOUT_NEVER && (ms < 30000UL || ms > 3600000UL))) {
+            (ms != BACKLIGHT_TIMEOUT_NEVER &&
+             (ms < BACKLIGHT_TIMEOUT_MIN_MS || ms > BACKLIGHT_TIMEOUT_MAX_MS))) {
             LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
             return;
         }

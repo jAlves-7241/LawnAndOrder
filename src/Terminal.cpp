@@ -28,17 +28,17 @@ extern UI ui;
 // ─────────────────────────────────────────────────────────
 
 const Terminal::CmdEntry Terminal::CMD_TABLE[] = {
-    { "help",           &Terminal::_cmdHelp,          TXT_TERM_HELP_1,  nullptr           },
-    { "?",              &Terminal::_cmdHelp,          nullptr,           nullptr           },
-    { "status",         &Terminal::_cmdStatus,        TXT_TERM_HELP_2,  nullptr           },
-    { "set_time",       &Terminal::_cmdSetTime,       TXT_TERM_HELP_3,  TXT_TERM_HELP_3_EX },
-    { "export_config",  &Terminal::_cmdExportConfig,  TXT_TERM_HELP_4,  nullptr           },
-    { "import_config",  &Terminal::_cmdImportConfig,  TXT_TERM_HELP_5,  nullptr           },
-    { "export_history", &Terminal::_cmdExportHistory, TXT_TERM_HELP_6,  nullptr           },
-    { "clear_history",  &Terminal::_cmdClearHistory,  TXT_TERM_HELP_7,  nullptr           },
-    { "reboot",         &Terminal::_cmdReboot,        TXT_TERM_HELP_8,  nullptr           },
-    { "i2c_scan",       &Terminal::_cmdI2cScan,       TXT_TERM_HELP_9,  nullptr           },
-    { "stop",           &Terminal::_cmdStop,          TXT_TERM_HELP_10, nullptr           },
+    { "help",           &Terminal::_cmdHelp,          TXT_TERM_HELP_1,  nullptr,           false },
+    { "?",              &Terminal::_cmdHelp,          nullptr,          nullptr,           false },
+    { "status",         &Terminal::_cmdStatus,        TXT_TERM_HELP_2,  nullptr,           false },
+    { "set_time",       &Terminal::_cmdSetTime,       TXT_TERM_HELP_3,  TXT_TERM_HELP_3_EX, true },
+    { "export_config",  &Terminal::_cmdExportConfig,  TXT_TERM_HELP_4,  nullptr,           false },
+    { "import_config",  &Terminal::_cmdImportConfig,  TXT_TERM_HELP_5,  nullptr,            true },
+    { "export_history", &Terminal::_cmdExportHistory, TXT_TERM_HELP_6,  nullptr,           false },
+    { "clear_history",  &Terminal::_cmdClearHistory,  TXT_TERM_HELP_7,  nullptr,            true },
+    { "reboot",         &Terminal::_cmdReboot,        TXT_TERM_HELP_8,  nullptr,           false },
+    { "i2c_scan",       &Terminal::_cmdI2cScan,       TXT_TERM_HELP_9,  nullptr,           false },
+    { "stop",           &Terminal::_cmdStop,          TXT_TERM_HELP_10, nullptr,           false },
 };
 
 const uint8_t Terminal::CMD_COUNT = sizeof(Terminal::CMD_TABLE) / sizeof(Terminal::CMD_TABLE[0]);
@@ -141,15 +141,23 @@ Terminal::Terminal()
     memset(_buffer, 0, sizeof(_buffer));
 }
 
-void Terminal::begin() {
-    _bufLen = 0;
-    _cursorPos = 0;
-    _pendingClearHistory = false;
-    _pendingClearForce = false;
-    _pendingClearAtMs = 0;
+void Terminal::_resetAnsi() {
     _in_ansi = false;
     _ansi_overflow = false;
     _ansi_bytes = 0;
+}
+
+void Terminal::_resetPendingClear() {
+    _pendingClearHistory = false;
+    _pendingClearForce = false;
+    _pendingClearAtMs = 0;
+}
+
+void Terminal::begin() {
+    _bufLen = 0;
+    _cursorPos = 0;
+    _resetPendingClear();
+    _resetAnsi();
     _ansiStartMs = 0;
     _ignore_rest = false;
     _tailDirty = false;
@@ -250,12 +258,8 @@ void Terminal::_drainInput() {
     }
     _bufLen = 0;
     _cursorPos = 0;
-    _pendingClearHistory = false;
-    _pendingClearForce = false;
-    _pendingClearAtMs = 0;
-    _in_ansi = false;
-    _ansi_overflow = false;
-    _ansi_bytes = 0;
+    _resetPendingClear();
+    _resetAnsi();
     _ansiStartMs = 0;
     _ignore_rest = false;
     _tailDirty = false;
@@ -283,27 +287,21 @@ bool Terminal::_feedAnsi(char c) {
     // Expire a lone ESC (50 ms) or truncated CSI/SS3 sequence (200 ms)
     const uint32_t ansiTimeoutMs = (_ansi_bytes == 0 && !_ansi_overflow) ? 50UL : 200UL;
     if ((uint32_t)(millis() - _ansiStartMs) >= ansiTimeoutMs) {
-        _in_ansi = false;
-        _ansi_overflow = false;
-        _ansi_bytes = 0;
+        _resetAnsi();
         return false;
     }
 
     // Abort incomplete/malformed ANSI sequences on C0 control chars or DEL
     // so Enter, Backspace, Ctrl+C, and Ctrl+U are never swallowed.
     if ((unsigned char)c < 32 || (unsigned char)c == 127) {
-        _in_ansi = false;
-        _ansi_overflow = false;
-        _ansi_bytes = 0;
+        _resetAnsi();
         return false;
     }
 
     // Swallow remaining bytes of an overlong CSI/SS3 sequence until its ECMA-48 final byte
     if (_ansi_overflow) {
         if ((unsigned char)c >= 0x40 && (unsigned char)c <= 0x7E) {
-            _in_ansi = false;
-            _ansi_overflow = false;
-            _ansi_bytes = 0;
+            _resetAnsi();
         }
         _last_c = c;
         return true;
@@ -324,9 +322,7 @@ bool Terminal::_feedAnsi(char c) {
     // Keep swallowing overlong sequences until ECMA-48 final byte (or timeout/control char)
     if (_ansi_bytes >= sizeof(_ansi_buf) - 1) {
         if ((unsigned char)c >= 0x40 && (unsigned char)c <= 0x7E) {
-            _in_ansi = false;
-            _ansi_overflow = false;
-            _ansi_bytes = 0;
+            _resetAnsi();
         } else {
             _ansi_overflow = true;
         }
@@ -462,9 +458,7 @@ bool Terminal::_handleControlChar(char c) {
         _clearLine();
         _ignore_rest = false;
         if (_pendingClearHistory) {
-            _pendingClearHistory = false;
-            _pendingClearForce = false;
-            _pendingClearAtMs = 0;
+            _resetPendingClear();
             Serial.println(TXT_TERM_CANCELLED);
             Serial.println();
         }
@@ -518,9 +512,7 @@ void Terminal::_insertChar(char c) {
         Serial.println();
         _bufLen = 0;
         _cursorPos = 0;
-        _pendingClearHistory = false;
-        _pendingClearForce = false;
-        _pendingClearAtMs = 0;
+        _resetPendingClear();
         _tailDirty = false;
         _ignore_rest = true;
     }
@@ -544,18 +536,14 @@ void Terminal::update() {
     if (_in_ansi) {
         const uint32_t ansiTimeoutMs = (_ansi_bytes == 0 && !_ansi_overflow) ? 50UL : 200UL;
         if ((uint32_t)(millis() - _ansiStartMs) >= ansiTimeoutMs) {
-            _in_ansi = false;
-            _ansi_overflow = false;
-            _ansi_bytes = 0;
+            _resetAnsi();
         }
     }
 
     // Expirar confirmação pendente de limpeza após 30 s de inatividade
     if (_pendingClearHistory && (uint32_t)(millis() - _pendingClearAtMs) >= IDLE_TIMEOUT_MS) {
         _clearLine();
-        _pendingClearHistory = false;
-        _pendingClearForce = false;
-        _pendingClearAtMs = 0;
+        _resetPendingClear();
         Serial.println(TXT_TERM_WIPE_EXPIRED);
         Serial.println();
     }
@@ -601,9 +589,7 @@ void Terminal::_processCommand(char *cmd) {
     if (_pendingClearHistory) {
         bool expired = (uint32_t)(millis() - _pendingClearAtMs) >= IDLE_TIMEOUT_MS;
         bool force = _pendingClearForce;
-        _pendingClearHistory = false;
-        _pendingClearForce = false;
-        _pendingClearAtMs = 0;
+        _resetPendingClear();
         if (expired) {
             Serial.println(TXT_TERM_WIPE_EXPIRED);
             Serial.println();
@@ -650,6 +636,11 @@ void Terminal::_processCommand(char *cmd) {
     // Lookup in command table
     for (uint8_t i = 0; i < CMD_COUNT; i++) {
         if (strcasecmp(trimmed, CMD_TABLE[i].name) == 0) {
+            if (!CMD_TABLE[i].acceptsArgs && args && *args != '\0') {
+                Serial.println(TXT_TERM_ERR_NO_ARGS);
+                Serial.println();
+                return;
+            }
             auto handler = CMD_TABLE[i].handler;
             (this->*handler)(args);
             if (!_pendingClearHistory && !history.isExporting()) {
@@ -667,11 +658,7 @@ void Terminal::_processCommand(char *cmd) {
 // Command Handlers
 // ═════════════════════════════════════════════════════════
 
-void Terminal::_cmdHelp(char* args) {
-    if (args && *args != '\0') {
-        Serial.println(TXT_TERM_ERR_NO_ARGS);
-        return;
-    }
+void Terminal::_cmdHelp(char* /*args*/) {
     Serial.println(
         "======================================================================");
     Serial.println(TXT_TERM_WELCOME_HDR);
@@ -692,23 +679,7 @@ void Terminal::_cmdHelp(char* args) {
         "======================================================================");
 }
 
-void Terminal::_cmdStatus(char* args) {
-    if (args && *args != '\0') {
-        Serial.println(TXT_TERM_ERR_NO_ARGS);
-        return;
-    }
-    Serial.println(TXT_SYS_STATUS_HDR);
-
-    // 0. Firmware & Uptime
-    Serial.printf(TXT_TERM_STAT_FW, FW_VERSION, FW_BUILD_DATE);
-    uint64_t upSec = getUptimeSeconds();
-    unsigned long upDays = (unsigned long)(upSec / 86400ULL);
-    unsigned long upHrs  = (unsigned long)((upSec % 86400ULL) / 3600ULL);
-    unsigned long upMins = (unsigned long)((upSec % 3600ULL) / 60ULL);
-    unsigned long upSecs = (unsigned long)(upSec % 60ULL);
-    Serial.printf(TXT_TERM_STAT_UPTIME, upDays, upHrs, upMins, upSecs);
-
-    // 1. Relógio / RTC
+void Terminal::_printStatusClock() const {
     if (gState.rtc_valid && rtclock.isPresent()) {
         Serial.printf(TXT_TERM_STAT_LOCAL,
                       gState.now.year, gState.now.month, gState.now.day,
@@ -730,8 +701,9 @@ void Terminal::_cmdStatus(char* args) {
         Serial.println(TXT_TERM_STAT_RTC_BAT);
     }
     Serial.println();
+}
 
-    // 2. Estado Geral & Horarios
+void Terminal::_printStatusSchedule() const {
     Serial.printf(TXT_TERM_STAT_MODE, serialModeName(gState.mode));
     if ((uint8_t)gState.mode < (uint8_t)AppMode::_COUNT) {
         const ModeSchedule& ms = MODE_SCHEDULES[(uint8_t)gState.mode];
@@ -787,6 +759,9 @@ void Terminal::_cmdStatus(char* args) {
             Serial.println(TXT_TERM_STAT_INACTIVE);
         }
     }
+}
+
+void Terminal::_printStatusHealth() const {
     if (storage.configLoadFailed()) {
         Serial.println(TXT_TERM_STAT_CFG_LOST);
     }
@@ -819,8 +794,9 @@ void Terminal::_cmdStatus(char* args) {
         Serial.println(TXT_TERM_STAT_HIST_ERR);
     }
     Serial.println();
+}
 
-    // 3. Zonas
+void Terminal::_printStatusZones() const {
     Serial.println(TXT_TERM_STAT_ZONES);
     for (int i = 0; i < NUM_ZONES; i++) {
         Serial.printf(TXT_TERM_STAT_Z_FMT, i + 1,
@@ -828,8 +804,9 @@ void Terminal::_cmdStatus(char* args) {
                       gState.zones[i].duration_min, gState.zones[i].name);
     }
     Serial.println();
+}
 
-    // 4. Rega em execução
+void Terminal::_printStatusWatering() const {
     Serial.print(TXT_TERM_STAT_ACT);
     if (gState.watering.active) {
         uint8_t zi = gState.watering.zone_idx;
@@ -862,6 +839,25 @@ void Terminal::_cmdStatus(char* args) {
     } else {
         Serial.println(TXT_TERM_STAT_ACT_NO);
     }
+}
+
+void Terminal::_cmdStatus(char* /*args*/) {
+    Serial.println(TXT_SYS_STATUS_HDR);
+
+    // 0. Firmware & Uptime
+    Serial.printf(TXT_TERM_STAT_FW, FW_VERSION, FW_BUILD_DATE);
+    uint64_t upSec = getUptimeSeconds();
+    unsigned long upDays = (unsigned long)(upSec / 86400ULL);
+    unsigned long upHrs  = (unsigned long)((upSec % 86400ULL) / 3600ULL);
+    unsigned long upMins = (unsigned long)((upSec % 3600ULL) / 60ULL);
+    unsigned long upSecs = (unsigned long)(upSec % 60ULL);
+    Serial.printf(TXT_TERM_STAT_UPTIME, upDays, upHrs, upMins, upSecs);
+
+    _printStatusClock();
+    _printStatusSchedule();
+    _printStatusHealth();
+    _printStatusZones();
+    _printStatusWatering();
 
     Serial.println(TXT_TERM_STAT_SEP);
 }
@@ -936,11 +932,7 @@ void Terminal::_cmdSetTime(char *args) {
     }
 }
 
-void Terminal::_cmdExportConfig(char* args) {
-    if (args && *args != '\0') {
-        Serial.println(TXT_TERM_ERR_NO_ARGS);
-        return;
-    }
+void Terminal::_cmdExportConfig(char* /*args*/) {
     char hexStr[sizeof(AppConfigBlob) * 2 + 1];
     storage.exportConfigHex(hexStr, sizeof(hexStr));
 
@@ -965,11 +957,9 @@ void Terminal::_cmdImportConfig(char *args) {
     auto resolveAnchorDay = []() -> uint32_t {
         if (!gState.rtc_valid ||
             gState.now.unix < UNIX_MIN_VALID || gState.now.unix > UNIX_MAX_VALID) {
-            return 0xFFFFFFFFUL;
+            return CUSTOM_REF_DAY_UNSET;
         }
-        const DateTime localNow = RTClock::utcToLocal(DateTime(gState.now.unix));
-        const DateTime localDate(localNow.year(), localNow.month(), localNow.day(), 0, 0, 0);
-        return localDate.unixtime() / 86400UL;
+        return RTClock::localDay1970(RTClock::utcToLocal(DateTime(gState.now.unix)));
     };
 
     if (storage.importConfigHex(args, resolveAnchorDay)) {
@@ -990,11 +980,7 @@ void Terminal::_cmdImportConfig(char *args) {
     }
 }
 
-void Terminal::_cmdExportHistory(char* args) {
-    if (args && *args != '\0') {
-        Serial.println(TXT_TERM_ERR_NO_ARGS);
-        return;
-    }
+void Terminal::_cmdExportHistory(char* /*args*/) {
     if (!history.isReady()) {
         LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_NOT_READY);
         Serial.println(TXT_TERM_HIST_UNAVAIL);
@@ -1041,11 +1027,7 @@ void Terminal::_cmdClearHistory(char* args) {
     _pendingClearAtMs = millis();
 }
 
-void Terminal::_cmdReboot(char* args) {
-    if (args && *args != '\0') {
-        Serial.println(TXT_TERM_ERR_NO_ARGS);
-        return;
-    }
+void Terminal::_cmdReboot(char* /*args*/) {
     RecoveryState activeRec = {};
     const WaterTrigger activeTrig = wateringCtrl.activeTrigger();
     const bool willResume = wateringCtrl.isActive() &&
@@ -1080,11 +1062,7 @@ void Terminal::_cmdReboot(char* args) {
     ESP.restart();
 }
 
-void Terminal::_cmdI2cScan(char* args) {
-    if (args && *args != '\0') {
-        Serial.println(TXT_TERM_ERR_NO_ARGS);
-        return;
-    }
+void Terminal::_cmdI2cScan(char* /*args*/) {
     if (gState.watering.active) {
         LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_SCAN_ACTIVE);
         Serial.println(TXT_TERM_ERR_I2C_ACTIVE);
@@ -1107,11 +1085,7 @@ void Terminal::_cmdI2cScan(char* args) {
     }
 }
 
-void Terminal::_cmdStop(char* args) {
-    if (args && *args != '\0') {
-        Serial.println(TXT_TERM_ERR_NO_ARGS);
-        return;
-    }
+void Terminal::_cmdStop(char* /*args*/) {
     if (gState.watering.active) {
         wateringCtrl.stop();
         Serial.println(TXT_TERM_STOP_OK);

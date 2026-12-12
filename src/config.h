@@ -123,12 +123,18 @@
 #endif
 
 #define NUM_ZONES 4
-#define MAX_SLOTS_PER_MODE 4 // Personalizado can have up to 4 cycles
+#define ZONE_MAX_DUR_MIN 20          // max duration (minutes) per zone
+#define MAX_SLOTS_PER_MODE 4         // Personalizado can have up to 4 cycles
+#define CUSTOM_INTERVAL_MAX_DAYS 14  // max interval (days) for Personalizado
+#define CUSTOM_REF_DAY_UNSET 0xFFFFFFFFUL // sentinel: custom_ref_day not yet anchored
 #define MENU_VISIBLE 3       // rows visible in a list at once
 #define DEBOUNCE_MS 50UL
 #define IDLE_TIMEOUT_MS 30000UL   // return to idle after 30 s of inactivity
 #define ZONE_TEST_DURATION_S 5    // seconds per zone in test mode
 #define ZONE_WAIT_DELAY_MS 5000UL // ms to wait between zones closing/opening
+#define BACKLIGHT_TIMEOUT_MIN_MS 30000UL     // minimum finite backlight timeout (30 s)
+#define BACKLIGHT_TIMEOUT_MAX_MS 3600000UL   // maximum finite backlight timeout (60 min)
+#define BACKLIGHT_TIMEOUT_DEFAULT_MS 120000UL // default backlight timeout (2 min)
 #define BACKLIGHT_TIMEOUT_NEVER 0xFFFFFFFFUL // sentinel - never turn off
 #define DISPLAY_OFF_DELAY_MS 20000UL // turn off pixels 20s after backlight
 

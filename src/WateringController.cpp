@@ -85,7 +85,7 @@ void WateringController::begin() {
             uint8_t z = rs.queue[i].zone_idx;
             uint32_t durMs = rs.queue[i].duration_ms;
             if (z >= NUM_ZONES || (seenZonesMask & (1U << z)) != 0 ||
-                durMs < 60000UL || durMs > 20UL * 60000UL) {
+                durMs < 60000UL || durMs > (uint32_t)ZONE_MAX_DUR_MIN * 60000UL) {
                 LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_ZONE_INV);
                 _clearRecoveryState();
                 return;
@@ -93,7 +93,7 @@ void WateringController::begin() {
             seenZonesMask |= (uint8_t)(1U << z);
         }
         for (uint8_t z = 0; z < NUM_ZONES; z++) {
-            if (rs.zone_dur_min[z] > 20) {
+            if (rs.zone_dur_min[z] > ZONE_MAX_DUR_MIN) {
                 LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_DUR_INV);
                 _clearRecoveryState();
                 return;
@@ -202,7 +202,7 @@ void WateringController::begin() {
                 remaining_ms += (uint64_t)remainingZones * (uint64_t)RELAY_DEADTIME_MS;
             }
             uint32_t remaining_sec = (uint32_t)((remaining_ms + 999ULL) / 1000ULL);
-            const uint32_t max_cycle_sec = (uint32_t)NUM_ZONES * 20UL * 60UL;
+            const uint32_t max_cycle_sec = (uint32_t)NUM_ZONES * (uint32_t)ZONE_MAX_DUR_MIN * 60UL;
             if (remaining_sec > max_cycle_sec) remaining_sec = max_cycle_sec;
             if (!scheduler.isCycleExpired(rs.start_unix_time, gState.now, remaining_sec)) {
                 // Persistir incremento de tentativas ANTES de energizar reles (evita loop de brownout)
@@ -225,15 +225,7 @@ void WateringController::begin() {
                     
                     // Timestamp original do arranque do ciclo (convertido para local time)
                     DateTime utcDT(rs.start_unix_time);
-                    DateTime startDT = RTClock::utcToLocal(utcDT);
-                    _cycleStart.year = startDT.year();
-                    _cycleStart.month = startDT.month();
-                    _cycleStart.day = startDT.day();
-                    _cycleStart.hour = startDT.hour();
-                    _cycleStart.min = startDT.minute();
-                    _cycleStart.sec = startDT.second();
-                    _cycleStart.dow = startDT.dayOfTheWeek();
-                    _cycleStart.unix = utcDT.unixtime();
+                    _cycleStart = RTClock::toSystemTime(RTClock::utcToLocal(utcDT), utcDT.unixtime());
 
                     _zoneIdx = _queue[_queuePos].zone_idx;
                     LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_RESUME_ZONE,
@@ -279,7 +271,8 @@ bool WateringController::startGeneral(WaterTrigger trigger) {
 #endif
 
     for (int i = 0; i < NUM_ZONES; i++) {
-        uint8_t durMin = (gState.zones[i].duration_min <= 20) ? gState.zones[i].duration_min : 20;
+        uint8_t durMin = (gState.zones[i].duration_min <= ZONE_MAX_DUR_MIN)
+            ? gState.zones[i].duration_min : ZONE_MAX_DUR_MIN;
         if (gState.zones[i].enabled && durMin > 0) {
             candidate[candidateLen++] = { (uint8_t)i, (uint32_t)durMin * 60000U };
 #if LOG_LEVEL >= LVL_INFO
@@ -302,7 +295,7 @@ bool WateringController::startGeneral(WaterTrigger trigger) {
 
 bool WateringController::startCustom(const bool zones[NUM_ZONES],
                                      uint8_t dur_min) {
-    if (dur_min == 0 || dur_min > 20) {
+    if (dur_min == 0 || dur_min > ZONE_MAX_DUR_MIN) {
         LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_INV_DUR, (unsigned)dur_min);
         return false;
     }
@@ -388,7 +381,7 @@ void WateringController::stop() {
             const uint8_t prevZoneMin = (_runTrigger != WaterTrigger::TEST) ? _zoneDurMin[_zoneIdx] : 0;
             if (_runTrigger != WaterTrigger::TEST) {
                 uint16_t total_min = (uint16_t)prevZoneMin + (uint16_t)ran_min;
-                _zoneDurMin[_zoneIdx] = (total_min > 20U) ? 20U : (uint8_t)total_min;
+                _zoneDurMin[_zoneIdx] = (total_min > ZONE_MAX_DUR_MIN) ? ZONE_MAX_DUR_MIN : (uint8_t)total_min;
             }
             if (elapsed < 60000UL && prevZoneMin == 0) {
                 LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_DEACTIVATED_INT_SEC,
@@ -552,7 +545,7 @@ void WateringController::update() {
         if (_runTrigger != WaterTrigger::TEST) {
             if (_zoneIdx < NUM_ZONES) {
                 uint16_t total_min = (uint16_t)_zoneDurMin[_zoneIdx] + (uint16_t)ran_min;
-                _zoneDurMin[_zoneIdx] = (total_min > 20U) ? 20U : (uint8_t)total_min;
+                _zoneDurMin[_zoneIdx] = (total_min > ZONE_MAX_DUR_MIN) ? ZONE_MAX_DUR_MIN : (uint8_t)total_min;
             }
         }
         _checkpointedMin = 0;
@@ -608,7 +601,7 @@ void WateringController::update() {
 // ─────────────────────────────────────────────────────────
 
 uint32_t WateringController::_maxZoneMs() const {
-    const uint32_t hardCapMs = 20UL * 60000UL;
+    const uint32_t hardCapMs = (uint32_t)ZONE_MAX_DUR_MIN * 60000UL;
     if (_runTrigger == WaterTrigger::TEST) {
         const uint32_t testCapMs = (uint32_t)ZONE_TEST_DURATION_S * 1000UL;
         return (testCapMs <= hardCapMs) ? testCapMs : hardCapMs;
@@ -648,7 +641,7 @@ bool WateringController::_buildQueue(const bool zones[NUM_ZONES],
                                      uint32_t dur_ms,
                                      WaterTrigger trigger) {
     if (_active || !zones || dur_ms == 0) return false;
-    if (trigger != WaterTrigger::TEST && dur_ms > 20UL * 60000UL) return false;
+    if (trigger != WaterTrigger::TEST && dur_ms > (uint32_t)ZONE_MAX_DUR_MIN * 60000UL) return false;
 
     QueueEntry candidate[NUM_ZONES];
     uint8_t candidateLen = 0;
@@ -745,7 +738,7 @@ void WateringController::_saveRecoveryState(bool active) {
     memcpy(rs.zone_dur_min, _zoneDurMin, sizeof(_zoneDurMin));
     if (_zoneIdx < NUM_ZONES && _checkpointedMin > 0) {
         uint16_t accum = (uint16_t)rs.zone_dur_min[_zoneIdx] + (uint16_t)_checkpointedMin;
-        rs.zone_dur_min[_zoneIdx] = (accum > 20U) ? 20U : (uint8_t)accum;
+        rs.zone_dur_min[_zoneIdx] = (accum > ZONE_MAX_DUR_MIN) ? ZONE_MAX_DUR_MIN : (uint8_t)accum;
     }
     if (storage.saveRecoveryState(rs)) {
         _recoveryClearPending = false;
@@ -754,8 +747,7 @@ void WateringController::_saveRecoveryState(bool active) {
 }
 
 void WateringController::_activateRelay() {
-    for (int i = 0; i < NUM_ZONES; i++)
-        digitalWrite(_relayPins[i], RELAY_OFF);
+    _deactivateAll();
 
     _isRelayDeadTimeWaiting = true;
     _relayWaitStartMs = millis();

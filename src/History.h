@@ -99,15 +99,28 @@ private:
     static bool _lineToEntry(const char* line, HistoryEntry& out);
     static char* _trimLineBuffer(char* buf, size_t& pos);
     static bool _writeCsvLine(File& f, const char* line);
+    bool        _appendLineToFile(const char* path, const char* line, uint32_t* outNewSize = nullptr) const;
     bool        _appendCsvLine(const char* line, uint32_t* outNewSize = nullptr) const;
     bool        _appendPendingLine(const char* line) const;
     static void _scanPendingFile(File& pf, char pendLines[][HIST_CANON_BUF], uint8_t& pendCount,
                                  char prevValidPend[HIST_CANON_BUF], char lastValidPend[HIST_CANON_BUF],
                                  uint16_t& totalValidPend, bool& outReadErr);
+    uint16_t    _resolvePendingSkip(File& pf, char pendLines[][HIST_CANON_BUF], uint8_t pendCount,
+                                    const char prevValidPend[HIST_CANON_BUF],
+                                    const char lastValidPend[HIST_CANON_BUF],
+                                    uint16_t totalValidPend, uint8_t keepLastCount,
+                                    uint16_t maxSkipCap, bool& outAllPresent,
+                                    bool& outReadErr) const;
     bool        _replayPendingToHistory(File& pf, int* outReplayed = nullptr,
                                         bool* outAlreadyPresent = nullptr,
                                         uint8_t keepLastCount = 0) const;
     void        _mergePendingIntoRotation(uint16_t& pendingWritten);
+    void        _closeRotationFiles();
+    void        _resetExportState(bool resumeLogs);
+    void        _clearRamCache(bool bumpRevision);
+    bool        _formatAndRemount(bool persistNvs, bool* outWiped, bool resetCacheOnFail);
+    bool        _processRotLine();
+    bool        _emitExportLine();
     uint8_t     _readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines) const;
     bool        _rebuildIndexFromDisk(bool persistNvs);
     uint32_t    _fileSize(const char* path) const;

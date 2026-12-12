@@ -139,6 +139,7 @@ void initAppState();
 
 // Calendar & custom-schedule helpers shared across Storage, UI, RTClock, History & Terminal
 uint8_t  daysInMonth(uint16_t year, uint8_t month);
+uint16_t computeMinCustomSpacing(const uint8_t durs[NUM_ZONES], const bool enabled[NUM_ZONES]);
 uint16_t computeMinCustomSpacing();
 void     sortCustomSlots(ModeSchedule& sched);
 bool     hasCustomSlotOverlap(const ModeSchedule& sched, uint16_t minSpacingMin);

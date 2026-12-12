@@ -13,15 +13,15 @@
 // ScreenDurPick
 // ─────────────────────────────────────────────────────────
 void ScreenDurPick::_getRange(DurContext ctx, int& vmin, int& vmax) {
-    vmin = 1; vmax = 20;
+    vmin = 1; vmax = ZONE_MAX_DUR_MIN;
     if (ctx == DurContext::CFG_ZONE) {
-        vmin = 0; vmax = 20;
+        vmin = 0; vmax = ZONE_MAX_DUR_MIN;
     } else if (ctx == DurContext::SUSPEND) {
         vmin = 0; vmax = 15;
     } else if (ctx == DurContext::FREQ_DAYS) {
-        vmin = 1; vmax = 14;
+        vmin = 1; vmax = CUSTOM_INTERVAL_MAX_DAYS;
     } else if (ctx == DurContext::NUM_CYCLES) {
-        vmin = 1; vmax = 4;
+        vmin = 1; vmax = MAX_SLOTS_PER_MODE;
     }
 }
 
@@ -95,7 +95,7 @@ void ScreenDurPick::handleClick(UI& ui) {
         ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
         uint8_t newInterval = (_durValue > 0) ? _durValue : 1;
         if (newInterval == cs.interval_days &&
-            (!gState.rtc_valid || gState.custom_ref_day != 0xFFFFFFFFUL)) {
+            (!gState.rtc_valid || gState.custom_ref_day != CUSTOM_REF_DAY_UNSET)) {
             ui.goMenu(_backMenu);
             return;
         }
@@ -109,9 +109,10 @@ void ScreenDurPick::handleClick(UI& ui) {
             ui.changeScreen(&ui.getScreenInfo());
             return;
         }
-        if (!gState.rtc_valid) { gState.custom_ref_day = 0xFFFFFFFFUL; } else {
-            DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
-            gState.custom_ref_day = localDate.unixtime() / 86400UL;
+        if (!gState.rtc_valid) {
+            gState.custom_ref_day = CUSTOM_REF_DAY_UNSET;
+        } else {
+            gState.custom_ref_day = RTClock::localDay1970(gState.now.year, gState.now.month, gState.now.day);
         }
         LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_UI_INTERVAL_SET, (unsigned)cs.interval_days);
         ui.flagConfigChanged();

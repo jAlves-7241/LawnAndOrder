@@ -99,6 +99,13 @@ private:
     void _stampElapsedWindowSlots(uint32_t nowUnix, uint8_t excludeSlotIdx);
     void _stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix);
     bool _isSlotDup(uint8_t slotIdx, uint32_t ts) const;
+    uint32_t _advancePastSuspension(uint32_t slotUtc, uint32_t maxUtc, bool clearIfStillSuppressed);
+    static bool _isDstFallbackPass1(uint32_t effSlotUtc, const DateTime& candDate,
+                                    uint8_t hour, uint8_t min, uint32_t* outPass2Utc = nullptr);
+    template <typename Fn>
+    void _forEachRecentSlot(const ModeSchedule& sched, uint32_t currentDay1970,
+                            uint32_t nowUnix, uint32_t windowSec,
+                            bool skipUnanchoredDailyYesterday, Fn&& fn);
     static uint32_t _resolveSlotUtc(const DateTime& slotLocal, uint32_t afterUtc, bool* outDstSkipped = nullptr);
 
     // Last minute we checked - used to detect minute rollover.

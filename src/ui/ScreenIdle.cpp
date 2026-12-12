@@ -187,8 +187,7 @@ void ScreenIdle::fullRender(UI& ui) {
             uint32_t nextDay1970 = 0;
             uint8_t h = 0, m = 0;
             if (scheduler.computeNext(gState.mode, gState.now, h, m, &nextDay1970, false)) {
-                DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
-                uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
+                uint32_t currentDay1970 = RTClock::localDay1970(gState.now.year, gState.now.month, gState.now.day);
                 char dateBuf[10];
                 const char* dayStr = "";
                 if (nextDay1970 == currentDay1970) {

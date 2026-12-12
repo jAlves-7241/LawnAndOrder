@@ -46,6 +46,65 @@ bool RTClock::_ensureRtcDriver() {
 #endif
 }
 
+static bool _clearDs3231Bit(uint8_t addr, uint8_t reg, uint8_t mask) {
+    Wire.beginTransmission(addr);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(addr, (uint8_t)1) != 1) {
+        return false;
+    }
+    uint8_t val = (uint8_t)Wire.read();
+    if (val & mask) {
+        val &= (uint8_t)~mask;
+        Wire.beginTransmission(addr);
+        Wire.write(reg);
+        Wire.write(val);
+        if (Wire.endTransmission() != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void RTClock::_commitUtcTime(const DateTime& utcDt, uint32_t nowMs,
+                             bool clearBatteryLow, bool checkDrift,
+                             uint32_t driftRefUnix) {
+    const bool wasValid = gState.rtc_valid;
+    if (clearBatteryLow) {
+        _batRecoveryWarned = false;
+        if (!wasValid) _batteryLow = false;
+    }
+    const uint32_t newUnix = utcDt.unixtime();
+    if (!wasValid) {
+        _revision++;
+    } else if (checkDrift && driftRefUnix >= UNIX_MIN_VALID) {
+        int64_t drift = (int64_t)newUnix - (int64_t)driftRefUnix;
+        if (drift > 300 || drift < -300) {
+            _revision++;
+            LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_TIME_JUMP);
+        }
+    }
+    gState.rtc_valid = true;
+    _copyToState(utcToLocal(utcDt));
+    gState.now.unix = newUnix;
+    _anchorMs = nowMs;
+    _anchorUnix = newUnix;
+    _lastKnownUnix = newUnix;
+}
+
+DateTime RTClock::_resolveRamUtc(const SystemTime& st) {
+    if (st.unix >= UNIX_MIN_VALID && st.unix <= UNIX_MAX_VALID) {
+        return DateTime(st.unix);
+    }
+    if (st.year >= DATE_YEAR_MIN && st.year <= DATE_YEAR_MAX) {
+        return localToUtc(DateTime(st.year, st.month, st.day, st.hour, st.min, st.sec));
+    }
+    return DateTime(UNIX_DEFAULT_FALLBACK);
+}
+
+DateTime RTClock::_restoreHardwareFromRam(const SystemTime& st, bool& ok) {
+    return _adjustAndVerify(_resolveRamUtc(st), ok);
+}
+
 bool RTClock::begin() {
     const bool wasValid = gState.rtc_valid;
     if (_anchorUnix >= UNIX_MIN_VALID && _anchorUnix <= UNIX_MAX_VALID &&
@@ -65,6 +124,18 @@ bool RTClock::begin() {
         _anchorMs = millis();
         _anchorUnix = gState.now.unix;
         _lastKnownUnix = gState.now.unix;
+    };
+
+    auto failKeepingPrevOrFallback = [&]() -> bool {
+        _found = false;
+        if (wasValid) {
+            gState.now = prevTime;
+            gState.rtc_valid = true;
+        } else {
+            gState.rtc_valid = false;
+            ensureFallbackTime();
+        }
+        return false;
     };
 
     if (!_ensureRtcDriver()) {
@@ -87,15 +158,7 @@ bool RTClock::begin() {
     if (!readOk) {
         LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
               0, 0, 0, 0, 0, 0);
-        _found = false;
-        if (wasValid) {
-            gState.now = prevTime;
-            gState.rtc_valid = true;
-        } else {
-            gState.rtc_valid = false;
-            ensureFallbackTime();
-        }
-        return false;
+        return failKeepingPrevOrFallback();
     }
 
     auto commitUtc = [&](const DateTime& dt, bool clearBatteryLow = false) -> bool {
@@ -103,40 +166,11 @@ bool RTClock::begin() {
             LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
                   (int)dt.year(), (int)dt.month(), (int)dt.day(),
                   (int)dt.hour(), (int)dt.minute(), (int)dt.second());
-            _found = false;
-            if (wasValid) {
-                gState.now = prevTime;
-                gState.rtc_valid = true;
-            } else {
-                gState.rtc_valid = false;
-                ensureFallbackTime();
-            }
-            return false;
+            return failKeepingPrevOrFallback();
         }
 
-        if (clearBatteryLow) {
-            _batRecoveryWarned = false;
-            if (!wasValid) _batteryLow = false;
-        }
-        gState.rtc_valid = true;
-
-        DateTime localDt = utcToLocal(dt);
-        _copyToState(localDt);
-        const uint32_t newUnix = dt.unixtime();
-        gState.now.unix = newUnix;
         _lastReadMs = millis();
-        _anchorMs = _lastReadMs;
-        _anchorUnix = gState.now.unix;
-        _lastKnownUnix = gState.now.unix;
-        if (!wasValid) {
-            _revision++;
-        } else if (prevTime.unix >= UNIX_MIN_VALID) {
-            int64_t drift = (int64_t)newUnix - (int64_t)prevTime.unix;
-            if (drift > 300 || drift < -300) {
-                _revision++;
-                LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_TIME_JUMP);
-            }
-        }
+        _commitUtcTime(dt, _lastReadMs, clearBatteryLow, true, prevTime.unix);
 
         LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_OK,
               (int)gState.now.year,  (int)gState.now.month,  (int)gState.now.day,
@@ -154,20 +188,13 @@ bool RTClock::begin() {
              (prevTime.year >= DATE_YEAR_MIN && prevTime.year <= DATE_YEAR_MAX))) {
             LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_FAIL_REC);
             _batRecoveryWarned = true;
-            DateTime restoredUtc = (prevTime.unix >= UNIX_MIN_VALID && prevTime.unix <= UNIX_MAX_VALID)
-                ? DateTime(prevTime.unix)
-                : localToUtc(DateTime(prevTime.year, prevTime.month, prevTime.day,
-                                      prevTime.hour, prevTime.min, prevTime.sec));
             bool adjOk = false;
-            DateTime verifiedUtc = _adjustAndVerify(restoredUtc, adjOk);
+            DateTime verifiedUtc = _restoreHardwareFromRam(prevTime, adjOk);
             if (!adjOk) {
                 LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
                       (int)verifiedUtc.year(), (int)verifiedUtc.month(), (int)verifiedUtc.day(),
                       (int)verifiedUtc.hour(), (int)verifiedUtc.minute(), (int)verifiedUtc.second());
-                _found = false;
-                gState.now = prevTime;
-                gState.rtc_valid = true;
-                return false;
+                return failKeepingPrevOrFallback();
             }
             _lostPower = false;
             return commitUtc(verifiedUtc, false);
@@ -207,210 +234,141 @@ void RTClock::refreshLocalTime() {
     _copyToState(localDt);
 }
 
-// ─────────────────────────────────────────────────────────
-void RTClock::update() {
-    uint32_t nowMs = millis();
-    if (_log_suspended || (nowMs - _lastReadMs) < 30000UL) {
-        _incrementSoftwareClock();
-        return; // 30s (ajustado de 1s para reduzir jitter no bus I2C)
+void RTClock::_handleReadError(uint32_t nowMs, const DateTime& badDt) {
+    (void)badDt;
+    _consecErrors++;
+    if (_consecErrors >= 3) {
+        LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_I2C_CORRUPT,
+              (int)badDt.year(), (int)badDt.month(), (int)badDt.day(),
+              (int)badDt.hour(), (int)badDt.minute(), (int)badDt.second());
+        _consecErrors = 0;
+        _found = false; // Forca a re-detecao a quente (hotplug) no proximo ciclo
+        _hotplugMisses = 0;
+        if (_errorCb) {
+            _inErrorCallback = true;
+            _errorDeferred = false;
+            _errorCb();
+            _inErrorCallback = false;
+            if (_errorDeferred) {
+                // Shared I2C throttle suppressed bus recovery; keep _found=true and retry in 10 s
+                _found = true;
+                _consecErrors = 2;
+                _lastReadMs = nowMs - (30000UL - 10000UL);
+            }
+        }
+    } else {
+        // Retry faster with backoff (~5s) instead of waiting 30s
+        _lastReadMs = nowMs - (30000UL - 5000UL);
     }
-    _lastReadMs = nowMs;
+    _incrementSoftwareClock(); // Impede que o relogio congele no display durante falhas I2C
+}
 
-    if (!_found) {
-        // Retry hotplug detection once per 30s update interval (already gated by _lastReadMs above)
-        LOG_D(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_DETECT);
-        if (_ensureRtcDriver()) {
-            bool wasValid = gState.rtc_valid;
-            bool readOk = false;
-            bool hwLostPower = false;
-            DateTime utcDt = _readRtc(readOk, hwLostPower);
-            if (!readOk) {
+void RTClock::_pollHotplug(uint32_t nowMs) {
+    // Retry hotplug detection once per 30s update interval (already gated by _lastReadMs)
+    LOG_D(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_DETECT);
+    if (_ensureRtcDriver()) {
+        const bool wasValid = gState.rtc_valid;
+        bool readOk = false;
+        bool hwLostPower = false;
+        DateTime utcDt = _readRtc(readOk, hwLostPower);
+        if (!readOk) {
+            LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
+                  0, 0, 0, 0, 0, 0);
+            _found = false;
+        } else {
+            _found = true;
+            _hadHardwareRtc = true;
+            _hotplugMisses = 0;
+            _lostPower = hwLostPower;
+
+            LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_FOUND);
+
+            if (!_lostPower && _isValidDateTime(utcDt)) {
+                const uint32_t expectedUnix = (_anchorUnix >= UNIX_MIN_VALID)
+                    ? (_anchorUnix + (nowMs - _anchorMs) / 1000UL) : 0UL;
+                _commitUtcTime(utcDt, nowMs, true, true, expectedUnix);
+                LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_SYNC,
+                      (int)gState.now.year, (int)gState.now.month, (int)gState.now.day,
+                      (int)gState.now.hour, (int)gState.now.min, (int)gState.now.sec);
+
+            } else if (_lostPower && wasValid) {
+                // Restore RAM time only when hardware oscillator genuinely stopped
+                _batteryLow = true;
+                if (!_batRecoveryWarned) {
+                    LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_FAIL_REC);
+                    _batRecoveryWarned = true;
+                }
+                if (_anchorUnix >= UNIX_MIN_VALID && _anchorUnix <= UNIX_MAX_VALID &&
+                    gState.now.unix == _lastKnownUnix) {
+                    _incrementSoftwareClock();
+                }
+                bool adjOk = false;
+                DateTime verifiedUtc = _restoreHardwareFromRam(gState.now, adjOk);
+                if (adjOk) {
+                    _lostPower = false;
+                    _commitUtcTime(verifiedUtc, nowMs, false, false, 0);
+                    LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_RESTORED);
+                } else {
+                    _found = false;
+                }
+            } else if (!_lostPower) {
+                // Invalid calendar values without OSF indicate a corrupt read
                 LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
-                      0, 0, 0, 0, 0, 0);
+                      (int)utcDt.year(), (int)utcDt.month(), (int)utcDt.day(),
+                      (int)utcDt.hour(), (int)utcDt.minute(), (int)utcDt.second());
                 _found = false;
             } else {
-                _found = true;
-                _hadHardwareRtc = true;
-                _hotplugMisses = 0;
-                _lostPower = hwLostPower;
-
-                LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_FOUND);
-
-                if (!_lostPower && _isValidDateTime(utcDt)) {
-                    _batRecoveryWarned = false;
-                    if (!wasValid) _batteryLow = false;
-                    const uint32_t newUnix = utcDt.unixtime();
-                    bool jumped = !wasValid;
-                    if (wasValid && _anchorUnix >= UNIX_MIN_VALID) {
-                        uint32_t elapsedSec = (nowMs - _anchorMs) / 1000UL;
-                        uint32_t expectedUnix = _anchorUnix + elapsedSec;
-                        int64_t drift = (int64_t)newUnix - (int64_t)expectedUnix;
-                        if (drift > 300 || drift < -300) {
-                            jumped = true;
-                            LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_TIME_JUMP);
-                        }
-                    }
-                    gState.rtc_valid = true;
-                    DateTime localDt = utcToLocal(utcDt);
-                    _copyToState(localDt);
-                    gState.now.unix = newUnix;
-                    _anchorMs = nowMs;
-                    _anchorUnix = gState.now.unix;
-                    _lastKnownUnix = gState.now.unix;
-                    if (jumped) _revision++;
-                    LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_SYNC,
-                          (int)gState.now.year, (int)gState.now.month, (int)gState.now.day,
-                          (int)gState.now.hour, (int)gState.now.min, (int)gState.now.sec);
-
-                } else if (_lostPower && wasValid) {
-                    // Restore RAM time only when hardware oscillator genuinely stopped
-                    _batteryLow = true;
-                    if (!_batRecoveryWarned) {
-                        LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_FAIL_REC);
-                        _batRecoveryWarned = true;
-                    }
-                    if (_anchorUnix >= UNIX_MIN_VALID && _anchorUnix <= UNIX_MAX_VALID &&
-                        gState.now.unix == _lastKnownUnix) {
-                        _incrementSoftwareClock();
-                    }
-                    DateTime restoredUtc = (gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID)
-                        ? DateTime(gState.now.unix)
-                        : ((gState.now.year >= DATE_YEAR_MIN && gState.now.year <= DATE_YEAR_MAX)
-                            ? localToUtc(DateTime(gState.now.year, gState.now.month, gState.now.day,
-                                                  gState.now.hour, gState.now.min, gState.now.sec))
-                            : DateTime(UNIX_DEFAULT_FALLBACK));
-                    bool adjOk = false;
-                    DateTime verifiedUtc = _adjustAndVerify(restoredUtc, adjOk);
-                    if (adjOk) {
-                        _lostPower = false;
-                        DateTime localDt = utcToLocal(verifiedUtc);
-                        _copyToState(localDt);
-                        gState.now.unix = verifiedUtc.unixtime();
-                        _anchorMs = nowMs;
-                        _anchorUnix = gState.now.unix;
-                        _lastKnownUnix = gState.now.unix;
-                        LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_RESTORED);
-                    } else {
-                        _found = false;
-                    }
-                } else if (!_lostPower) {
-                    // Invalid calendar values without OSF indicate a corrupt read
-                    LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
-                          (int)utcDt.year(), (int)utcDt.month(), (int)utcDt.day(),
-                          (int)utcDt.hour(), (int)utcDt.minute(), (int)utcDt.second());
-                    _found = false;
-                } else {
-                    _batteryLow = true;
-                    gState.rtc_valid = false;
-                    LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_LOW);
-                }
+                _batteryLow = true;
+                gState.rtc_valid = false;
+                LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_BAT_LOW);
             }
         }
-
-        // If a previously detected hardware RTC stays unreachable (e.g. a single
-        // bus recovery failed transiently and the LCD later went to sleep), invoke
-        // bus recovery on a conservative 5-minute backoff (10 x 30 s).
-        if (!_found && _hadHardwareRtc && _errorCb) {
-            if (_hotplugMisses < 255) _hotplugMisses++;
-            if (_hotplugMisses >= 10) {
-                _hotplugMisses = 0;
-                _inErrorCallback = true;
-                _errorDeferred = false;
-                _errorCb();
-                _inErrorCallback = false;
-            }
-        }
-
-        // Se continua nao encontrado, mantem relogio por software
-        if (!gState.rtc_valid) {
-            // Garantir que temos uma data de arranque coerente em RAM
-            if (gState.now.year < DATE_YEAR_MIN) {
-                _copyToState(utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK)));
-                gState.now.unix = UNIX_DEFAULT_FALLBACK;
-            }
-        }
-        _incrementSoftwareClock();
-        return;
     }
 
-    auto handleReadError = [&](const DateTime& badDt) {
-        (void)badDt;
-        _consecErrors++;
-        if (_consecErrors >= 3) {
-            LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_I2C_CORRUPT,
-                  (int)badDt.year(), (int)badDt.month(), (int)badDt.day(),
-                  (int)badDt.hour(), (int)badDt.minute(), (int)badDt.second());
-            _consecErrors = 0;
-            _found = false; // Forca a re-detecao a quente (hotplug) no proximo ciclo
+    // If a previously detected hardware RTC stays unreachable (e.g. a single
+    // bus recovery failed transiently and the LCD later went to sleep), invoke
+    // bus recovery on a conservative 5-minute backoff (10 x 30 s).
+    if (!_found && _hadHardwareRtc && _errorCb) {
+        if (_hotplugMisses < 255) _hotplugMisses++;
+        if (_hotplugMisses >= 10) {
             _hotplugMisses = 0;
-            if (_errorCb) {
-                _inErrorCallback = true;
-                _errorDeferred = false;
-                _errorCb();
-                _inErrorCallback = false;
-                if (_errorDeferred) {
-                    // Shared I2C throttle suppressed bus recovery; keep _found=true and retry in 10 s
-                    _found = true;
-                    _consecErrors = 2;
-                    _lastReadMs = nowMs - (30000UL - 10000UL);
-                }
-            }
-        } else {
-            // Retry faster with backoff (~5s) instead of waiting 30s
-            _lastReadMs = nowMs - (30000UL - 5000UL);
+            _inErrorCallback = true;
+            _errorDeferred = false;
+            _errorCb();
+            _inErrorCallback = false;
         }
-        _incrementSoftwareClock(); // Impede que o relogio congele no display durante falhas I2C
-    };
+    }
 
+    // Se continua nao encontrado, mantem relogio por software
+    if (!gState.rtc_valid) {
+        // Garantir que temos uma data de arranque coerente em RAM
+        if (gState.now.year < DATE_YEAR_MIN) {
+            _copyToState(utcToLocal(DateTime(UNIX_DEFAULT_FALLBACK)));
+            gState.now.unix = UNIX_DEFAULT_FALLBACK;
+        }
+    }
+    _incrementSoftwareClock();
+}
+
+void RTClock::_pollActiveRtc(uint32_t nowMs) {
     bool readOk = false;
     bool hwLostPower = false;
     DateTime rawUtc = _readRtc(readOk, hwLostPower);
     if (!readOk) {
-        handleReadError(DateTime(2000, 1, 1, 0, 0, 0));
+        _handleReadError(nowMs, DateTime(2000, 1, 1, 0, 0, 0));
         return;
     }
 
     auto applyUtc = [&](const DateTime& utcDt, bool recoveredPowerLoss) {
-        // Detetar campos fora dos limites validos
         if (!_isValidDateTime(utcDt)) {
-            handleReadError(utcDt);
+            _handleReadError(nowMs, utcDt);
             return; // Aborta o update para proteger o gState contra dados corrompidos
-        } else {
-            _consecErrors = 0;
         }
-
-        const bool wasRtcValid = gState.rtc_valid;
+        _consecErrors = 0;
         _lostPower = false;
-        if (!recoveredPowerLoss) {
-            _batRecoveryWarned = false;
-            if (!wasRtcValid) {
-                _batteryLow = false;
-            }
-        }
-
-        uint32_t newUnix = utcDt.unixtime();
-        if (!wasRtcValid) {
-            _revision++;
-        } else if (!recoveredPowerLoss && _anchorUnix >= UNIX_MIN_VALID) {
-            uint32_t elapsedSec = (nowMs - _anchorMs) / 1000UL;
-            uint32_t expectedUnix = _anchorUnix + elapsedSec;
-            int64_t drift = (int64_t)newUnix - (int64_t)expectedUnix;
-            if (drift > 300 || drift < -300) {
-                _revision++;
-                LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_TIME_JUMP);
-            }
-        }
-        gState.rtc_valid = true;
-
-        DateTime localDt = utcToLocal(utcDt);
-        _copyToState(localDt);
-
-        // Override the Unix timestamp with the actual UTC timestamp.
-        // This makes time deltas (e.g., suspension) immune to DST transitions.
-        gState.now.unix = newUnix;
-        _anchorMs = nowMs;
-        _anchorUnix = gState.now.unix;
-        _lastKnownUnix = gState.now.unix;
+        const uint32_t expectedUnix = (_anchorUnix >= UNIX_MIN_VALID)
+            ? (_anchorUnix + (nowMs - _anchorMs) / 1000UL) : 0UL;
+        _commitUtcTime(utcDt, nowMs, !recoveredPowerLoss, !recoveredPowerLoss, expectedUnix);
     };
 
     // Re-check oscillator health only after a verified I2C read succeeds.
@@ -425,17 +383,11 @@ void RTClock::update() {
                 gState.now.unix == _lastKnownUnix) {
                 _incrementSoftwareClock();
             }
-            DateTime restoredUtc = (gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID)
-                ? DateTime(gState.now.unix)
-                : ((gState.now.year >= DATE_YEAR_MIN && gState.now.year <= DATE_YEAR_MAX)
-                    ? localToUtc(DateTime(gState.now.year, gState.now.month, gState.now.day,
-                                          gState.now.hour, gState.now.min, gState.now.sec))
-                    : DateTime(UNIX_DEFAULT_FALLBACK));
             _lastReadMs = nowMs;   // internal recovery must not defeat the 30 s throttle
             bool adjOk = false;
-            DateTime verifiedUtc = _adjustAndVerify(restoredUtc, adjOk);
+            DateTime verifiedUtc = _restoreHardwareFromRam(gState.now, adjOk);
             if (!adjOk) {
-                handleReadError(verifiedUtc);
+                _handleReadError(nowMs, verifiedUtc);
                 return;
             }
             _lostPower = false;
@@ -453,6 +405,23 @@ void RTClock::update() {
     }
 
     applyUtc(rawUtc, false);
+}
+
+// ─────────────────────────────────────────────────────────
+void RTClock::update() {
+    uint32_t nowMs = millis();
+    if (_log_suspended || (nowMs - _lastReadMs) < 30000UL) {
+        _incrementSoftwareClock();
+        return; // 30s (ajustado de 1s para reduzir jitter no bus I2C)
+    }
+    _lastReadMs = nowMs;
+
+    if (!_found) {
+        _pollHotplug(nowMs);
+        return;
+    }
+
+    _pollActiveRtc(nowMs);
 }
 
 // ─────────────────────────────────────────────────────────
@@ -733,43 +702,12 @@ DateTime RTClock::_adjustAndVerify(const DateTime& utcDt, bool& ok) {
         return DateTime(2000, 1, 1, 0, 0, 0);
     }
 
-    // 2. Verify Control Register 0x0E and clear /EOSC (bit 7) if set so oscillator runs on VBAT
-    Wire.beginTransmission(DS3231_ADDR);
-    Wire.write(DS3231_CTRL_REG);
-    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(DS3231_ADDR, (uint8_t)1) != 1) {
+    // 2. Verify Control Register 0x0E (/EOSC bit 7) and Status Register 0x0F (OSF bit 7)
+    //    with checked read-modify-write so oscillator runs on VBAT and OSF clears cleanly.
+    if (!_clearDs3231Bit(DS3231_ADDR, DS3231_CTRL_REG, 0x80U) ||
+        !_clearDs3231Bit(DS3231_ADDR, DS3231_STAT_REG, 0x80U)) {
         ok = false;
         return DateTime(2000, 1, 1, 0, 0, 0);
-    }
-    uint8_t ctrl = (uint8_t)Wire.read();
-    if (ctrl & 0x80U) {
-        ctrl &= (uint8_t)~0x80U;
-        Wire.beginTransmission(DS3231_ADDR);
-        Wire.write(DS3231_CTRL_REG);
-        Wire.write(ctrl);
-        if (Wire.endTransmission() != 0) {
-            ok = false;
-            return DateTime(2000, 1, 1, 0, 0, 0);
-        }
-    }
-
-    // 3. Checked read-modify-write of Status Register 0x0F to clear OSF (bit 7) without
-    //    risking uninitialized stack writes on transient I2C read failures.
-    Wire.beginTransmission(DS3231_ADDR);
-    Wire.write(DS3231_STAT_REG);
-    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(DS3231_ADDR, (uint8_t)1) != 1) {
-        ok = false;
-        return DateTime(2000, 1, 1, 0, 0, 0);
-    }
-    uint8_t stat = (uint8_t)Wire.read();
-    if (stat & 0x80U) {
-        stat &= (uint8_t)~0x80U;
-        Wire.beginTransmission(DS3231_ADDR);
-        Wire.write(DS3231_STAT_REG);
-        Wire.write(stat);
-        if (Wire.endTransmission() != 0) {
-            ok = false;
-            return DateTime(2000, 1, 1, 0, 0, 0);
-        }
     }
 
     bool readOk = false;
@@ -789,14 +727,29 @@ DateTime RTClock::_adjustAndVerify(const DateTime& utcDt, bool& ok) {
 }
 
 // ─────────────────────────────────────────────────────────
+SystemTime RTClock::toSystemTime(const DateTime& localDt, uint32_t utcUnix) {
+    SystemTime st = {};
+    st.year  = localDt.year();
+    st.month = localDt.month();
+    st.day   = localDt.day();
+    st.hour  = localDt.hour();
+    st.min   = localDt.minute();
+    st.sec   = localDt.second();
+    st.dow   = localDt.dayOfTheWeek();
+    st.unix  = utcUnix;
+    return st;
+}
+
+uint32_t RTClock::localDay1970(uint16_t year, uint8_t month, uint8_t day) {
+    return DateTime(year, month, day, 0, 0, 0).unixtime() / 86400UL;
+}
+
+uint32_t RTClock::localDay1970(const DateTime& localDt) {
+    return localDay1970(localDt.year(), localDt.month(), localDt.day());
+}
+
 void RTClock::_copyToState(const DateTime& dt) {
-    gState.now.year  = dt.year();
-    gState.now.month = dt.month();
-    gState.now.day   = dt.day();
-    gState.now.hour  = dt.hour();
-    gState.now.min   = dt.minute();
-    gState.now.sec   = dt.second();
-    gState.now.dow   = dt.dayOfTheWeek();
+    gState.now = toSystemTime(dt, gState.now.unix);
 }
 
 bool RTClock::_isValidDateTime(const DateTime& dt) {

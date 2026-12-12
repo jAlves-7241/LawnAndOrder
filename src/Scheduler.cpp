@@ -120,6 +120,51 @@ void Scheduler::_ensureTriggersLoaded() {
     }
 }
 
+bool Scheduler::_isDstFallbackPass1(uint32_t effSlotUtc, const DateTime& candDate,
+                                    uint8_t hour, uint8_t min, uint32_t* outPass2Utc) {
+    if (!gState.auto_dst || effSlotUtc > UNIX_MAX_VALID - 3600UL) return false;
+    const uint32_t pass2Utc = effSlotUtc + 3600UL;
+    const DateTime pass2Local = RTClock::utcToLocal(DateTime(pass2Utc));
+    if (pass2Local.year() == candDate.year() &&
+        pass2Local.month() == candDate.month() &&
+        pass2Local.day() == candDate.day() &&
+        pass2Local.hour() == hour &&
+        pass2Local.minute() == min) {
+        if (outPass2Utc) *outPass2Utc = pass2Utc;
+        return true;
+    }
+    return false;
+}
+
+template <typename Fn>
+void Scheduler::_forEachRecentSlot(const ModeSchedule& sched, uint32_t currentDay1970,
+                                   uint32_t nowUnix, uint32_t windowSec,
+                                   bool skipUnanchoredDailyYesterday, Fn&& fn) {
+    const uint32_t afterUtc = (nowUnix > windowSec + 1UL)
+        ? (nowUnix - windowSec - 1UL) : 0UL;
+    for (int dayOff = 0; dayOff >= -1; dayOff--) {
+        if (dayOff < 0 && currentDay1970 == 0) continue;
+        if (dayOff < 0 && sched.day_pattern == DayPattern::EVERY_X_DAYS &&
+            gState.custom_ref_day == CUSTOM_REF_DAY_UNSET &&
+            (skipUnanchoredDailyYesterday || sched.interval_days > 1)) {
+            continue;
+        }
+        const uint32_t candDay = (uint32_t)((int32_t)currentDay1970 + dayOff);
+        if (!_dayMatches(sched, candDay, false)) continue;
+
+        const DateTime candDate(candDay * 86400UL);
+        for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
+            const ScheduleSlot& sl = sched.slots[i];
+            const DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(),
+                                     sl.hour, sl.minute, 0);
+            bool dstSkipped = false;
+            const uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc, &dstSkipped);
+            if (nowUnix < effSlotUtc || (nowUnix - effSlotUtc) > windowSec) continue;
+            fn(i, sl, candDate, effSlotUtc, dstSkipped);
+        }
+    }
+}
+
 void Scheduler::markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUntil) {
     if (!gState.rtc_valid || suspendedUntil == 0 ||
         nowUnix < UNIX_MIN_VALID || nowUnix > UNIX_MAX_VALID) {
@@ -131,66 +176,39 @@ void Scheduler::markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUnt
 
     _ensureTriggersLoaded();
 
-    const DateTime nowLocal = RTClock::utcToLocal(DateTime(nowUnix));
-    const DateTime localDate(nowLocal.year(), nowLocal.month(), nowLocal.day(), 0, 0, 0);
-    const uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
+    const uint32_t currentDay1970 = RTClock::localDay1970(RTClock::utcToLocal(DateTime(nowUnix)));
     const uint32_t lookback = (RECOVERY_MAX_AGE_S > SCHED_CATCHUP_WINDOW_S)
         ? RECOVERY_MAX_AGE_S : SCHED_CATCHUP_WINDOW_S;
-    const uint32_t afterUtc = (nowUnix > lookback + 1UL) ? (nowUnix - lookback - 1UL) : 0UL;
 
     bool changed = false;
-    for (int dayOff = 0; dayOff >= -1; dayOff--) {
-        if (dayOff < 0 && currentDay1970 == 0) continue;
-        if (dayOff < 0 && sched.day_pattern == DayPattern::EVERY_X_DAYS &&
-            gState.custom_ref_day == 0xFFFFFFFFUL && sched.interval_days > 1) {
-            continue;
-        }
-        const uint32_t candDay = (uint32_t)((int32_t)currentDay1970 + dayOff);
-        if (!_dayMatches(sched, candDay, false)) continue;
-
-        const DateTime candDate(candDay * 86400UL);
-        for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
-            const ScheduleSlot& sl = sched.slots[i];
-            const DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(),
-                                     sl.hour, sl.minute, 0);
-            const uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc);
-            if (nowUnix < effSlotUtc) continue;
-            if ((nowUnix - effSlotUtc) > lookback) continue;
-            if ((uint64_t)effSlotUtc + 59ULL < (uint64_t)suspendedUntil) {
-                uint32_t stampUtc = effSlotUtc;
-                // On EU DST fall-back night, an ambiguous slot repeats 3600 s later (Pass 2).
-                // If suspension expired before/during Pass 2 (Pass 2 was NOT suppressed), never
-                // stamp Pass 1 into _lastTriggerUnix[i] or the 2 h _isSlotDup window will block
-                // Pass 2 (whether Pass 2 is upcoming or needs catch-up after an outage).
-                if (gState.auto_dst && effSlotUtc <= UNIX_MAX_VALID - 3600UL) {
-                    const uint32_t pass2Utc = effSlotUtc + 3600UL;
-                    const DateTime pass2Local = RTClock::utcToLocal(DateTime(pass2Utc));
-                    if (pass2Local.year() == candDate.year() &&
-                        pass2Local.month() == candDate.month() &&
-                        pass2Local.day() == candDate.day() &&
-                        pass2Local.hour() == sl.hour &&
-                        pass2Local.minute() == sl.minute) {
-                        if ((uint64_t)pass2Utc + 59ULL >= (uint64_t)suspendedUntil) {
-                            if (_suppressedCatchUpUtc[i] != effSlotUtc) {
-                                _suppressedCatchUpUtc[i] = effSlotUtc;
-                                changed = true;
-                            }
-                            continue;
-                        }
-                        if (nowUnix >= pass2Utc &&
-                            (nowUnix - pass2Utc) <= lookback) {
-                            stampUtc = pass2Utc;
-                        }
+    _forEachRecentSlot(sched, currentDay1970, nowUnix, lookback, false,
+        [&](uint8_t i, const ScheduleSlot& sl, const DateTime& candDate,
+            uint32_t effSlotUtc, bool /*dstSkipped*/) {
+            if ((uint64_t)effSlotUtc + 59ULL >= (uint64_t)suspendedUntil) return;
+            uint32_t stampUtc = effSlotUtc;
+            // On EU DST fall-back night, an ambiguous slot repeats 3600 s later (Pass 2).
+            // If suspension expired before/during Pass 2 (Pass 2 was NOT suppressed), never
+            // stamp Pass 1 into _lastTriggerUnix[i] or the 2 h _isSlotDup window will block
+            // Pass 2 (whether Pass 2 is upcoming or needs catch-up after an outage).
+            uint32_t pass2Utc = 0;
+            if (_isDstFallbackPass1(effSlotUtc, candDate, sl.hour, sl.minute, &pass2Utc)) {
+                if ((uint64_t)pass2Utc + 59ULL >= (uint64_t)suspendedUntil) {
+                    if (_suppressedCatchUpUtc[i] != effSlotUtc) {
+                        _suppressedCatchUpUtc[i] = effSlotUtc;
+                        changed = true;
                     }
+                    return;
                 }
-                if (!_isSlotDup(i, stampUtc)) {
-                    _lastTriggerUnix[i] = stampUtc;
-                    _lastTriggerSlot[i] = sl;
-                    changed = true;
+                if (nowUnix >= pass2Utc && (nowUnix - pass2Utc) <= lookback) {
+                    stampUtc = pass2Utc;
                 }
             }
-        }
-    }
+            if (!_isSlotDup(i, stampUtc)) {
+                _lastTriggerUnix[i] = stampUtc;
+                _lastTriggerSlot[i] = sl;
+                changed = true;
+            }
+        });
     if (changed) {
         storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
     }
@@ -202,54 +220,29 @@ void Scheduler::_stampElapsedWindowSlots(uint32_t nowUnix, uint8_t excludeSlotId
     const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
     if (sched.slot_count <= 1) return;
 
-    const DateTime nowLocal = RTClock::utcToLocal(DateTime(nowUnix));
-    const DateTime localDate(nowLocal.year(), nowLocal.month(), nowLocal.day(), 0, 0, 0);
-    const uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
-    const uint32_t afterUtc = (nowUnix > SCHED_CATCHUP_WINDOW_S + 1UL)
-        ? (nowUnix - SCHED_CATCHUP_WINDOW_S - 1UL) : 0UL;
+    const uint32_t currentDay1970 = RTClock::localDay1970(RTClock::utcToLocal(DateTime(nowUnix)));
 
     bool changed = false;
-    for (int dayOff = 0; dayOff >= -1; dayOff--) {
-        if (dayOff < 0 && currentDay1970 == 0) continue;
-        if (dayOff < 0 && sched.day_pattern == DayPattern::EVERY_X_DAYS &&
-            gState.custom_ref_day == 0xFFFFFFFFUL && sched.interval_days > 1) {
-            continue;
-        }
-        const uint32_t candDay = (uint32_t)((int32_t)currentDay1970 + dayOff);
-        if (!_dayMatches(sched, candDay, false)) continue;
-
-        const DateTime candDate(candDay * 86400UL);
-        for (uint8_t k = 0; k < sched.slot_count && k < MAX_SLOTS_PER_MODE; k++) {
-            if (k == excludeSlotIdx) continue;
-            const ScheduleSlot& sl = sched.slots[k];
-            const DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(),
-                                     sl.hour, sl.minute, 0);
-            const uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc);
-            if (nowUnix < effSlotUtc || (nowUnix - effSlotUtc) > SCHED_CATCHUP_WINDOW_S) continue;
-            if (_isSlotDup(k, effSlotUtc) || _isSlotDup(k, nowUnix)) continue;
+    _forEachRecentSlot(sched, currentDay1970, nowUnix, SCHED_CATCHUP_WINDOW_S, false,
+        [&](uint8_t k, const ScheduleSlot& sl, const DateTime& candDate,
+            uint32_t effSlotUtc, bool /*dstSkipped*/) {
+            if (k == excludeSlotIdx) return;
+            if (_isSlotDup(k, effSlotUtc) || _isSlotDup(k, nowUnix)) return;
 
             // On EU DST fall-back Pass 1, suppress Pass 1 without blocking upcoming Pass 2.
-            if (gState.auto_dst && effSlotUtc <= UNIX_MAX_VALID - 3600UL) {
-                const uint32_t pass2Utc = effSlotUtc + 3600UL;
-                const DateTime pass2Local = RTClock::utcToLocal(DateTime(pass2Utc));
-                if (pass2Local.year() == candDate.year() &&
-                    pass2Local.month() == candDate.month() &&
-                    pass2Local.day() == candDate.day() &&
-                    pass2Local.hour() == sl.hour &&
-                    pass2Local.minute() == sl.minute &&
-                    nowUnix < pass2Utc) {
-                    if (_suppressedCatchUpUtc[k] != effSlotUtc) {
-                        _suppressedCatchUpUtc[k] = effSlotUtc;
-                        changed = true;
-                    }
-                    continue;
+            uint32_t pass2Utc = 0;
+            if (_isDstFallbackPass1(effSlotUtc, candDate, sl.hour, sl.minute, &pass2Utc) &&
+                nowUnix < pass2Utc) {
+                if (_suppressedCatchUpUtc[k] != effSlotUtc) {
+                    _suppressedCatchUpUtc[k] = effSlotUtc;
+                    changed = true;
                 }
+                return;
             }
             _lastTriggerUnix[k] = effSlotUtc;
             _lastTriggerSlot[k] = sl;
             changed = true;
-        }
-    }
+        });
     if (changed) {
         storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
     }
@@ -261,32 +254,23 @@ void Scheduler::_stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint
 
     // Preserve EU DST fall-back Pass 2 if abandoning a Pass-1 deferred collision
     // (including CUSTOM runs that finish 31..59 min after Pass 1, before Pass 2 arrives).
-    const DateTime nowLocal = RTClock::utcToLocal(DateTime(nowUnix));
-    const DateTime localDate(nowLocal.year(), nowLocal.month(), nowLocal.day(), 0, 0, 0);
-    const uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
-    const uint32_t afterUtc = (nowUnix > 3601UL) ? (nowUnix - 3601UL) : 0UL;
     if (gState.auto_dst) {
+        const uint32_t currentDay1970 = RTClock::localDay1970(RTClock::utcToLocal(DateTime(nowUnix)));
+        const uint32_t afterUtc = (nowUnix > 3601UL) ? (nowUnix - 3601UL) : 0UL;
         for (int dayOff = 0; dayOff >= -1; dayOff--) {
             if (dayOff < 0 && currentDay1970 == 0) continue;
             const DateTime candDate((uint32_t)((int32_t)currentDay1970 + dayOff) * 86400UL);
             const DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(), hour, min, 0);
             const uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc);
+            uint32_t pass2Utc = 0;
             if (nowUnix >= effSlotUtc && (nowUnix - effSlotUtc) < 3600UL &&
-                effSlotUtc <= UNIX_MAX_VALID - 3600UL) {
-                const uint32_t pass2Utc = effSlotUtc + 3600UL;
-                const DateTime pass2Local = RTClock::utcToLocal(DateTime(pass2Utc));
-                if (pass2Local.year() == candDate.year() &&
-                    pass2Local.month() == candDate.month() &&
-                    pass2Local.day() == candDate.day() &&
-                    pass2Local.hour() == hour &&
-                    pass2Local.minute() == min &&
-                    nowUnix < pass2Utc) {
-                    if ((nowUnix - effSlotUtc) <= SCHED_CATCHUP_WINDOW_S) {
-                        _suppressedCatchUpUtc[slotIdx] = effSlotUtc;
-                        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
-                    }
-                    return;
+                _isDstFallbackPass1(effSlotUtc, candDate, hour, min, &pass2Utc) &&
+                nowUnix < pass2Utc) {
+                if ((nowUnix - effSlotUtc) <= SCHED_CATCHUP_WINDOW_S) {
+                    _suppressedCatchUpUtc[slotIdx] = effSlotUtc;
+                    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
                 }
+                return;
             }
         }
     }
@@ -545,8 +529,7 @@ bool Scheduler::_findCatchUpSlot(const SystemTime& t, bool allowExactSecond,
     const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
     if (sched.slot_count == 0) return false;
 
-    DateTime localDate(t.year, t.month, t.day, 0, 0, 0);
-    uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
+    const uint32_t currentDay1970 = RTClock::localDay1970(t.year, t.month, t.day);
 
     bool found = false;
     uint8_t bestIdx = 0;
@@ -554,40 +537,22 @@ bool Scheduler::_findCatchUpSlot(const SystemTime& t, bool allowExactSecond,
     uint8_t bestMin = 0;
     uint32_t bestAge = 0xFFFFFFFFUL;
 
-    for (int dayOff = 0; dayOff >= -1; dayOff--) {
-        if (dayOff < 0 && currentDay1970 == 0) continue;
-        if (dayOff < 0 && sched.day_pattern == DayPattern::EVERY_X_DAYS &&
-            gState.custom_ref_day == 0xFFFFFFFFUL) {
-            continue;
-        }
-        uint32_t candDay = (uint32_t)((int32_t)currentDay1970 + dayOff);
-        if (!_dayMatches(sched, candDay, false)) continue;
+    _forEachRecentSlot(sched, currentDay1970, t.unix, SCHED_CATCHUP_WINDOW_S, true,
+        [&](uint8_t i, const ScheduleSlot& sl, const DateTime& /*candDate*/,
+            uint32_t effSlotUtc, bool dstSkipped) {
+            if (!dstSkipped && !allowExactSecond && t.unix == effSlotUtc) return;
+            if (_suppressedCatchUpUtc[i] != 0 && _suppressedCatchUpUtc[i] == effSlotUtc) return;
+            if (_isSlotDup(i, effSlotUtc) || _isSlotDup(i, t.unix)) return;
 
-        DateTime candDate(candDay * 86400UL);
-        for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
-            const ScheduleSlot& sl = sched.slots[i];
-            DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(),
-                               sl.hour, sl.minute, 0);
-            const uint32_t afterUtc = (t.unix > SCHED_CATCHUP_WINDOW_S + 1UL)
-                ? (t.unix - SCHED_CATCHUP_WINDOW_S - 1UL)
-                : 0UL;
-            bool dstSkipped = false;
-            uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc, &dstSkipped);
-            if (t.unix < effSlotUtc) continue;
-            if (!dstSkipped && !allowExactSecond && t.unix == effSlotUtc) continue;
-            if (_suppressedCatchUpUtc[i] != 0 && _suppressedCatchUpUtc[i] == effSlotUtc) continue;
-            if (_isSlotDup(i, effSlotUtc) || _isSlotDup(i, t.unix)) continue;
-
-            uint32_t age = t.unix - effSlotUtc;
-            if (age <= SCHED_CATCHUP_WINDOW_S && (!found || age < bestAge)) {
+            const uint32_t age = t.unix - effSlotUtc;
+            if (!found || age < bestAge) {
                 found = true;
                 bestIdx = i;
                 bestHour = sl.hour;
                 bestMin = sl.minute;
                 bestAge = age;
             }
-        }
-    }
+        });
 
     if (!found) return false;
     outIdx  = bestIdx;
@@ -735,48 +700,21 @@ void Scheduler::onModeChanged(bool announceMode) {
     if (gState.rtc_valid && gState.setup_done && sched.slot_count > 0 &&
         gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
         const uint32_t nowUnix = gState.now.unix;
-        const DateTime nowLocal = RTClock::utcToLocal(DateTime(nowUnix));
-        const DateTime localDate(nowLocal.year(), nowLocal.month(), nowLocal.day(), 0, 0, 0);
-        const uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
-        const uint32_t afterUtc = (nowUnix > SCHED_CATCHUP_WINDOW_S + 1UL)
-            ? (nowUnix - SCHED_CATCHUP_WINDOW_S - 1UL) : 0UL;
-
-        for (int dayOff = 0; dayOff >= -1; dayOff--) {
-            if (dayOff < 0 && currentDay1970 == 0) continue;
-            if (dayOff < 0 && sched.day_pattern == DayPattern::EVERY_X_DAYS &&
-                gState.custom_ref_day == 0xFFFFFFFFUL && sched.interval_days > 1) {
-                continue;
-            }
-            const uint32_t candDay = (uint32_t)((int32_t)currentDay1970 + dayOff);
-            if (!_dayMatches(sched, candDay, false)) continue;
-
-            const DateTime candDate(candDay * 86400UL);
-            for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
-                if (newTriggers[i] != 0) continue;
-                const ScheduleSlot& sl = sched.slots[i];
-                const DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(),
-                                         sl.hour, sl.minute, 0);
-                const uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc);
-                if (nowUnix < effSlotUtc) continue;
-                if ((nowUnix - effSlotUtc) > SCHED_CATCHUP_WINDOW_S) continue;
+        const uint32_t currentDay1970 = RTClock::localDay1970(RTClock::utcToLocal(DateTime(nowUnix)));
+        _forEachRecentSlot(sched, currentDay1970, nowUnix, SCHED_CATCHUP_WINDOW_S, false,
+            [&](uint8_t i, const ScheduleSlot& sl, const DateTime& candDate,
+                uint32_t effSlotUtc, bool /*dstSkipped*/) {
+                if (newTriggers[i] != 0) return;
                 // On DST fall-back Pass 1, do not stamp an un-run Pass-1 slot if Pass 2 is
                 // still upcoming, unless it was already carried over above.
-                if (gState.auto_dst && effSlotUtc <= UNIX_MAX_VALID - 3600UL) {
-                    const uint32_t pass2Utc = effSlotUtc + 3600UL;
-                    const DateTime pass2Local = RTClock::utcToLocal(DateTime(pass2Utc));
-                    if (pass2Local.year() == candDate.year() &&
-                        pass2Local.month() == candDate.month() &&
-                        pass2Local.day() == candDate.day() &&
-                        pass2Local.hour() == sl.hour &&
-                        pass2Local.minute() == sl.minute &&
-                        nowUnix < pass2Utc) {
-                        newSuppressedCatchUp[i] = effSlotUtc;
-                        continue;
-                    }
+                uint32_t pass2Utc = 0;
+                if (_isDstFallbackPass1(effSlotUtc, candDate, sl.hour, sl.minute, &pass2Utc) &&
+                    nowUnix < pass2Utc) {
+                    newSuppressedCatchUp[i] = effSlotUtc;
+                    return;
                 }
                 newTriggers[i] = effSlotUtc;
-            }
-        }
+            });
     }
 
     memcpy(_lastTriggerUnix, newTriggers, sizeof(_lastTriggerUnix));
@@ -856,10 +794,32 @@ uint32_t Scheduler::getNextCycleUnix(SystemTime now) {
     return _resolveSlotUtc(nextLocal, now.unix);
 }
 
+uint32_t Scheduler::_advancePastSuspension(uint32_t slotUtc, uint32_t maxUtc,
+                                           bool clearIfStillSuppressed) {
+    if (!gState.suspended || gState.suspended_until == 0) return slotUtc;
+    uint8_t guard = 0;
+    while (slotUtc != 0xFFFFFFFFUL && slotUtc <= maxUtc &&
+           (uint64_t)slotUtc + 59ULL < (uint64_t)gState.suspended_until &&
+           guard++ < (uint8_t)(MAX_SLOTS_PER_MODE * 2U)) {
+        const SystemTime stepST = RTClock::toSystemTime(RTClock::utcToLocal(DateTime(slotUtc)), slotUtc);
+        const uint32_t adv = getNextCycleUnix(stepST);
+        if (adv == 0xFFFFFFFFUL || adv <= slotUtc) {
+            slotUtc = 0xFFFFFFFFUL;
+            break;
+        }
+        slotUtc = adv;
+    }
+    if (clearIfStillSuppressed && slotUtc != 0xFFFFFFFFUL &&
+        (uint64_t)slotUtc + 59ULL < (uint64_t)gState.suspended_until) {
+        slotUtc = 0xFFFFFFFFUL;
+    }
+    return slotUtc;
+}
+
 // ─────────────────────────────────────────────────────────
 bool Scheduler::isCycleExpired(uint32_t start_unix, const SystemTime& current_time, uint32_t remaining_duration_sec) {
     // 1. Limits
-    const uint32_t max_cycle_sec = (uint32_t)NUM_ZONES * 20UL * 60UL;
+    const uint32_t max_cycle_sec = (uint32_t)NUM_ZONES * (uint32_t)ZONE_MAX_DUR_MIN * 60UL;
     if (remaining_duration_sec == 0 || remaining_duration_sec > max_cycle_sec) {
 #if LOG_LEVEL >= LVL_WARN
         unsigned long rem_min = (remaining_duration_sec == 0)
@@ -905,41 +865,8 @@ bool Scheduler::isCycleExpired(uint32_t start_unix, const SystemTime& current_ti
 
     // Overlap / Missed Cycle
     // Check if there was an unsuppressed scheduled slot between start and now
-    DateTime localDT = RTClock::utcToLocal(DateTime(start_unix));
-    SystemTime startST = {};
-    startST.year = localDT.year();
-    startST.month = localDT.month();
-    startST.day = localDT.day();
-    startST.hour = localDT.hour();
-    startST.min = localDT.minute();
-    startST.sec = localDT.second();
-    startST.dow = localDT.dayOfTheWeek();
-    startST.unix = start_unix;
-
-    uint32_t next_from_start = getNextCycleUnix(startST);
-    if (gState.suspended && gState.suspended_until > 0) {
-        uint8_t guard = 0;
-        while (next_from_start != 0xFFFFFFFFUL && next_from_start <= current_unix &&
-               (uint64_t)next_from_start + 59ULL < (uint64_t)gState.suspended_until &&
-               guard++ < (uint8_t)(MAX_SLOTS_PER_MODE * 2U)) {
-            DateTime stepLocal = RTClock::utcToLocal(DateTime(next_from_start));
-            SystemTime stepST = {};
-            stepST.year = stepLocal.year();
-            stepST.month = stepLocal.month();
-            stepST.day = stepLocal.day();
-            stepST.hour = stepLocal.hour();
-            stepST.min = stepLocal.minute();
-            stepST.sec = stepLocal.second();
-            stepST.dow = stepLocal.dayOfTheWeek();
-            stepST.unix = next_from_start;
-            uint32_t adv = getNextCycleUnix(stepST);
-            if (adv == 0xFFFFFFFFUL || adv <= next_from_start) {
-                next_from_start = 0xFFFFFFFFUL;
-                break;
-            }
-            next_from_start = adv;
-        }
-    }
+    const SystemTime startST = RTClock::toSystemTime(RTClock::utcToLocal(DateTime(start_unix)), start_unix);
+    const uint32_t next_from_start = _advancePastSuspension(getNextCycleUnix(startST), current_unix, false);
     if (next_from_start != 0xFFFFFFFFUL && next_from_start <= current_unix) {
         if (!(gState.suspended && gState.suspended_until > 0 &&
               (uint64_t)next_from_start + 59ULL < (uint64_t)gState.suspended_until)) {
@@ -955,36 +882,7 @@ bool Scheduler::isCycleExpired(uint32_t start_unix, const SystemTime& current_ti
         return false; // Suspension outlasts recovery + safety gap; no auto cycle can run
     }
 
-    uint32_t next_cycle_unix = getNextCycleUnix(current_time);
-    if (gState.suspended && gState.suspended_until > 0) {
-        // Advance past any slots suppressed by the active suspension
-        uint8_t guard = 0;
-        while (next_cycle_unix != 0xFFFFFFFFUL &&
-               (uint64_t)next_cycle_unix + 59ULL < (uint64_t)gState.suspended_until &&
-               guard++ < (uint8_t)(MAX_SLOTS_PER_MODE * 2U)) {
-            DateTime stepLocal = RTClock::utcToLocal(DateTime(next_cycle_unix));
-            SystemTime stepST = {};
-            stepST.year = stepLocal.year();
-            stepST.month = stepLocal.month();
-            stepST.day = stepLocal.day();
-            stepST.hour = stepLocal.hour();
-            stepST.min = stepLocal.minute();
-            stepST.sec = stepLocal.second();
-            stepST.dow = stepLocal.dayOfTheWeek();
-            stepST.unix = next_cycle_unix;
-            uint32_t adv = getNextCycleUnix(stepST);
-            if (adv == 0xFFFFFFFFUL || adv <= next_cycle_unix) {
-                next_cycle_unix = 0xFFFFFFFFUL;
-                break;
-            }
-            next_cycle_unix = adv;
-        }
-        if (next_cycle_unix != 0xFFFFFFFFUL &&
-            (uint64_t)next_cycle_unix + 59ULL < (uint64_t)gState.suspended_until) {
-            next_cycle_unix = 0xFFFFFFFFUL;
-        }
-    }
-
+    const uint32_t next_cycle_unix = _advancePastSuspension(getNextCycleUnix(current_time), 0xFFFFFFFFUL, true);
     if (next_cycle_unix != 0xFFFFFFFFUL) {
         if (estimated_end + (uint64_t)SAFETY_GAP_SEC > (uint64_t)next_cycle_unix) {
             LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_GAP,
@@ -1025,7 +923,7 @@ bool Scheduler::computeNext(AppMode mode, const SystemTime& now,
     if (sched.day_pattern == DayPattern::EVERY_X_DAYS && sched.interval_days > 0) {
         uint32_t ref_day = gState.custom_ref_day;
         
-        if (ref_day != 0xFFFFFFFFUL) {
+        if (ref_day != CUSTOM_REF_DAY_UNSET) {
             if (start_day_1970 >= ref_day) {
                 uint32_t diff = start_day_1970 - ref_day;
                 uint32_t rem = diff % sched.interval_days;
@@ -1135,7 +1033,7 @@ bool Scheduler::_dayMatches(const ModeSchedule& sched, uint32_t candidate_day_19
         }
         case DayPattern::EVERY_X_DAYS: {
             uint32_t ref_day = gState.custom_ref_day;
-            if (ref_day == 0xFFFFFFFFUL) {
+            if (ref_day == CUSTOM_REF_DAY_UNSET) {
                 if (writeBack) {
                     gState.custom_ref_day = candidate_day_1970;
 #if LOG_LEVEL >= LVL_DEBUG
