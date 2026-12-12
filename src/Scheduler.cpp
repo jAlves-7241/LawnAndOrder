@@ -260,18 +260,18 @@ void Scheduler::_stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint
     if (!gState.rtc_valid || nowUnix < UNIX_MIN_VALID || nowUnix > UNIX_MAX_VALID) return;
 
     // Preserve EU DST fall-back Pass 2 if abandoning a Pass-1 deferred collision
+    // (including CUSTOM runs that finish 31..59 min after Pass 1, before Pass 2 arrives).
     const DateTime nowLocal = RTClock::utcToLocal(DateTime(nowUnix));
     const DateTime localDate(nowLocal.year(), nowLocal.month(), nowLocal.day(), 0, 0, 0);
     const uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
-    const uint32_t afterUtc = (nowUnix > SCHED_CATCHUP_WINDOW_S + 1UL)
-        ? (nowUnix - SCHED_CATCHUP_WINDOW_S - 1UL) : 0UL;
+    const uint32_t afterUtc = (nowUnix > 3601UL) ? (nowUnix - 3601UL) : 0UL;
     if (gState.auto_dst) {
         for (int dayOff = 0; dayOff >= -1; dayOff--) {
             if (dayOff < 0 && currentDay1970 == 0) continue;
             const DateTime candDate((uint32_t)((int32_t)currentDay1970 + dayOff) * 86400UL);
             const DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(), hour, min, 0);
             const uint32_t effSlotUtc = _resolveSlotUtc(slotLocal, afterUtc);
-            if (nowUnix >= effSlotUtc && (nowUnix - effSlotUtc) <= SCHED_CATCHUP_WINDOW_S &&
+            if (nowUnix >= effSlotUtc && (nowUnix - effSlotUtc) < 3600UL &&
                 effSlotUtc <= UNIX_MAX_VALID - 3600UL) {
                 const uint32_t pass2Utc = effSlotUtc + 3600UL;
                 const DateTime pass2Local = RTClock::utcToLocal(DateTime(pass2Utc));
@@ -281,8 +281,10 @@ void Scheduler::_stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint
                     pass2Local.hour() == hour &&
                     pass2Local.minute() == min &&
                     nowUnix < pass2Utc) {
-                    _suppressedCatchUpUtc[slotIdx] = effSlotUtc;
-                    storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
+                    if ((nowUnix - effSlotUtc) <= SCHED_CATCHUP_WINDOW_S) {
+                        _suppressedCatchUpUtc[slotIdx] = effSlotUtc;
+                        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
+                    }
                     return;
                 }
             }
@@ -648,6 +650,7 @@ bool Scheduler::_tryCatchUp(const SystemTime& t, bool allowExactSecond) {
         storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
         return false;
     }
+    _stampElapsedWindowSlots(t.unix, bestIdx);
     _hasSkippedSlot = false;
     LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_CATCHUP, (int)bestHour, (int)bestMin);
     return true;
