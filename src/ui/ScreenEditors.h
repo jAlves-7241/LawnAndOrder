@@ -12,6 +12,7 @@ public:
     void setup(uint8_t initial, DurContext ctx, uint8_t zoneIdx, MenuID backMenu);
 
     void onEnter(UI& ui) override;
+    void update(UI& ui) override;
     void handleRotation(UI& ui, int8_t dir) override;
     void handleClick(UI& ui) override;
     void render(UI& ui) override;

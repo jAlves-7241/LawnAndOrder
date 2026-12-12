@@ -4,6 +4,7 @@
 #include "../AppState.h"
 #include "../Scheduler.h"
 #include "../RTClock.h"
+#include "../WateringController.h"
 #include "../log.h"
 #include <stdio.h>
 #include <string.h>
@@ -36,6 +37,13 @@ void ScreenDurPick::setup(uint8_t initial, DurContext ctx, uint8_t zoneIdx, Menu
 
 void ScreenDurPick::onEnter(UI& ui) {
     render(ui);
+}
+
+void ScreenDurPick::update(UI& ui) {
+    if (_durContext == DurContext::CUSTOM_RUN &&
+        (gState.watering.active || wateringCtrl.isActive())) {
+        ui.showWateringActiveInfo(MenuID::MAIN);
+    }
 }
 
 void ScreenDurPick::handleRotation(UI& ui, int8_t dir) {
@@ -162,6 +170,10 @@ void ScreenDurPick::handleClick(UI& ui) {
     }
 
     if (_durContext == DurContext::CUSTOM_RUN) {
+        if (gState.watering.active || wateringCtrl.isActive()) {
+            ui.showWateringActiveInfo(MenuID::MAIN);
+            return;
+        }
         gState.custom_dur_min = _durValue;
         char zstr[LCD_COLS + 1];
         snprintf(zstr, sizeof(zstr), "%s", TXT_ZONES_PREFIX);
@@ -382,10 +394,10 @@ void ScreenTimeEdit::handleClick(UI& ui) {
             return;
         }
 
-        // Outside setup with an already-valid hardware RTC, clicking through Date/Time
-        // without changing any field acts as a safe exit (avoids rewinding seconds to :00
-        // and wiping 2-hour DST fall-back trigger guards).
-        if (!ui.inSetup() && gState.rtc_valid && !_modified &&
+        // Outside setup with an already-valid hardware RTC (and healthy battery), clicking
+        // through Date/Time without changing any field acts as a safe exit (avoids rewinding
+        // seconds to :00 and wiping 2-hour DST fall-back trigger guards).
+        if (!ui.inSetup() && gState.rtc_valid && !rtclock.isBatteryLow() && !_modified &&
             _teHour == _origHour && _teMin == _origMin) {
             ui.goMenu(_backMenu);
             return;
