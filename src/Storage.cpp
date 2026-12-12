@@ -51,6 +51,7 @@ bool Storage::begin() {
     _triggersRetryAttempts = 0;
     _lastTriggersRetryMs = 0;
     memset(_pendingTriggers, 0, sizeof(_pendingTriggers));
+    memset(_pendingSuppressed, 0, sizeof(_pendingSuppressed));
     _lastLoadResult = ConfigLoadResult::EMPTY;
     _configSeq = 0;
     _activeSlot = 0;
@@ -236,6 +237,7 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
                 outSeq = slot.seq;
                 outEnveloped = true;
                 outErr = ConfigLoadResult::OK;
+                if (outMigrated) *outMigrated = true;
                 return true;
             }
             LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_VER_MISMATCH,

@@ -62,10 +62,14 @@ public:
 
 private:
     UNIT_TEST_FRIEND
+#ifdef UNIT_TEST
     RTC_DS3231 _rtc;
+#endif
     bool     _found;
     bool     _hadHardwareRtc = false;
+#ifdef UNIT_TEST
     bool     _rtcDriverReady = false;
+#endif
     bool     _lostPower;
     bool     _batteryLow = false;
     bool     _batRecoveryWarned = false;

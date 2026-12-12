@@ -16,7 +16,11 @@ static const char* DOW_NAMES[] = {
 
 // ─────────────────────────────────────────────────────────
 RTClock::RTClock()
-    : _found(false), _rtcDriverReady(false), _lostPower(false), _batteryLow(false), _batRecoveryWarned(false), _lastReadMs(0),
+    : _found(false),
+#ifdef UNIT_TEST
+      _rtcDriverReady(false),
+#endif
+      _lostPower(false), _batteryLow(false), _batRecoveryWarned(false), _lastReadMs(0),
       _consecErrors(0),
       _anchorMs(0), _anchorUnix(0), _lastKnownUnix(0),
       _errorCb(nullptr)
@@ -32,12 +36,14 @@ bool RTClock::_probeRtcI2c() {
 
 bool RTClock::_ensureRtcDriver() {
     if (!_probeRtcI2c()) return false;
+#ifdef UNIT_TEST
     if (!_rtcDriverReady) {
-        // Adafruit_I2CDevice::begin() calls Wire.begin(), which on ESP32 Arduino Core
-        // returns immediately when Wire.begin(PIN_SDA, PIN_SCL) has already initialized the bus.
         _rtcDriverReady = _rtc.begin();
     }
     return _rtcDriverReady;
+#else
+    return true;
+#endif
 }
 
 bool RTClock::begin() {
