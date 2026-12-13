@@ -139,6 +139,7 @@ void initAppState();
 
 // Calendar & custom-schedule helpers shared across Storage, UI, RTClock, History & Terminal
 uint8_t  daysInMonth(uint16_t year, uint8_t month);
+uint16_t computeMinCustomSpacing(const uint8_t durs[NUM_ZONES], const bool enabled[NUM_ZONES]);
 uint16_t computeMinCustomSpacing();
 void     sortCustomSlots(ModeSchedule& sched);
 bool     hasCustomSlotOverlap(const ModeSchedule& sched, uint16_t minSpacingMin);
@@ -148,6 +149,14 @@ void     respaceCustomSlots(ModeSchedule& sched);
 const char* serialModeName(AppMode m);
 const char* serialTriggerName(WaterTrigger t);
 const char* i2cDeviceName(uint8_t addr);
+
+// Exponential backoff (5 s -> 30 s -> 5 min -> 30 min) for NVS write/clear retries.
+inline uint32_t nvsRetryBackoffMs(uint8_t attempts) {
+    if (attempts == 0) return 5000UL;    // 5 s
+    if (attempts == 1) return 30000UL;   // 30 s
+    if (attempts == 2) return 300000UL;  // 5 min
+    return 1800000UL;                    // 30 min cap
+}
 
 // Wrap-safe 64-bit monotonic uptime tracking (immune to 49.7-day millis() wraparound)
 uint64_t getUptimeMs();

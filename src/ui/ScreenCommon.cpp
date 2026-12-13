@@ -1,6 +1,6 @@
 #include "ScreenCommon.h"
 #include "../UI.h"
-#include "../i18n.h"
+#include "../i18n_ui.h"
 #include <string.h>
 
 // ─────────────────────────────────────────────────────────

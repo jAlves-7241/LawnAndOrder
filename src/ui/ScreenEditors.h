@@ -25,6 +25,11 @@ private:
     MenuID _backMenu = MenuID::MAIN;
 
     void _getRange(DurContext ctx, int& vmin, int& vmax);
+    void _applyZoneConfig(UI& ui);
+    void _applyFreqDays(UI& ui);
+    void _applyNumCycles(UI& ui);
+    void _applySuspend(UI& ui);
+    void _applyCustomRun(UI& ui);
 };
 
 // ─────────────────────────────────────────────────────────
@@ -77,4 +82,7 @@ private:
     TimeEditContext _teContext = TimeEditContext::RTC;
     uint8_t _teCycleIdx = 0;
     MenuID _backMenu = MenuID::MAIN;
+
+    void _applyRtcTime(UI& ui);
+    void _applyCustomCycleTime(UI& ui);
 };

@@ -143,18 +143,18 @@ static void test_menubuilder_dynamic_stop_watering_and_live_menu_refresh(void) {
     wateringCtrl.startGeneral(WaterTrigger::MANUAL);
     testUi.goMenu(MenuID::MAIN);
 
-    TEST_ASSERT_TRUE(strstr(testUi.getScreenMenu()._items[0].action, "stop_now") != nullptr);
+    TEST_ASSERT_TRUE(testUi.getScreenMenu()._items[0].action == MenuAction::stopNow());
 
     // Watering stops externally while user stays in MAIN menu -> live update removes stale Stop item
     wateringCtrl.stop();
     testUi.update();
-    TEST_ASSERT_TRUE(strstr(testUi.getScreenMenu()._items[0].action, "stop_now") == nullptr);
+    TEST_ASSERT_TRUE(testUi.getScreenMenu()._items[0].action != MenuAction::stopNow());
 }
 
 static void test_menubuilder_history_localization_and_dynamic_test_duration(void) {
     gState.rtc_valid = true;
     history.clear();
-    strncpy(gState.zones[0].name, "Front|Lawn", sizeof(gState.zones[0].name));
+    strncpy(gState.zones[0].name, "A|Lawn", sizeof(gState.zones[0].name));
     gState.zones[0].name[sizeof(gState.zones[0].name) - 1] = '\0';
 
     HistoryEntry e = { 2026, 6, 15, 8, 30, { 10, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
@@ -166,13 +166,20 @@ static void test_menubuilder_history_localization_and_dynamic_test_duration(void
     TEST_ASSERT_GREATER_OR_EQUAL_UINT8(2, count);
     TEST_ASSERT_TRUE(strstr(items[0].label, TXT_HIST_TRIG_MANUAL) != nullptr);
 
-    // TESTES menu must format ZONE_TEST_DURATION_S dynamically and sanitize '|' in zone names
+    // TESTES menu must format ZONE_TEST_DURATION_S dynamically and preserve '|' in zone names safely
     MenuBuilder::build(MenuID::TESTES, items, count);
     char expectedDur[16];
     snprintf(expectedDur, sizeof(expectedDur), "%ds", (int)ZONE_TEST_DURATION_S);
     TEST_ASSERT_TRUE(strstr(items[0].label, expectedDur) != nullptr);
-    TEST_ASSERT_TRUE(strstr(items[0].action, expectedDur) != nullptr);
-    TEST_ASSERT_TRUE(strstr(items[1].action, "Front/Lawn") != nullptr);
+    TEST_ASSERT_TRUE(items[0].action == MenuAction::confirmTestAll());
+    TEST_ASSERT_TRUE(items[1].action == MenuAction::confirmTestZone(0));
+    testUi.dispatchAction(items[0].action);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(strstr(testUi.getScreenConfirm()._rows[2], expectedDur) != nullptr);
+    testUi.dispatchAction(items[1].action);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(strstr(testUi.getScreenConfirm()._rows[1], "A|Lawn") != nullptr);
+    TEST_ASSERT_EQUAL_STRING("test_0", testUi.getScreenConfirm()._tag);
 }
 
 static void test_ui_setup_wizard_skip_mode_advances_to_zones_not_complete(void) {
@@ -202,7 +209,7 @@ static void test_ui_setup_wizard_skip_mode_advances_to_zones_not_complete(void) 
     TEST_ASSERT_EQUAL(MenuID::SETUP_MODE, testUi.getScreenMenu()._mid);
 
     // 4. Selecting "Skip >" (setup_advance) on SETUP_MODE MUST advance to ZONE_CONFIG, NOT finish setup!
-    testUi.dispatchAction("setup_advance");
+    testUi.dispatchAction(MenuAction::setupAdvance());
     TEST_ASSERT_FALSE(gState.setup_done);
     TEST_ASSERT_TRUE(testUi.inSetup());
     TEST_ASSERT_EQUAL(SetupStep::ZONE_CONFIG, testUi.getSetupStep());
@@ -210,7 +217,7 @@ static void test_ui_setup_wizard_skip_mode_advances_to_zones_not_complete(void) 
 
     // 5. Selecting "Save & Finish" (setup_advance) on SETUP_ZONES commits setup immediately,
     //    shows Setup Complete screen, and clicking enters Idle without a duplicate save.
-    testUi.dispatchAction("setup_advance");
+    testUi.dispatchAction(MenuAction::setupAdvance());
     TEST_ASSERT_EQUAL(SetupStep::COMPLETE, testUi.getSetupStep());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenSetupWelcome(), testUi._currentScreen);
     TEST_ASSERT_TRUE(gState.setup_done);
@@ -290,7 +297,7 @@ static void test_ui_actions_dst_refresh_custom_respace_zero_dur_and_reset_safety
     testUi.begin();
 
     // 1. toggle_dst immediately refreshes gState.now.hour without waiting 30s
-    testUi.dispatchAction("toggle_dst");
+    testUi.dispatchAction(MenuAction::toggleDst());
     TEST_ASSERT_FALSE(gState.auto_dst);
     TEST_ASSERT_EQUAL_UINT8(10, gState.now.hour);
 
@@ -303,7 +310,7 @@ static void test_ui_actions_dst_refresh_custom_respace_zero_dur_and_reset_safety
     cs.slot_count = 2;
     cs.slots[0] = { 8, 0 };
     cs.slots[1] = { 8, 15 };
-    testUi.dispatchAction("sel:4");
+    testUi.dispatchAction(MenuAction::selectMode(4));
     TEST_ASSERT_EQUAL(AppMode::PERSONALIZADO, gState.mode);
     uint16_t m0 = cs.slots[0].hour * 60 + cs.slots[0].minute;
     uint16_t m1 = cs.slots[1].hour * 60 + cs.slots[1].minute;
@@ -449,7 +456,7 @@ static void test_ui_four_cycle_horarios_and_zero_dur_overlap_guard(void) {
     cs.slots[3] = { 22, 0 };
 
     testUi.begin();
-    testUi.dispatchAction("horarios");
+    testUi.dispatchAction(MenuAction::showSchedule());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
     TEST_ASSERT_EQUAL_STRING("H:06:00 12:00 18:00 ", testUi.getScreenInfo()._rows[2]);
     TEST_ASSERT_EQUAL_STRING("  22:00 (3d)        ", testUi.getScreenInfo()._rows[3]);
@@ -464,7 +471,7 @@ static void test_ui_four_cycle_horarios_and_zero_dur_overlap_guard(void) {
     cs.slot_count = 2;
     cs.slots[0] = { 8, 0 };
     cs.slots[1] = { 8, 0 };
-    testUi.dispatchAction("sel:4");
+    testUi.dispatchAction(MenuAction::selectMode(4));
     TEST_ASSERT_TRUE(cs.slots[0].hour != cs.slots[1].hour || cs.slots[0].minute != cs.slots[1].minute);
 }
 
@@ -511,7 +518,7 @@ static void test_ui_settings_logs_unknown_confirm_and_missing_rtc_warning(void) 
 
     // 1. Backlight timeout actions: seconds, always-on, and invalid format guard
     Serial.reset();
-    testUi.dispatchAction("bl:30000");
+    testUi.dispatchAction(MenuAction::setBacklight(30000UL));
     TEST_ASSERT_EQUAL_UINT32(30000UL, gState.backlight_timeout_ms);
 #if LOG_LEVEL >= LVL_INFO
     char expectedBlSec[96];
@@ -520,17 +527,17 @@ static void test_ui_settings_logs_unknown_confirm_and_missing_rtc_warning(void) 
 #endif
 
     Serial.reset();
-    testUi.dispatchAction("bl:4294967295");
+    testUi.dispatchAction(MenuAction::setBacklight(BACKLIGHT_TIMEOUT_NEVER));
     TEST_ASSERT_EQUAL_UINT32(BACKLIGHT_TIMEOUT_NEVER, gState.backlight_timeout_ms);
 #if LOG_LEVEL >= LVL_INFO
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_UI_BL_NEVER) != std::string::npos);
 #endif
 
     Serial.reset();
-    testUi.dispatchAction("bl:invalid");
+    testUi.dispatchAction(MenuAction::setBacklight(1000UL));
 #if LOG_LEVEL >= LVL_WARN
     char expectedBadBl[96];
-    snprintf(expectedBadBl, sizeof(expectedBadBl), TXT_LOG_UI_UNKNOWN_ACTION, "bl:invalid");
+    snprintf(expectedBadBl, sizeof(expectedBadBl), TXT_LOG_UI_UNKNOWN_ACTION, "bl");
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(expectedBadBl) != std::string::npos);
 #endif
 
@@ -715,7 +722,7 @@ static void test_ui_immediate_save_on_edit(void) {
     // Immediate save on UI edit without waiting for goIdle()
     gState.backlight_timeout_ms = 120000UL;
     storage.save();
-    testUi.dispatchAction("bl:60000");
+    testUi.dispatchAction(MenuAction::setBacklight(60000UL));
     TEST_ASSERT_EQUAL_UINT32(60000UL, gState.backlight_timeout_ms);
     gState.backlight_timeout_ms = 120000UL;
     TEST_ASSERT_TRUE(storage.load());
@@ -825,7 +832,7 @@ static void test_ui_setup_wizard_defers_nvs_writes_until_completion(void) {
     rtclock.set(2026, 6, 15, 10, 0, 0);
     testUi.begin();
     TEST_ASSERT_TRUE(testUi.inSetup());
-    testUi.dispatchAction("sel:4");
+    testUi.dispatchAction(MenuAction::selectMode(4));
     TEST_ASSERT_EQUAL(AppMode::PERSONALIZADO, gState.mode);
     // NVS must still retain pre-wizard state until setup finishes
     AppState snapshot = gState;
@@ -834,8 +841,8 @@ static void test_ui_setup_wizard_defers_nvs_writes_until_completion(void) {
     TEST_ASSERT_EQUAL(AppMode::DESATIVADO, gState.mode);
     gState = snapshot;
 
-    testUi.dispatchAction("setup_advance"); // CUSTOM_CONFIG -> ZONE_CONFIG
-    testUi.dispatchAction("setup_advance"); // ZONE_CONFIG -> COMPLETE
+    testUi.dispatchAction(MenuAction::setupAdvance()); // CUSTOM_CONFIG -> ZONE_CONFIG
+    testUi.dispatchAction(MenuAction::setupAdvance()); // ZONE_CONFIG -> COMPLETE
     simulateClick(testUi);                  // COMPLETE -> save & goIdle
     TEST_ASSERT_TRUE(gState.setup_done);
     TEST_ASSERT_FALSE(testUi.inSetup());
@@ -1044,7 +1051,7 @@ static void test_ui_cancel_suspend_recomputes_next_slot(void) {
     gState.suspended_until = gState.now.unix + 86400UL;
     gState.next_hour = 0;
     gState.next_min = 0;
-    testUi.dispatchAction("cancel_susp");
+    testUi.dispatchAction(MenuAction::cancelSusp());
     TEST_ASSERT_FALSE(gState.suspended);
     TEST_ASSERT_EQUAL_UINT8(SCHED_MEDIO_SLOT1_H, gState.next_hour);
     TEST_ASSERT_EQUAL_UINT8(SCHED_MEDIO_SLOT1_M, gState.next_min);
@@ -1079,7 +1086,7 @@ static void test_ui_menu_live_refresh_clamps_offset_and_updates_prog(void) {
     testUi.update();
     bool hasSuspendOption = false;
     for (uint8_t i = 0; i < testUi.getScreenMenu()._itemCount; i++) {
-        if (strcmp(testUi.getScreenMenu()._items[i].action, "dur_pick:suspend") == 0) {
+        if (testUi.getScreenMenu()._items[i].action == MenuAction::durPick(DurContext::SUSPEND)) {
             hasSuspendOption = true;
         }
     }
@@ -1098,16 +1105,16 @@ static void test_ui_go_idle_during_setup_does_not_flush_config(void) {
 
 static void test_ui_strict_action_parsing_rejects_invalid_inputs(void) {
     initUiIdleFixture();
-    // Strict index parsing rejects non-numeric actions and out-of-range bl: timeout
+    // Strict action validation rejects out-of-range indices and backlight timeouts
     uint32_t prevBl = gState.backlight_timeout_ms;
-    testUi.dispatchAction("bl:4000000"); // > 3600000ms and != NEVER
+    testUi.dispatchAction(MenuAction::setBacklight(4000000UL)); // > 3600000ms and != NEVER
     TEST_ASSERT_EQUAL_UINT32(prevBl, gState.backlight_timeout_ms);
-    testUi.dispatchAction("cfgz:abc");
+    testUi.dispatchAction(MenuAction::cfgZone(NUM_ZONES));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenIdle(), testUi._currentScreen);
     gState.custom_sel[0] = false;
-    testUi.dispatchAction("cz:abc");
+    testUi.dispatchAction(MenuAction::toggleCustomZone(NUM_ZONES));
     TEST_ASSERT_FALSE(gState.custom_sel[0]);
-    testUi.dispatchAction("time_edit:cabc");
+    testUi.dispatchAction(MenuAction::timeEditCycle(MAX_SLOTS_PER_MODE));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenIdle(), testUi._currentScreen);
     TEST_ASSERT_TRUE(testUi.executeConfirmed("test_abc"));
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
@@ -1263,7 +1270,7 @@ static void test_ui_inplace_menu_toggles_preserve_cursor_and_scroll(void) {
     bool foundDst = false;
     uint8_t dstIdx = 0;
     for (uint8_t i = 0; i < testUi.getScreenMenu()._itemCount; i++) {
-        if (strcmp(testUi.getScreenMenu()._items[i].action, "toggle_dst") == 0) {
+        if (testUi.getScreenMenu()._items[i].action == MenuAction::toggleDst()) {
             dstIdx = i;
             foundDst = true;
             break;
@@ -1335,7 +1342,7 @@ static void test_ui_horarios_screen_uses_distinct_frequency_prefix(void) {
     initUiIdleFixture();
     // Schedule info screen uses "F:" frequency prefix (never duplicates "H:" on row 3)
     gState.mode = AppMode::MEDIO;
-    testUi.dispatchAction("horarios");
+    testUi.dispatchAction(MenuAction::showSchedule());
     TEST_ASSERT_EQUAL_CHAR('H', testUi.getScreenInfo()._rows[2][0]);
     TEST_ASSERT_EQUAL_CHAR('F', testUi.getScreenInfo()._rows[3][0]);
     TEST_ASSERT_NOT_NULL(strstr(testUi.getScreenInfo()._rows[3], TXT_PROG_DAILY));
@@ -1344,7 +1351,7 @@ static void test_ui_horarios_screen_uses_distinct_frequency_prefix(void) {
     ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
     cs.slot_count = 2;
     cs.interval_days = 3;
-    testUi.dispatchAction("horarios");
+    testUi.dispatchAction(MenuAction::showSchedule());
     TEST_ASSERT_EQUAL_CHAR('F', testUi.getScreenInfo()._rows[3][0]);
 }
 
@@ -1411,7 +1418,7 @@ static void test_ui_settings_date_edit_fails_fast_when_rtc_missing(void) {
     rtclock._found = false;
     rtclock._rtc.mockPresent = false;
     testUi.setInSetup(false);
-    testUi.dispatchAction("date_edit:rtc");
+    testUi.dispatchAction(MenuAction::dateEditRtc());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
     TEST_ASSERT_NOT_NULL(strstr(testUi.getScreenInfo()._rows[0], TXT_ERR_NO_RTC));
 }
@@ -1421,14 +1428,14 @@ static void test_ui_main_menu_live_rebuild_preserves_selected_action(void) {
     // MAIN menu live rebuild preserves cursor on selected action when stop_now inserts/removes
     testUi.goMenu(MenuID::MAIN);
     simulateRotate(testUi, 1); // highlight "Schedule" (go:prog) at index 1
-    TEST_ASSERT_EQUAL_STRING("go:prog", testUi.getScreenMenu()._items[testUi.getScreenMenu()._cur].action);
+    TEST_ASSERT_TRUE(testUi.getScreenMenu()._items[testUi.getScreenMenu()._cur].action == MenuAction::goMenu(MenuID::PROG));
     gState.watering.active = true;
     testUi.update();
-    TEST_ASSERT_EQUAL_STRING("stop_now", testUi.getScreenMenu()._items[0].action);
-    TEST_ASSERT_EQUAL_STRING("go:prog", testUi.getScreenMenu()._items[testUi.getScreenMenu()._cur].action);
+    TEST_ASSERT_TRUE(testUi.getScreenMenu()._items[0].action == MenuAction::stopNow());
+    TEST_ASSERT_TRUE(testUi.getScreenMenu()._items[testUi.getScreenMenu()._cur].action == MenuAction::goMenu(MenuID::PROG));
     gState.watering.active = false;
     testUi.update();
-    TEST_ASSERT_EQUAL_STRING("go:prog", testUi.getScreenMenu()._items[testUi.getScreenMenu()._cur].action);
+    TEST_ASSERT_TRUE(testUi.getScreenMenu()._items[testUi.getScreenMenu()._cur].action == MenuAction::goMenu(MenuID::PROG));
 }
 
 static void test_ui_setup_mode_includes_disabled_option(void) {
@@ -1437,7 +1444,7 @@ static void test_ui_setup_mode_includes_disabled_option(void) {
     testUi.goMenu(MenuID::SETUP_MODE);
     bool foundDisabled = false;
     for (uint8_t i = 0; i < testUi.getScreenMenu()._itemCount; i++) {
-        if (strcmp(testUi.getScreenMenu()._items[i].action, "sel:3") == 0) {
+        if (testUi.getScreenMenu()._items[i].action == MenuAction::selectMode(3)) {
             foundDisabled = true;
             break;
         }
@@ -1518,7 +1525,7 @@ static void test_ui_cancel_suspend_preserves_persisted_triggers(void) {
     const uint32_t savedTrigger = gState.now.unix - 1800UL;
     scheduler._lastTriggerUnix[0] = savedTrigger;
     storage.saveLastTriggers(scheduler._lastTriggerUnix, MAX_SLOTS_PER_MODE);
-    testUi.dispatchAction("cancel_susp");
+    testUi.dispatchAction(MenuAction::cancelSusp());
     TEST_ASSERT_FALSE(gState.suspended);
     TEST_ASSERT_EQUAL_UINT32(savedTrigger, scheduler._lastTriggerUnix[0]);
     uint32_t persistedTr[MAX_SLOTS_PER_MODE] = {};
@@ -1547,13 +1554,13 @@ static void test_ui_blocks_manual_and_test_while_watering_active(void) {
     TEST_ASSERT_TRUE(gState.watering.active);
 
     // Early menu gates block entering MANUAL and TESTES while watering is active
-    testUi.dispatchAction("go:manual");
+    testUi.dispatchAction(MenuAction::goMenu(MenuID::MANUAL));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_WATERING_ACTIVE) != nullptr);
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(2), TXT_STOP_FIRST) != nullptr);
 
     testUi.goIdle();
-    testUi.dispatchAction("go:testes");
+    testUi.dispatchAction(MenuAction::goMenu(MenuID::TESTES));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_WATERING_ACTIVE) != nullptr);
 
@@ -1813,7 +1820,7 @@ static void test_ui_post_watering_emi_recover_and_disable_clears_suspend(void) {
     // 1. Switching mode to DESATIVADO clears stale suspension state
     gState.suspended = true;
     gState.suspended_until = gState.now.unix + 86400UL;
-    testUi.dispatchAction("sel:3"); // DESATIVADO
+    testUi.dispatchAction(MenuAction::selectMode(3)); // DESATIVADO
     TEST_ASSERT_FALSE(gState.suspended);
     TEST_ASSERT_EQUAL_UINT32(0UL, gState.suspended_until);
 
@@ -2062,14 +2069,14 @@ static void test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards(void)
     MenuBuilder::build(MenuID::PROG, items, count);
     bool hasSuspend = false, hasResume = false;
     for (uint8_t i = 0; i < count; i++) {
-        if (strcmp(items[i].action, "dur_pick:suspend") == 0) hasSuspend = true;
-        if (strcmp(items[i].action, "cancel_susp") == 0) hasResume = true;
+        if (items[i].action == MenuAction::durPick(DurContext::SUSPEND)) hasSuspend = true;
+        if (items[i].action == MenuAction::cancelSusp()) hasResume = true;
     }
     TEST_ASSERT_FALSE(hasSuspend);
     TEST_ASSERT_FALSE(hasResume);
 
     // Direct dispatch of dur_pick:suspend or ScreenDurPick(SUSPEND) while DESATIVADO refuses to suspend
-    testUi.dispatchAction("dur_pick:suspend");
+    testUi.dispatchAction(MenuAction::durPick(DurContext::SUSPEND));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
     TEST_ASSERT_EQUAL(MenuID::PROG, testUi.getScreenMenu()._mid);
     testUi.getScreenDurPick().setup(3, DurContext::SUSPEND, 0, MenuID::PROG);
@@ -2084,7 +2091,7 @@ static void test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards(void)
     MenuBuilder::build(MenuID::PROG, items, count);
     hasResume = false;
     for (uint8_t i = 0; i < count; i++) {
-        if (strcmp(items[i].action, "cancel_susp") == 0) hasResume = true;
+        if (items[i].action == MenuAction::cancelSusp()) hasResume = true;
     }
     TEST_ASSERT_TRUE(hasResume);
     testUi.goIdle();
@@ -2121,7 +2128,7 @@ static void test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_t
     gState.suspended_until = t810.unixtime() + 86400UL;
     scheduler.clearLastTriggers();
 
-    testUi.dispatchAction("cancel_susp");
+    testUi.dispatchAction(MenuAction::cancelSusp());
     TEST_ASSERT_FALSE(gState.suspended);
 
     // Reboot at 08:15 -> 08:00 must remain suppressed and NOT fire via catch-up
@@ -2144,19 +2151,17 @@ static void test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_t
     scheduler._lastTriggerUnix[0] = guardTs;
     storage.saveLastTriggers(scheduler._lastTriggerUnix, MAX_SLOTS_PER_MODE);
 
-    char selCur[16];
-    snprintf(selCur, sizeof(selCur), "sel:%u", (unsigned)AppMode::PERSONALIZADO);
-    testUi.dispatchAction(selCur);
+    testUi.dispatchAction(MenuAction::selectMode((uint8_t)AppMode::PERSONALIZADO));
     TEST_ASSERT_EQUAL_UINT32(guardTs, scheduler._lastTriggerUnix[0]);
 
-    testUi.dispatchAction("time_edit:c0");
+    testUi.dispatchAction(MenuAction::timeEditCycle(0));
     simulateClick(testUi); // confirm hour unchanged
     simulateClick(testUi); // confirm minute unchanged
     TEST_ASSERT_EQUAL_UINT32(guardTs, scheduler._lastTriggerUnix[0]);
 
     // 3. [L-16] Cancelling General Watering confirmation routes back to MenuID::MANUAL
     testUi.goMenu(MenuID::MANUAL);
-    testUi.dispatchAction(TXT_ACT_CONFIRM_GEN_WATERING);
+    testUi.dispatchAction(MenuAction::confirmGeneral());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
     simulateClick(testUi); // default cursor is >Back
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
@@ -2217,10 +2222,8 @@ static void test_ui_display_off_fault_recovery_and_noop_edits_preserve_backoff(v
     testUi.getScreenDurPick().handleClick(testUi);
     TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
 
-    // Dispatch bl: with unchanged backlight_timeout_ms
-    char sameBl[32];
-    snprintf(sameBl, sizeof(sameBl), "bl:%lu", (unsigned long)gState.backlight_timeout_ms);
-    testUi.dispatchAction(sameBl);
+    // Dispatch backlight with unchanged backlight_timeout_ms
+    testUi.dispatchAction(MenuAction::setBacklight(gState.backlight_timeout_ms));
     TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
     Preferences::writeFail = false;
 }
@@ -2248,7 +2251,7 @@ static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
                    cancelLoc.dayOfTheWeek(), cancelUtc };
     gState.suspended = true;
     gState.suspended_until = cancelUtc + 3UL * 86400UL;
-    testUi.dispatchAction("cancel_susp");
+    testUi.dispatchAction(MenuAction::cancelSusp());
     TEST_ASSERT_FALSE(gState.suspended);
     TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._lastTriggerUnix[0]); // Pass 1 not stamped -> Pass 2 runs!
 
@@ -2263,7 +2266,7 @@ static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
 
     // 2. [F17] cancel_susp when suspension already auto-expired is a clean no-op (returns to PROG)
     gState.suspended = false;
-    testUi.dispatchAction("cancel_susp");
+    testUi.dispatchAction(MenuAction::cancelSusp());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
     TEST_ASSERT_EQUAL(MenuID::PROG, testUi.getScreenMenu()._mid);
 
@@ -2279,7 +2282,7 @@ static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
 
     // 4. [F17] dur_pick:custom validates >=1 selected zone BEFORE opening ScreenDurPick
     for (uint8_t i = 0; i < NUM_ZONES; i++) gState.custom_sel[i] = false;
-    testUi.dispatchAction("dur_pick:custom");
+    testUi.dispatchAction(MenuAction::durPick(DurContext::CUSTOM_RUN));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
 
     // 5. [F17] ScreenDateEdit::setup() clamps out-of-range local year (e.g. TZ boundary 2100/2019)
@@ -2300,7 +2303,7 @@ static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
     gState.now = { 2026, 6, 15, 10, 0, 0, 1, RTClock::localToUtc(DateTime(2026, 6, 15, 10, 0, 0)).unixtime() };
     storage.save();
     const uint32_t seqBefore = storage._configSeq;
-    testUi.dispatchAction("sel:4");
+    testUi.dispatchAction(MenuAction::selectMode(4));
     TEST_ASSERT_EQUAL(AppMode::PERSONALIZADO, gState.mode);
     TEST_ASSERT_TRUE(gState.custom_ref_day != 0xFFFFFFFFUL);
     TEST_ASSERT_EQUAL_UINT32(seqBefore + 1UL, storage._configSeq);
@@ -2315,7 +2318,7 @@ static void test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards(void) {
     scheduler._lastTriggerSlot[0] = { 8, 0 };
     storage.saveLastTriggers(scheduler._lastTriggerUnix, MAX_SLOTS_PER_MODE);
     Preferences::writeFailAfter = 1;
-    testUi.dispatchAction("sel:3");
+    testUi.dispatchAction(MenuAction::selectMode(3));
     Preferences::writeFailAfter = -1;
     TEST_ASSERT_EQUAL(AppMode::DESATIVADO, gState.mode);
     {
@@ -2446,7 +2449,7 @@ static void test_ui_setup_finish_commits_before_complete_screen_and_defers_trigg
     testUi.flagConfigChanged();
 
     // Advance from SETUP_ZONES -> SetupStep::COMPLETE ("Finish >")
-    testUi.dispatchAction("setup_advance");
+    testUi.dispatchAction(MenuAction::setupAdvance());
     TEST_ASSERT_EQUAL(SetupStep::COMPLETE, testUi.getSetupStep());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenSetupWelcome(), testUi._currentScreen);
     TEST_ASSERT_TRUE(gState.setup_done);
@@ -2475,7 +2478,7 @@ static void test_ui_setup_finish_commits_before_complete_screen_and_defers_trigg
     testUi.begin();
     testUi._setupStep = SetupStep::ZONE_CONFIG;
     testUi.goMenu(MenuID::SETUP_ZONES);
-    testUi.dispatchAction("setup_advance");
+    testUi.dispatchAction(MenuAction::setupAdvance());
     TEST_ASSERT_EQUAL_UINT32(1UL, storage._configSeq);
     simulateClick(testUi);
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenIdle(), testUi._currentScreen);
@@ -2520,7 +2523,7 @@ static void test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_
     scheduler._lastTriggerUnix[0] = gState.now.unix - 900UL;
     scheduler._lastTriggerSlot[0] = { 1, 30 };
 
-    testUi.dispatchAction("date_edit:rtc");
+    testUi.dispatchAction(MenuAction::dateEditRtc());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDateEdit(), testUi._currentScreen);
     simulateClick(testUi); // Y -> M
     simulateClick(testUi); // M -> D
@@ -2535,7 +2538,7 @@ static void test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_
     TEST_ASSERT_NOT_EQUAL(0UL, scheduler._lastTriggerUnix[0]);
 
     // Rotating a field DOES commit to RTC and increment manualRevision
-    testUi.dispatchAction("date_edit:rtc");
+    testUi.dispatchAction(MenuAction::dateEditRtc());
     simulateClick(testUi); // Y -> M
     simulateClick(testUi); // M -> D
     simulateClick(testUi); // D -> TimeEdit
@@ -2562,7 +2565,7 @@ static void test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_
     TEST_ASSERT_EQUAL(MenuID::DEF, testUi.getScreenInfo()._backMenu);
 
     gState.custom_sel[0] = true;
-    testUi.dispatchAction("dur_pick:custom");
+    testUi.dispatchAction(MenuAction::durPick(DurContext::CUSTOM_RUN));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
     gState.watering.active = false;
 }
@@ -2658,7 +2661,7 @@ static void test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_wa
     testUi._lastActivity = millis();
 
     const uint32_t revBefore = rtclock.manualRevision();
-    testUi.dispatchAction("date_edit:rtc");
+    testUi.dispatchAction(MenuAction::dateEditRtc());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDateEdit(), testUi._currentScreen);
     simulateClick(testUi); // Y -> M
     simulateClick(testUi); // M -> D
@@ -2675,7 +2678,7 @@ static void test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_wa
     initUiIdleFixture();
     gState.watering.active = false;
     gState.custom_sel[0] = true;
-    testUi.dispatchAction("dur_pick:custom");
+    testUi.dispatchAction(MenuAction::durPick(DurContext::CUSTOM_RUN));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDurPick(), testUi._currentScreen);
     gState.watering.active = true;
     testUi.update();
@@ -2684,7 +2687,7 @@ static void test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_wa
 
     // Same-tick handleClick() guard on ScreenDurPick(CUSTOM_RUN)
     gState.watering.active = false;
-    testUi.dispatchAction("dur_pick:custom");
+    testUi.dispatchAction(MenuAction::durPick(DurContext::CUSTOM_RUN));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDurPick(), testUi._currentScreen);
     gState.watering.active = true;
     testUi.getScreenDurPick().handleClick(testUi);
@@ -2692,11 +2695,64 @@ static void test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_wa
     TEST_ASSERT_EQUAL(MenuID::MAIN, testUi.getScreenInfo()._backMenu);
 
     // Non-CUSTOM_RUN ScreenDurPick (e.g. CFG_ZONE) is NOT evicted when watering is active
-    testUi.dispatchAction("cfgz:0");
+    testUi.dispatchAction(MenuAction::cfgZone(0));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDurPick(), testUi._currentScreen);
     testUi.update();
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDurPick(), testUi._currentScreen);
     gState.watering.active = false;
+}
+
+static void test_ui_show_history_key_resolution_and_cursor_anchoring(void) {
+    initUiIdleFixture();
+    gState.rtc_valid = true;
+    history.clear();
+
+    // Populate 3 full RAM cache entries (e0 oldest -> e2 newest)
+    HistoryEntry e0 = { 2026, 6, 15, 8, 10, { 4, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    HistoryEntry e1 = { 2026, 6, 15, 9, 20, { 0, 7, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    HistoryEntry e2 = { 2026, 6, 15, 9, 20, { 0, 0, 9, 0 }, WaterTrigger::CUSTOM, 0 }; // same minute, distinct trigger/dur
+    history.record(e0);
+    history.record(e1);
+    history.record(e2);
+
+    // Same-minute entries with distinct triggers/durations must yield distinct keys
+    TEST_ASSERT_NOT_EQUAL_UINT32(MenuBuilder::historyEntryKey(e1), MenuBuilder::historyEntryKey(e2));
+
+    // Open MenuID::HISTORICO: item 0 = e2 (newest), item 1 = e1, item 2 = e0, item 3 = Back
+    testUi.goMenu(MenuID::HISTORICO);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL_UINT8(4, testUi.getScreenMenu()._itemCount);
+    const MenuAction actE2 = testUi.getScreenMenu()._items[0].action;
+    const MenuAction actE1 = testUi.getScreenMenu()._items[1].action;
+    const MenuAction actE0 = testUi.getScreenMenu()._items[2].action;
+    TEST_ASSERT_EQUAL(ActionKind::SHOW_HISTORY, actE1.kind);
+
+    // 1. Direct dispatch opens ScreenInfo with exact entry header & zone durations
+    testUi.dispatchAction(actE1);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(0), "15/06 09:20") != nullptr);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), "7m") != nullptr);
+
+    // 2. Live-rebuild cursor anchoring when viewing MenuID::HISTORICO on e1 and a new record arrives
+    testUi.goMenu(MenuID::HISTORICO);
+    testUi.getScreenMenu()._cur = 1; // pointing at e1 (key == actE1.value)
+    HistoryEntry e3 = { 2026, 6, 16, 10, 30, { 0, 0, 0, 12 }, WaterTrigger::AUTO, 0 };
+    history.record(e3); // evicts e0; cache is now [e1, e2, e3], menu items [e3, e2, e1, Back]
+    testUi.update();
+    TEST_ASSERT_EQUAL_UINT8(2, testUi.getScreenMenu()._cur); // cursor stayed anchored on e1!
+    TEST_ASSERT_EQUAL_UINT32(actE1.value, testUi.getScreenMenu()._items[2].action.value);
+
+    // 3. Same-tick cache shift: stale action built before e3 arrived (actE2 had idx=2, now at idx=1)
+    //    must still resolve to e2 via its expectedKey instead of opening e3 at idx=2
+    testUi.dispatchAction(actE2);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(0), "15/06 09:20") != nullptr);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(2), "9m") != nullptr);
+
+    // 4. Evicted entry: stale action for e0 (no longer in 3-entry cache) falls back cleanly to MenuID::HISTORICO
+    testUi.dispatchAction(actE0);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::HISTORICO, testUi.getScreenMenu()._mid);
 }
 
 };
@@ -2803,5 +2859,6 @@ int main(void) {
     RUN_UT(test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_evicts_menus);
     RUN_UT(test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear_fail);
     RUN_UT(test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_watering);
+    RUN_UT(test_ui_show_history_key_resolution_and_cursor_anchoring);
     return UNITY_END();
 }

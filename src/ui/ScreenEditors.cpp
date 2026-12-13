@@ -13,15 +13,15 @@
 // ScreenDurPick
 // ─────────────────────────────────────────────────────────
 void ScreenDurPick::_getRange(DurContext ctx, int& vmin, int& vmax) {
-    vmin = 1; vmax = 20;
+    vmin = 1; vmax = ZONE_MAX_DUR_MIN;
     if (ctx == DurContext::CFG_ZONE) {
-        vmin = 0; vmax = 20;
+        vmin = 0; vmax = ZONE_MAX_DUR_MIN;
     } else if (ctx == DurContext::SUSPEND) {
         vmin = 0; vmax = 15;
     } else if (ctx == DurContext::FREQ_DAYS) {
-        vmin = 1; vmax = 14;
+        vmin = 1; vmax = CUSTOM_INTERVAL_MAX_DAYS;
     } else if (ctx == DurContext::NUM_CYCLES) {
-        vmin = 1; vmax = 4;
+        vmin = 1; vmax = MAX_SLOTS_PER_MODE;
     }
 }
 
@@ -57,147 +57,151 @@ void ScreenDurPick::handleRotation(UI& ui, int8_t dir) {
     render(ui);
 }
 
-void ScreenDurPick::handleClick(UI& ui) {
-    if (_durContext == DurContext::CFG_ZONE) {
-        if (_durZoneIdx >= NUM_ZONES) return;
-        uint8_t old_dur = gState.zones[_durZoneIdx].duration_min;
-        bool    old_en  = gState.zones[_durZoneIdx].enabled;
-        if (_durValue == old_dur && (_durValue > 0) == old_en) {
-            ui.goMenu(_backMenu);
-            return;
-        }
-        
-        gState.zones[_durZoneIdx].enabled      = (_durValue > 0);
-        gState.zones[_durZoneIdx].duration_min = _durValue;
-
-        ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-        if (gState.mode == AppMode::PERSONALIZADO &&
-            hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
-            gState.zones[_durZoneIdx].enabled      = old_en;
-            gState.zones[_durZoneIdx].duration_min = old_dur;
-            ui.getScreenInfo().setup(TXT_ERR_OVERLAP, TXT_ERR_DUR_EXCESS,
-                      TXT_ERR_FOR_CYCLES, TXT_ERR_REDUCE, _backMenu);
-            ui.changeScreen(&ui.getScreenInfo());
-            return;
-        }
-
-        LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_ZONE_SET,
-              (int)_durZoneIdx + 1,
-              gState.zones[_durZoneIdx].name,
-              gState.zones[_durZoneIdx].enabled ? TXT_SER_ENABLED : TXT_SER_DISABLED,
-              (unsigned)gState.zones[_durZoneIdx].duration_min);
-        ui.flagConfigChanged();
+void ScreenDurPick::_applyZoneConfig(UI& ui) {
+    if (_durZoneIdx >= NUM_ZONES) return;
+    uint8_t old_dur = gState.zones[_durZoneIdx].duration_min;
+    bool    old_en  = gState.zones[_durZoneIdx].enabled;
+    if (_durValue == old_dur && (_durValue > 0) == old_en) {
         ui.goMenu(_backMenu);
         return;
     }
 
-    if (_durContext == DurContext::FREQ_DAYS) {
-        ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-        uint8_t newInterval = (_durValue > 0) ? _durValue : 1;
-        if (newInterval == cs.interval_days &&
-            (!gState.rtc_valid || gState.custom_ref_day != 0xFFFFFFFFUL)) {
-            ui.goMenu(_backMenu);
-            return;
-        }
-        uint8_t oldInterval = cs.interval_days;
-        cs.interval_days = newInterval;
-        if (hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
-            cs.interval_days = oldInterval;
-            ui.getScreenInfo().setup(TXT_ERR_OVERLAP, TXT_ERR_CYCLES_CLOSE,
-                                     TXT_ERR_FOR_DUR, TXT_ERR_ADJUST_TIME,
-                                     _backMenu);
-            ui.changeScreen(&ui.getScreenInfo());
-            return;
-        }
-        if (!gState.rtc_valid) { gState.custom_ref_day = 0xFFFFFFFFUL; } else {
-            DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
-            gState.custom_ref_day = localDate.unixtime() / 86400UL;
-        }
-        LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_UI_INTERVAL_SET, (unsigned)cs.interval_days);
-        ui.flagConfigChanged();
-        if (!ui.inSetup()) {
-            scheduler.onModeChanged(false);
-        }
+    gState.zones[_durZoneIdx].enabled      = (_durValue > 0);
+    gState.zones[_durZoneIdx].duration_min = _durValue;
+
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    if (gState.mode == AppMode::PERSONALIZADO &&
+        hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
+        gState.zones[_durZoneIdx].enabled      = old_en;
+        gState.zones[_durZoneIdx].duration_min = old_dur;
+        ui.getScreenInfo().setup(TXT_ERR_OVERLAP, TXT_ERR_DUR_EXCESS,
+                                 TXT_ERR_FOR_CYCLES, TXT_ERR_REDUCE, _backMenu);
+        ui.changeScreen(&ui.getScreenInfo());
+        return;
+    }
+
+    LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_ZONE_SET,
+          (int)_durZoneIdx + 1,
+          gState.zones[_durZoneIdx].name,
+          gState.zones[_durZoneIdx].enabled ? TXT_SER_ENABLED : TXT_SER_DISABLED,
+          (unsigned)gState.zones[_durZoneIdx].duration_min);
+    ui.flagConfigChanged();
+    ui.goMenu(_backMenu);
+}
+
+void ScreenDurPick::_applyFreqDays(UI& ui) {
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    uint8_t newInterval = (_durValue > 0) ? _durValue : 1;
+    if (newInterval == cs.interval_days &&
+        (!gState.rtc_valid || gState.custom_ref_day != CUSTOM_REF_DAY_UNSET)) {
         ui.goMenu(_backMenu);
         return;
     }
+    uint8_t oldInterval = cs.interval_days;
+    cs.interval_days = newInterval;
+    if (hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
+        cs.interval_days = oldInterval;
+        ui.getScreenInfo().setup(TXT_ERR_OVERLAP, TXT_ERR_CYCLES_CLOSE,
+                                 TXT_ERR_FOR_DUR, TXT_ERR_ADJUST_TIME,
+                                 _backMenu);
+        ui.changeScreen(&ui.getScreenInfo());
+        return;
+    }
+    if (!gState.rtc_valid) {
+        gState.custom_ref_day = CUSTOM_REF_DAY_UNSET;
+    } else {
+        gState.custom_ref_day = RTClock::localDay1970(gState.now.year, gState.now.month, gState.now.day);
+    }
+    LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_UI_INTERVAL_SET, (unsigned)cs.interval_days);
+    ui.flagConfigChanged();
+    if (!ui.inSetup()) {
+        scheduler.onModeChanged(false);
+    }
+    ui.goMenu(_backMenu);
+}
 
-    if (_durContext == DurContext::NUM_CYCLES) {
-        ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-        if (_durValue == cs.slot_count) {
-            ui.goMenu(_backMenu);
-            return;
-        }
-        uint16_t min_spacing = computeMinCustomSpacing();
-        if ((uint32_t)_durValue * (uint32_t)min_spacing > 1440UL) {
-            ui.getScreenInfo().setup(TXT_ERR_TITLE, TXT_ERR_TOTAL_DUR,
-                      TXT_ERR_EXCEEDS_24H, "", _backMenu);
-            ui.changeScreen(&ui.getScreenInfo());
-            return;
-        }
-        cs.slot_count = (_durValue > 0) ? _durValue : 1;
-        respaceCustomSlots(cs);
-        LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_UI_CYCLES_SET, (unsigned)cs.slot_count);
-        ui.flagConfigChanged();
-        if (!ui.inSetup()) {
-            scheduler.onModeChanged(false);
-        }
+void ScreenDurPick::_applyNumCycles(UI& ui) {
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    if (_durValue == cs.slot_count) {
         ui.goMenu(_backMenu);
         return;
     }
-
-    if (_durContext == DurContext::SUSPEND) {
-        if (_durValue == 0 || gState.mode == AppMode::DESATIVADO) {
-            ui.goMenu(_backMenu);
-            return;
-        }
-        if (!gState.rtc_valid) {
-            ui.getScreenInfo().setup(TXT_ERR_NO_RTC, TXT_NO_VALID_TIME, TXT_ERR_NOT_POSSIBLE, TXT_ERR_SUSPEND, MenuID::PROG);
-            ui.changeScreen(&ui.getScreenInfo());
-            return;
-        }
-        gState.suspended = true;
-        uint64_t until = (uint64_t)gState.now.unix + ((uint64_t)_durValue * 86400ULL);
-        if (until > (uint64_t)UNIX_MAX_VALID) until = (uint64_t)UNIX_MAX_VALID;
-        gState.suspended_until = (uint32_t)until;
-        LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_SET, (int)_durValue);
-        ui.flagConfigChanged();
-        char msg[21];
-        snprintf(msg, sizeof(msg), TXT_PAUSE_DAYS, _durValue);
-        ui.getScreenDone().setup(TXT_SUSPENDED_TITLE, msg, MenuID::MAIN);
-        ui.changeScreen(&ui.getScreenDone());
+    uint16_t min_spacing = computeMinCustomSpacing();
+    if ((uint32_t)_durValue * (uint32_t)min_spacing > 1440UL) {
+        ui.getScreenInfo().setup(TXT_ERR_TITLE, TXT_ERR_TOTAL_DUR,
+                                 TXT_ERR_EXCEEDS_24H, "", _backMenu);
+        ui.changeScreen(&ui.getScreenInfo());
         return;
     }
+    cs.slot_count = (_durValue > 0) ? _durValue : 1;
+    respaceCustomSlots(cs);
+    LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_UI_CYCLES_SET, (unsigned)cs.slot_count);
+    ui.flagConfigChanged();
+    if (!ui.inSetup()) {
+        scheduler.onModeChanged(false);
+    }
+    ui.goMenu(_backMenu);
+}
 
-    if (_durContext == DurContext::CUSTOM_RUN) {
-        if (gState.watering.active || wateringCtrl.isActive()) {
-            ui.showWateringActiveInfo(MenuID::MAIN);
-            return;
-        }
-        gState.custom_dur_min = _durValue;
-        char zstr[LCD_COLS + 1];
-        snprintf(zstr, sizeof(zstr), "%s", TXT_ZONES_PREFIX);
-        bool any = false;
-        for (uint8_t i = 0; i < NUM_ZONES; i++) {
-            if (gState.custom_sel[i]) {
-                char zid[4]; snprintf(zid, sizeof(zid), "Z%u ", (unsigned)(i + 1));
-                size_t len = strlen(zstr);
-                if (len < sizeof(zstr) - 1) {
-                    strncat(zstr, zid, sizeof(zstr) - len - 1);
-                }
-                any = true;
+void ScreenDurPick::_applySuspend(UI& ui) {
+    if (_durValue == 0 || gState.mode == AppMode::DESATIVADO) {
+        ui.goMenu(_backMenu);
+        return;
+    }
+    if (!gState.rtc_valid) {
+        ui.getScreenInfo().setup(TXT_ERR_NO_RTC, TXT_NO_VALID_TIME, TXT_ERR_NOT_POSSIBLE, TXT_ERR_SUSPEND, MenuID::PROG);
+        ui.changeScreen(&ui.getScreenInfo());
+        return;
+    }
+    gState.suspended = true;
+    uint64_t until = (uint64_t)gState.now.unix + ((uint64_t)_durValue * 86400ULL);
+    if (until > (uint64_t)UNIX_MAX_VALID) until = (uint64_t)UNIX_MAX_VALID;
+    gState.suspended_until = (uint32_t)until;
+    LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_SET, (int)_durValue);
+    ui.flagConfigChanged();
+    char msg[21];
+    snprintf(msg, sizeof(msg), TXT_PAUSE_DAYS, _durValue);
+    ui.getScreenDone().setup(TXT_SUSPENDED_TITLE, msg, MenuID::MAIN);
+    ui.changeScreen(&ui.getScreenDone());
+}
+
+void ScreenDurPick::_applyCustomRun(UI& ui) {
+    if (gState.watering.active || wateringCtrl.isActive()) {
+        ui.showWateringActiveInfo(MenuID::MAIN);
+        return;
+    }
+    gState.custom_dur_min = _durValue;
+    char zstr[LCD_COLS + 1];
+    snprintf(zstr, sizeof(zstr), "%s", TXT_ZONES_PREFIX);
+    bool any = false;
+    for (uint8_t i = 0; i < NUM_ZONES; i++) {
+        if (gState.custom_sel[i]) {
+            char zid[4]; snprintf(zid, sizeof(zid), "Z%u ", (unsigned)(i + 1));
+            size_t len = strlen(zstr);
+            if (len < sizeof(zstr) - 1) {
+                strncat(zstr, zid, sizeof(zstr) - len - 1);
             }
+            any = true;
         }
-        if (!any) {
-            ui.getScreenInfo().setup(TXT_ATTENTION, TXT_SELECT_AT_LEAST, TXT_ONE_ZONE, "", MenuID::CUSTOM_ZONAS);
-            ui.changeScreen(&ui.getScreenInfo());
-            return;
-        }
-        char dstr[LCD_COLS + 1];
-        snprintf(dstr, sizeof(dstr), TXT_DUR_MIN_FMT, _durValue);
-        ui.getScreenConfirm().setup(zstr, dstr, MenuID::CUSTOM_ZONAS, "custom");
-        ui.changeScreen(&ui.getScreenConfirm());
+    }
+    if (!any) {
+        ui.getScreenInfo().setup(TXT_ATTENTION, TXT_SELECT_AT_LEAST, TXT_ONE_ZONE, "", MenuID::CUSTOM_ZONAS);
+        ui.changeScreen(&ui.getScreenInfo());
         return;
+    }
+    char dstr[LCD_COLS + 1];
+    snprintf(dstr, sizeof(dstr), TXT_DUR_MIN_FMT, _durValue);
+    ui.getScreenConfirm().setup(zstr, dstr, MenuID::CUSTOM_ZONAS, "custom");
+    ui.changeScreen(&ui.getScreenConfirm());
+}
+
+void ScreenDurPick::handleClick(UI& ui) {
+    switch (_durContext) {
+        case DurContext::CFG_ZONE:   _applyZoneConfig(ui); break;
+        case DurContext::FREQ_DAYS:  _applyFreqDays(ui);   break;
+        case DurContext::NUM_CYCLES: _applyNumCycles(ui);  break;
+        case DurContext::SUSPEND:    _applySuspend(ui);    break;
+        case DurContext::CUSTOM_RUN: _applyCustomRun(ui);  break;
     }
 }
 
@@ -372,6 +376,113 @@ void ScreenTimeEdit::handleRotation(UI& ui, int8_t dir) {
     render(ui);
 }
 
+void ScreenTimeEdit::_applyRtcTime(UI& ui) {
+    if (!rtclock.isPresent() && !rtclock.probe()) {
+        LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_NOT_FOUND);
+        if (ui.inSetup()) {
+            ui.getScreenConfirm().setup(TXT_SETUP_NO_RTC, TXT_SETUP_SKIP_TIME,
+                                        MenuID::SETUP_MODE, "skip_clock");
+            ui.changeScreen(&ui.getScreenConfirm());
+        } else {
+            ui.getScreenInfo().setup(TXT_ERR_NO_RTC, TXT_MODULE_NOT,
+                                     TXT_FOUND, "", MenuID::DEF);
+            ui.changeScreen(&ui.getScreenInfo());
+        }
+        return;
+    }
+
+    // Outside setup with an already-valid hardware RTC (and healthy battery), clicking
+    // through Date/Time without changing any field acts as a safe exit (avoids rewinding
+    // seconds to :00 and wiping 2-hour DST fall-back trigger guards).
+    if (!ui.inSetup() && gState.rtc_valid && !rtclock.isBatteryLow() && !_modified &&
+        _teHour == _origHour && _teMin == _origMin) {
+        ui.goMenu(_backMenu);
+        return;
+    }
+
+    bool hwOk = rtclock.set(ui.getDateEditYear(), ui.getDateEditMonth(),
+                            ui.getDateEditDay(), _teHour, _teMin, 0, false);
+    if (!hwOk) {
+        if (rtclock.isPresent()) {
+            // Hardware RTC is present; failure was UTC date/time range validation
+            if (ui.inSetup()) {
+                ui.getScreenDateEdit().setup(MenuID::MAIN);
+                ui.getScreenInfo().setup(TXT_ERR_TITLE, TXT_ERR_INVALID_DATE,
+                                         TXT_ERR_DATE_RANGE, "", MenuID::MAIN,
+                                         &ui.getScreenDateEdit());
+            } else {
+                ui.getScreenInfo().setup(TXT_ERR_TITLE, TXT_ERR_INVALID_DATE,
+                                         TXT_ERR_DATE_RANGE, "", MenuID::DEF);
+            }
+            ui.changeScreen(&ui.getScreenInfo());
+        } else if (ui.inSetup()) {
+            ui.getScreenConfirm().setup(TXT_SETUP_NO_RTC, TXT_SETUP_SKIP_TIME,
+                                        MenuID::SETUP_MODE, "skip_clock");
+            ui.changeScreen(&ui.getScreenConfirm());
+        } else {
+            ui.getScreenInfo().setup(TXT_ERR_NO_RTC, TXT_MODULE_NOT,
+                                     TXT_FOUND, "", MenuID::DEF);
+            ui.changeScreen(&ui.getScreenInfo());
+        }
+        return;
+    }
+    if (!ui.inSetup()) {
+        scheduler.onModeChanged(false);
+    } else {
+        ui.advanceSetup();
+        return;
+    }
+
+    char saved[LCD_COLS + 1];
+    snprintf(saved, sizeof(saved), TXT_TIME_FMT, (int)gState.now.hour, (int)gState.now.min);
+    ui.getScreenDone().setup(saved, TXT_RTC_UPDATED, MenuID::DEF);
+    ui.changeScreen(&ui.getScreenDone());
+}
+
+void ScreenTimeEdit::_applyCustomCycleTime(UI& ui) {
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+
+    // Validar sobreposições antes de guardar
+    uint8_t old_h = cs.slots[_teCycleIdx].hour;
+    uint8_t old_m = cs.slots[_teCycleIdx].minute;
+    if (_teHour == old_h && _teMin == old_m) {
+        ui.goMenu(_backMenu);
+        return;
+    }
+    cs.slots[_teCycleIdx].hour = _teHour;
+    cs.slots[_teCycleIdx].minute = _teMin;
+
+    if (hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
+        // Reverter alteração
+        cs.slots[_teCycleIdx].hour = old_h;
+        cs.slots[_teCycleIdx].minute = old_m;
+        ui.getScreenInfo().setup(TXT_ERR_OVERLAP, TXT_ERR_CYCLES_CLOSE,
+                                 TXT_ERR_FOR_DUR, TXT_ERR_ADJUST_TIME,
+                                 _backMenu);
+        ui.changeScreen(&ui.getScreenInfo());
+        return;
+    }
+
+    // Ensure chronological order
+    sortCustomSlots(cs);
+#if LOG_LEVEL >= LVL_INFO
+    uint8_t loggedIdx = _teCycleIdx;
+    for (uint8_t i = 0; i < cs.slot_count; i++) {
+        if (cs.slots[i].hour == _teHour && cs.slots[i].minute == _teMin) {
+            loggedIdx = i;
+            break;
+        }
+    }
+    LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_UI_SLOT_SET,
+          (int)loggedIdx + 1, (unsigned)_teHour, (unsigned)_teMin);
+#endif
+    ui.flagConfigChanged();
+    if (!ui.inSetup()) {
+        scheduler.onModeChanged(false);
+    }
+    ui.goMenu(_backMenu);
+}
+
 void ScreenTimeEdit::handleClick(UI& ui) {
     if (_teField == 0) {
         _teField = 1;
@@ -380,108 +491,9 @@ void ScreenTimeEdit::handleClick(UI& ui) {
     }
 
     if (_teContext == TimeEditContext::RTC) {
-        if (!rtclock.isPresent() && !rtclock.probe()) {
-            LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_NOT_FOUND);
-            if (ui.inSetup()) {
-                ui.getScreenConfirm().setup(TXT_SETUP_NO_RTC, TXT_SETUP_SKIP_TIME,
-                                            MenuID::SETUP_MODE, "skip_clock");
-                ui.changeScreen(&ui.getScreenConfirm());
-            } else {
-                ui.getScreenInfo().setup(TXT_ERR_NO_RTC, TXT_MODULE_NOT,
-                                         TXT_FOUND, "", MenuID::DEF);
-                ui.changeScreen(&ui.getScreenInfo());
-            }
-            return;
-        }
-
-        // Outside setup with an already-valid hardware RTC (and healthy battery), clicking
-        // through Date/Time without changing any field acts as a safe exit (avoids rewinding
-        // seconds to :00 and wiping 2-hour DST fall-back trigger guards).
-        if (!ui.inSetup() && gState.rtc_valid && !rtclock.isBatteryLow() && !_modified &&
-            _teHour == _origHour && _teMin == _origMin) {
-            ui.goMenu(_backMenu);
-            return;
-        }
-
-        bool hwOk = rtclock.set(ui.getDateEditYear(), ui.getDateEditMonth(),
-                    ui.getDateEditDay(), _teHour, _teMin, 0, false);
-        if (!hwOk) {
-            if (rtclock.isPresent()) {
-                // Hardware RTC is present; failure was UTC date/time range validation
-                if (ui.inSetup()) {
-                    ui.getScreenDateEdit().setup(MenuID::MAIN);
-                    ui.getScreenInfo().setup(TXT_ERR_TITLE, TXT_ERR_INVALID_DATE,
-                                             TXT_ERR_DATE_RANGE, "", MenuID::MAIN,
-                                             &ui.getScreenDateEdit());
-                } else {
-                    ui.getScreenInfo().setup(TXT_ERR_TITLE, TXT_ERR_INVALID_DATE,
-                                             TXT_ERR_DATE_RANGE, "", MenuID::DEF);
-                }
-                ui.changeScreen(&ui.getScreenInfo());
-            } else if (ui.inSetup()) {
-                ui.getScreenConfirm().setup(TXT_SETUP_NO_RTC, TXT_SETUP_SKIP_TIME,
-                                            MenuID::SETUP_MODE, "skip_clock");
-                ui.changeScreen(&ui.getScreenConfirm());
-            } else {
-                ui.getScreenInfo().setup(TXT_ERR_NO_RTC, TXT_MODULE_NOT,
-                                         TXT_FOUND, "", MenuID::DEF);
-                ui.changeScreen(&ui.getScreenInfo());
-            }
-            return;
-        }
-        if (!ui.inSetup()) {
-            scheduler.onModeChanged(false);
-        } else {
-            ui.advanceSetup();
-            return;
-        }
-
-        char saved[LCD_COLS + 1];
-        snprintf(saved, sizeof(saved), TXT_TIME_FMT, (int)gState.now.hour, (int)gState.now.min);
-        ui.getScreenDone().setup(saved, TXT_RTC_UPDATED, MenuID::DEF);
-        ui.changeScreen(&ui.getScreenDone());
+        _applyRtcTime(ui);
     } else {
-        ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-
-        // Validar sobreposições antes de guardar
-        uint8_t old_h = cs.slots[_teCycleIdx].hour;
-        uint8_t old_m = cs.slots[_teCycleIdx].minute;
-        if (_teHour == old_h && _teMin == old_m) {
-            ui.goMenu(_backMenu);
-            return;
-        }
-        cs.slots[_teCycleIdx].hour = _teHour;
-        cs.slots[_teCycleIdx].minute = _teMin;
-
-        if (hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
-            // Reverter alteração
-            cs.slots[_teCycleIdx].hour = old_h;
-            cs.slots[_teCycleIdx].minute = old_m;
-            ui.getScreenInfo().setup(TXT_ERR_OVERLAP, TXT_ERR_CYCLES_CLOSE,
-                                     TXT_ERR_FOR_DUR, TXT_ERR_ADJUST_TIME,
-                                     _backMenu);
-            ui.changeScreen(&ui.getScreenInfo());
-            return;
-        }
-
-        // Ensure chronological order
-        sortCustomSlots(cs);
-#if LOG_LEVEL >= LVL_INFO
-        uint8_t loggedIdx = _teCycleIdx;
-        for (uint8_t i = 0; i < cs.slot_count; i++) {
-            if (cs.slots[i].hour == _teHour && cs.slots[i].minute == _teMin) {
-                loggedIdx = i;
-                break;
-            }
-        }
-        LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_UI_SLOT_SET,
-              (int)loggedIdx + 1, (unsigned)_teHour, (unsigned)_teMin);
-#endif
-        ui.flagConfigChanged();
-        if (!ui.inSetup()) {
-            scheduler.onModeChanged(false);
-        }
-        ui.goMenu(_backMenu);
+        _applyCustomCycleTime(ui);
     }
 }
 

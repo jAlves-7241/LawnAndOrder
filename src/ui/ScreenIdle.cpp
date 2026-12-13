@@ -1,4 +1,4 @@
-#include "../i18n.h"
+#include "../i18n_ui.h"
 #include "ScreenIdle.h"
 #include "../UI.h"
 #include "../AppState.h"
@@ -11,31 +11,64 @@
 #include "MenuBuilder.h"
 #include <RTClib.h>
 
+bool ScreenIdle::IdleSnapshot::operator==(const IdleSnapshot& o) const {
+    return wateringActive  == o.wateringActive &&
+           isWaiting       == o.isWaiting &&
+           progress        == o.progress &&
+           zoneIdx         == o.zoneIdx &&
+           year            == o.year &&
+           month           == o.month &&
+           day             == o.day &&
+           hour            == o.hour &&
+           minute          == o.minute &&
+           suspended       == o.suspended &&
+           mode            == o.mode &&
+           nextH           == o.nextH &&
+           nextM           == o.nextM &&
+           rtcValid        == o.rtcValid &&
+           rtcPresent      == o.rtcPresent &&
+           batteryLow      == o.batteryLow &&
+           histReady       == o.histReady &&
+           histCount       == o.histCount &&
+           histRev         == o.histRev &&
+           hasEnabledZones == o.hasEnabledZones &&
+           skippedSlot     == o.skippedSlot &&
+           skippedHour     == o.skippedHour &&
+           skippedMin      == o.skippedMin &&
+           nvsSaveErr      == o.nvsSaveErr;
+}
+
+ScreenIdle::IdleSnapshot ScreenIdle::_captureSnapshot() {
+    IdleSnapshot s;
+    s.wateringActive  = gState.watering.active;
+    s.isWaiting       = gState.watering.is_waiting;
+    s.progress        = s.wateringActive ? gState.watering.progress_pct : 0;
+    s.zoneIdx         = s.wateringActive ? gState.watering.zone_idx : 0;
+    s.year            = gState.now.year;
+    s.month           = gState.now.month;
+    s.day             = gState.now.day;
+    s.hour            = gState.now.hour;
+    s.minute          = gState.now.min;
+    s.suspended       = gState.suspended;
+    s.mode            = gState.mode;
+    s.nextH           = gState.next_hour;
+    s.nextM           = gState.next_min;
+    s.rtcValid        = gState.rtc_valid;
+    s.rtcPresent      = rtclock.isPresent();
+    s.batteryLow      = rtclock.isBatteryLow();
+    s.histReady       = history.isReady();
+    s.histCount       = history.entryCount();
+    s.histRev         = history.revision();
+    s.hasEnabledZones = Scheduler::hasEnabledZones();
+    s.skippedSlot     = scheduler.hasSkippedSlot();
+    s.skippedHour     = s.skippedSlot ? scheduler.skippedHour() : 0;
+    s.skippedMin      = s.skippedSlot ? scheduler.skippedMin() : 0;
+    s.nvsSaveErr      = storage.hasPersistentSaveError() || wateringCtrl.hasPersistentRecoveryClearError();
+    return s;
+}
+
 void ScreenIdle::onEnter(UI& ui) {
-    _lastWateringActive = false;
-    _lastIsWaiting = false;
-    _lastProgress = 255;
-    _lastYear = 0;
-    _lastMonth = 0;
-    _lastDay = 0;
-    _lastHour = 255;
-    _lastMinute = 255;
-    _lastSuspended = false;
-    _lastMode = AppMode::MEDIO;
-    _lastNextH = 0xFF;
-    _lastNextM = 0xFF;
-    _lastZoneIdx = 0xFF;
-    _lastRtcValid = !gState.rtc_valid;
-    _lastRtcPresent = !rtclock.isPresent();
-    _lastBatteryLow = !rtclock.isBatteryLow();
-    _lastHistReady = !history.isReady();
-    _lastHistCount = 0xFFFF;
-    _lastHistRev = history.revision() ^ 1UL;
-    _lastHasEnabledZones = !Scheduler::hasEnabledZones();
-    _lastSkippedSlot = !scheduler.hasSkippedSlot();
-    _lastSkippedHour = 0xFF;
-    _lastSkippedMin = 0xFF;
-    _lastNvsSaveErr = !(storage.hasPersistentSaveError() || wateringCtrl.hasPersistentRecoveryClearError());
+    _hasSnapshot = false;
     render(ui);
 }
 
@@ -48,42 +81,8 @@ void ScreenIdle::handleClick(UI& ui) {
 }
 
 void ScreenIdle::update(UI& ui) {
-    bool needsRender = false;
-
-    if (_lastWateringActive != gState.watering.active ||
-        _lastIsWaiting != gState.watering.is_waiting) {
-        needsRender = true;
-    } else if (gState.watering.active) {
-        if (_lastProgress != gState.watering.progress_pct ||
-            _lastZoneIdx != gState.watering.zone_idx) {
-            needsRender = true;
-        }
-    }
-
-    if (_lastMinute != gState.now.min || _lastHour != gState.now.hour ||
-        _lastDay != gState.now.day || _lastMonth != gState.now.month ||
-        _lastYear != gState.now.year) {
-        needsRender = true;
-    }
-
-    if (_lastRtcValid != gState.rtc_valid) needsRender = true;
-    if (_lastRtcPresent != rtclock.isPresent()) needsRender = true;
-    if (_lastBatteryLow != rtclock.isBatteryLow()) needsRender = true;
-    if (_lastHistReady != history.isReady() || _lastHistCount != history.entryCount() ||
-        _lastHistRev != history.revision()) needsRender = true;
-    if (_lastSuspended != gState.suspended) needsRender = true;
-    if (_lastMode != gState.mode) needsRender = true;
-    if (_lastNextH != gState.next_hour || _lastNextM != gState.next_min) needsRender = true;
-    if (_lastHasEnabledZones != Scheduler::hasEnabledZones()) needsRender = true;
-    if (_lastSkippedSlot != scheduler.hasSkippedSlot() ||
-        (_lastSkippedSlot && (_lastSkippedHour != scheduler.skippedHour() ||
-                              _lastSkippedMin != scheduler.skippedMin()))) {
-        needsRender = true;
-    }
-    const bool curNvsSaveErr = storage.hasPersistentSaveError() || wateringCtrl.hasPersistentRecoveryClearError();
-    if (_lastNvsSaveErr != curNvsSaveErr) needsRender = true;
-
-    if (needsRender) {
+    const IdleSnapshot cur = _captureSnapshot();
+    if (!_hasSnapshot || !(cur == _last)) {
         render(ui);
     }
 }
@@ -93,75 +92,47 @@ void ScreenIdle::render(UI& ui) {
 }
 
 void ScreenIdle::fullRender(UI& ui) {
-    _lastWateringActive = gState.watering.active;
-    _lastIsWaiting = gState.watering.is_waiting;
-    _lastProgress = gState.watering.progress_pct;
-    _lastYear = gState.now.year;
-    _lastMonth = gState.now.month;
-    _lastDay = gState.now.day;
-    _lastHour = gState.now.hour;
-    _lastMinute = gState.now.min;
-    _lastSuspended = gState.suspended;
-    _lastMode = gState.mode;
-    _lastNextH = gState.next_hour;
-    _lastNextM = gState.next_min;
-    _lastZoneIdx = gState.watering.zone_idx;
-    _lastRtcValid = gState.rtc_valid;
-    const bool rtcPresent = rtclock.isPresent();
-    _lastRtcPresent = rtcPresent;
-    const bool batLow = rtclock.isBatteryLow();
-    _lastBatteryLow = batLow;
-    const bool histReady = history.isReady();
-    _lastHistReady = histReady;
-    _lastHistCount = history.entryCount();
-    _lastHistRev = history.revision();
-    const bool hasZones = Scheduler::hasEnabledZones();
-    _lastHasEnabledZones = hasZones;
-    const bool skippedSlot = scheduler.hasSkippedSlot();
-    _lastSkippedSlot = skippedSlot;
-    _lastSkippedHour = scheduler.skippedHour();
-    _lastSkippedMin = scheduler.skippedMin();
-    const bool nvsSaveErr = storage.hasPersistentSaveError() || wateringCtrl.hasPersistentRecoveryClearError();
-    _lastNvsSaveErr = nvsSaveErr;
+    _last = _captureSnapshot();
+    _hasSnapshot = true;
 
     char b0[LCD_COLS+1], b1[LCD_COLS+1], b2[LCD_COLS+1], b3[LCD_COLS+1];
 
-    if (gState.rtc_valid) {
+    if (_last.rtcValid) {
         char tstr[8];
-        snprintf(tstr, sizeof(tstr), "%02d:%02d", gState.now.hour, gState.now.min);
+        snprintf(tstr, sizeof(tstr), "%02d:%02d", _last.hour, _last.minute);
         ui.getDisplay().cx(b0, tstr);
     } else {
         ui.getDisplay().cx(b0, "--:--");
     }
 
-    if (gState.watering.active) {
-        uint8_t zi = gState.watering.zone_idx;
+    if (_last.wateringActive) {
+        uint8_t zi = _last.zoneIdx;
         char zrow[LCD_COLS+1], pb[LCD_COLS+1];
         if (zi >= NUM_ZONES) {
             snprintf(zrow, sizeof(zrow), TXT_IDLE_ERR_ZONE, zi + 1);
         } else {
             snprintf(zrow, sizeof(zrow), "Z%d %s", zi + 1, gState.zones[zi].name);
         }
-        ui.getDisplay().pbar(pb, _lastProgress);
-        const char* statusLine = gState.watering.is_waiting ? TXT_IDLE_WAITING : TXT_IDLE_WATERING;
+        ui.getDisplay().pbar(pb, _last.progress);
+        const char* statusLine = _last.isWaiting ? TXT_IDLE_WAITING : TXT_IDLE_WATERING;
         ui.getDisplay().setRows(b0, statusLine, zrow, pb);
     } else {
         const char* warnLine = "";
-        if (batLow) {
+        if (_last.batteryLow) {
             warnLine = ui.getDisplay().cx(b1, TXT_IDLE_RTC_BAT);
-        } else if (!rtcPresent) {
+        } else if (!_last.rtcPresent) {
             warnLine = ui.getDisplay().cx(b1, TXT_IDLE_RTC_MISSING);
-        } else if (nvsSaveErr) {
+        } else if (_last.nvsSaveErr) {
             warnLine = ui.getDisplay().cx(b1, TXT_IDLE_NVS_ERR);
-        } else if (skippedSlot) {
+        } else if (_last.skippedSlot) {
             char sstr[LCD_COLS + 1];
             snprintf(sstr, sizeof(sstr), TXT_IDLE_SKIPPED_FMT,
-                     (int)_lastSkippedHour, (int)_lastSkippedMin);
+                     (int)_last.skippedHour, (int)_last.skippedMin);
             warnLine = ui.getDisplay().cx(b1, sstr);
         }
 
         const char* lastLine = "";
-        if (!histReady) {
+        if (!_last.histReady) {
             lastLine = ui.getDisplay().cx(b2, TXT_IDLE_HIST_ERR);
         } else {
             HistoryEntry lastEntry = {};
@@ -174,21 +145,20 @@ void ScreenIdle::fullRender(UI& ui) {
             }
         }
 
-        if (!gState.rtc_valid) {
+        if (!_last.rtcValid) {
             ui.getDisplay().setRows(b0, warnLine, lastLine, ui.getDisplay().cx(b3, TXT_IDLE_SET_TIME));
-        } else if (gState.mode == AppMode::DESATIVADO) {
+        } else if (_last.mode == AppMode::DESATIVADO) {
             ui.getDisplay().setRows(b0, warnLine, lastLine, ui.getDisplay().cx(b3, TXT_IDLE_DISABLED));
-        } else if (gState.suspended) {
+        } else if (_last.suspended) {
             ui.getDisplay().setRows(b0, warnLine, lastLine, ui.getDisplay().cx(b3, TXT_IDLE_SUSPENDED));
-        } else if (!hasZones) {
+        } else if (!_last.hasEnabledZones) {
             ui.getDisplay().setRows(b0, warnLine, lastLine, ui.getDisplay().cx(b3, TXT_NO_ACTIVE_ZONES));
         } else {
             char nxstr[LCD_COLS+1];
             uint32_t nextDay1970 = 0;
             uint8_t h = 0, m = 0;
             if (scheduler.computeNext(gState.mode, gState.now, h, m, &nextDay1970, false)) {
-                DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
-                uint32_t currentDay1970 = localDate.unixtime() / 86400UL;
+                uint32_t currentDay1970 = RTClock::localDay1970(gState.now.year, gState.now.month, gState.now.day);
                 char dateBuf[10];
                 const char* dayStr = "";
                 if (nextDay1970 == currentDay1970) {

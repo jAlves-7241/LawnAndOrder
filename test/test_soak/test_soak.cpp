@@ -183,7 +183,7 @@ static void assertRelaySafetyInvariants(uint32_t& activeZoneTicksSec, uint32_t s
         }
     }
     TEST_ASSERT_LESS_OR_EQUAL_UINT8(1, onCount);
-    if (!wateringCtrl.isActive() || wateringCtrl._isWaiting || wateringCtrl._isRelayDeadTimeWaiting) {
+    if (wateringCtrl.phase() != WateringController::Phase::WATERING) {
         TEST_ASSERT_EQUAL_UINT8(0, onCount);
         activeZoneTicksSec = 0;
         lastActiveZone = 0xFF;
@@ -425,7 +425,7 @@ static void test_wraparound_49_day_millis_all_subsystems(void) {
     history.clear();
     setMockMillis(0xFFFFFFF0UL); // 16 ms before wrap!
     wateringCtrl.startGeneral(WaterTrigger::MANUAL);
-    TEST_ASSERT_TRUE(wateringCtrl._isRelayDeadTimeWaiting);
+    TEST_ASSERT_TRUE(wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME);
     advanceMockMillis(RELAY_DEADTIME_MS + 4); // crosses 0xFFFFFFFF -> 0x00000008
     wateringCtrl.update();
     TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
@@ -473,7 +473,7 @@ static void test_wraparound_49_day_millis_all_subsystems(void) {
     // Finish remaining 5s inter-zone wait & Zone 1 dead-time, then complete Zone 1
     advanceMockMillis(ZONE_WAIT_DELAY_MS - 1000UL + 10UL);
     wateringCtrl.update();
-    TEST_ASSERT_TRUE(wateringCtrl._isRelayDeadTimeWaiting);
+    TEST_ASSERT_TRUE(wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME);
     advanceMockMillis(RELAY_DEADTIME_MS + 5);
     wateringCtrl.update();
     TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_2));
@@ -542,7 +542,7 @@ static void test_soak_520_days_regular_usage_all_modes_dst_leap_and_rotations(vo
         // - 1 s during active watering, history rotation/export, or Mar/Oct DST windows (00:25-02:05 UTC)
         // - 30 s during quiet idle (hits :00 and :30 of every minute & exact 30s RTC polls)
         uint32_t stepMs = 30000UL;
-        if (wateringCtrl._isRelayDeadTimeWaiting) {
+        if (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME) {
             stepMs = 20UL;
         } else if (wateringCtrl.isActive() ||
                    history._rotState != History::RotState::IDLE ||
@@ -643,7 +643,7 @@ static void test_soak_520_days_regular_usage_all_modes_dst_leap_and_rotations(vo
     // Drain any final active cycle or pending history rotation
     uint32_t drainGuard = 3600;
     while ((wateringCtrl.isActive() || history._rotState != History::RotState::IDLE) && drainGuard-- > 0) {
-        uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting ? 20UL : 1000UL;
+        uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME) ? 20UL : 1000UL;
         if (sMs == 1000UL) simUtc++;
         rtclock._rtc.adjust(DateTime(simUtc));
         stepLoopOnce(sMs);
@@ -820,7 +820,7 @@ static void test_soak_multizone_blackout_checkpoint_and_interzone_resume(void) {
 
     // Drain rest of cycle (Z2 + Z3)
     while (wateringCtrl.isActive()) {
-        uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting ? 20UL : 1000UL;
+        uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME) ? 20UL : 1000UL;
         if (sMs == 1000UL) utc++;
         rtclock._rtc.adjust(DateTime(utc));
         stepLoopOnce(sMs);
@@ -1068,7 +1068,7 @@ static void test_soak_dst_fallback_mid_cycle_blackout_resumes_without_double_wat
     // Drain resumed cycle before 01:30 UTC
     uint32_t u = resumeUtc;
     while (wateringCtrl.isActive()) {
-        uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting ? 20UL : 1000UL;
+        uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME) ? 20UL : 1000UL;
         if (sMs == 1000UL) u++;
         rtclock._rtc.adjust(DateTime(u));
         stepLoopOnce(sMs);
@@ -1173,7 +1173,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                 rtclock._rtc.mockPresent = false;
                 uint32_t faultEndUtc = simUtc + 180UL;
                 while (simUtc < faultEndUtc) {
-                    uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting
+                    uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
                         ? 20UL
                         : (wateringCtrl.isActive() ? 1000UL : 30000UL);
                     advanceAndCheck(sMs);
@@ -1184,7 +1184,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                 rtclock._rtc.mockI2cReadFail = true;
                 uint32_t faultEndUtc = simUtc + 40UL;
                 while (simUtc < faultEndUtc) {
-                    uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting
+                    uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
                         ? 20UL
                         : (wateringCtrl.isActive() ? 1000UL : 10000UL);
                     advanceAndCheck(sMs);
@@ -1209,7 +1209,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                 osfInjectedCount++;
                 uint32_t faultEndUtc = simUtc + 60UL;
                 while (simUtc < faultEndUtc) {
-                    uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting
+                    uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
                         ? 20UL
                         : (wateringCtrl.isActive() ? 1000UL : 30000UL);
                     advanceAndCheck(sMs);
@@ -1222,7 +1222,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                 nvsFailCount++;
                 uint32_t faultEndUtc = simUtc + 90UL;
                 while (simUtc < faultEndUtc) {
-                    uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting
+                    uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
                         ? 20UL
                         : (wateringCtrl.isActive() ? 1000UL : 30000UL);
                     advanceAndCheck(sMs);
@@ -1234,7 +1234,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                 fsFailCount++;
                 uint32_t faultEndUtc = simUtc + 90UL;
                 while (simUtc < faultEndUtc) {
-                    uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting
+                    uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
                         ? 20UL
                         : (wateringCtrl.isActive() ? 1000UL : 30000UL);
                     advanceAndCheck(sMs);
@@ -1248,7 +1248,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
             }
         }
 
-        uint32_t stepMs = wateringCtrl._isRelayDeadTimeWaiting
+        uint32_t stepMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
             ? 20UL
             : (wateringCtrl.isActive() ? 1000UL : 30000UL);
         advanceAndCheck(stepMs);
@@ -1257,7 +1257,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
     // Cleanly finish any in-flight watering at end of soak
     uint32_t drain = 1200;
     while (wateringCtrl.isActive() && drain-- > 0) {
-        uint32_t sMs = wateringCtrl._isRelayDeadTimeWaiting ? 20UL : 1000UL;
+        uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME) ? 20UL : 1000UL;
         advanceAndCheck(sMs);
     }
 

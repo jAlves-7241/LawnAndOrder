@@ -1,116 +1,212 @@
-#include "../i18n.h"
+#include "../i18n_ui.h"
 #include "MenuBuilder.h"
 #include "../AppState.h"
 #include "../History.h"
 #include <string.h>
 #include <stdio.h>
-#include <stdlib.h>
 
-void MenuBuilder::makeItem(MenuItem* it, const char* label, const char* action) {
-    if (!it) return;
+uint32_t MenuBuilder::historyEntryKey(const HistoryEntry& e) {
+    uint32_t h = 2166136261UL;
+    auto mix = [&](uint8_t b) {
+        h ^= b;
+        h *= 16777619UL;
+    };
+    mix((uint8_t)(e.year & 0xFFU));
+    mix((uint8_t)((e.year >> 8) & 0xFFU));
+    mix((e.month <= 12) ? e.month : 0);
+    mix(e.day);
+    mix(e.hour);
+    mix(e.min);
+    mix((uint8_t)e.trigger);
+    for (uint8_t z = 0; z < NUM_ZONES; z++) {
+        mix(e.zone_dur[z]);
+    }
+    return (h != 0) ? h : 1UL;
+}
+
+void MenuBuilder::_addItem(MenuItem* items, uint8_t& count, const char* label, const MenuAction& action) {
+    if (!items || count >= MAX_ITEMS) return;
+    MenuItem& it = items[count++];
     if (!label) label = "";
-    if (!action) action = "";
-    strncpy(it->label, label, sizeof(it->label) - 1);
-    it->label[sizeof(it->label) - 1] = '\0';
-    strncpy(it->action, action, sizeof(it->action) - 1);
-    it->action[sizeof(it->action) - 1] = '\0';
+    strncpy(it.label, label, sizeof(it.label) - 1);
+    it.label[sizeof(it.label) - 1] = '\0';
+    it.action = action;
+}
+
+void MenuBuilder::_addCustomItems(MenuItem* items, uint8_t& count) {
+    char lbuf[32];
+    const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    snprintf(lbuf, sizeof(lbuf), TXT_MB_FREQ_DAYS, cs.interval_days);
+    _addItem(items, count, lbuf, MenuAction::durPick(DurContext::FREQ_DAYS));
+    snprintf(lbuf, sizeof(lbuf), TXT_MB_CYCLES, cs.slot_count);
+    _addItem(items, count, lbuf, MenuAction::durPick(DurContext::NUM_CYCLES));
+    uint8_t slotCount = (cs.slot_count <= MAX_SLOTS_PER_MODE) ? cs.slot_count : MAX_SLOTS_PER_MODE;
+    for (uint8_t i = 0; i < slotCount; i++) {
+        snprintf(lbuf, sizeof(lbuf), TXT_MB_CYCLE_TIME, (int)(i + 1), cs.slots[i].hour, cs.slots[i].minute);
+        _addItem(items, count, lbuf, MenuAction::timeEditCycle(i));
+    }
+}
+
+void MenuBuilder::_addZoneCfgItems(MenuItem* items, uint8_t& count) {
+    char lbuf[32];
+    for (uint8_t i = 0; i < NUM_ZONES; i++) {
+        const Zone& z = gState.zones[i];
+        if (z.enabled && z.duration_min > 0) {
+            snprintf(lbuf, sizeof(lbuf), TXT_MB_ZONE_ON, z.duration_min, (int)(i + 1), z.name);
+        } else {
+            snprintf(lbuf, sizeof(lbuf), TXT_MB_ZONE_OFF, (int)(i + 1), z.name);
+        }
+        _addItem(items, count, lbuf, MenuAction::cfgZone(i));
+    }
+}
+
+void MenuBuilder::_buildHistoryMenu(MenuItem* items, uint8_t& count) {
+    static_assert(NUM_ZONES == 4, "History display hardcodes 4 zones");
+    HistoryEntry entries[HISTORY_DISPLAY] = {};
+    uint8_t n = history.readLast(HISTORY_DISPLAY, entries);
+    char lbuf[32];
+
+    if (n == 0) {
+        _addItem(items, count, TXT_NO_RECORDS, MenuAction::none());
+    } else {
+        for (int8_t i = (int8_t)n - 1; i >= 0; i--) {
+            const HistoryEntry& e = entries[i];
+            uint8_t m = (e.month <= 12) ? e.month : 0;
+            snprintf(lbuf, sizeof(lbuf), "%02d%s %02d:%02d %s",
+                     e.day, monthAbbrev(m), e.hour, e.min,
+                     e.trigger == WaterTrigger::AUTO ? TXT_HIST_TRIG_AUTO :
+                     (e.trigger == WaterTrigger::CUSTOM ? TXT_HIST_TRIG_CUSTOM : TXT_HIST_TRIG_MANUAL));
+            const uint32_t key = historyEntryKey(e);
+            _addItem(items, count, lbuf, MenuAction::showHistory((uint8_t)i, key));
+        }
+    }
+    _addItem(items, count, TXT_BACK, MenuAction::goMenu(MenuID::DEF));
+}
+
+void MenuBuilder::_buildAdvancedMenu(MenuItem* items, uint8_t& count) {
+    char lbuf[32];
+    _addItem(items, count, gState.auto_dst ? TXT_TZ_AUTO : TXT_TZ_FIXED, MenuAction::toggleDst());
+    const char* blLabel;
+    switch (gState.backlight_timeout_ms) {
+        case 30000UL:                 blLabel = TXT_BL_30S; break;
+        case 60000UL:                 blLabel = TXT_BL_1M; break;
+        case 120000UL:                blLabel = TXT_BL_2M; break;
+        case 300000UL:                blLabel = TXT_BL_5M; break;
+        case BACKLIGHT_TIMEOUT_NEVER: blLabel = TXT_BL_ALWAYS; break;
+        default:
+            if (gState.backlight_timeout_ms >= 60000UL &&
+                (gState.backlight_timeout_ms % 60000UL) == 0UL) {
+                snprintf(lbuf, sizeof(lbuf), TXT_BL_MIN_FMT,
+                         (unsigned long)(gState.backlight_timeout_ms / 60000UL));
+                blLabel = lbuf;
+            } else if (gState.backlight_timeout_ms >= 1000UL) {
+                snprintf(lbuf, sizeof(lbuf), TXT_BL_SEC_FMT,
+                         (unsigned long)(gState.backlight_timeout_ms / 1000UL));
+                blLabel = lbuf;
+            } else {
+                blLabel = TXT_BL_2M;
+            }
+            break;
+    }
+    _addItem(items, count, blLabel, MenuAction::goMenu(MenuID::BLSEL));
+    _addItem(items, count, TXT_FIRMWARE_VER, MenuAction::showFirmware());
+    _addItem(items, count, TXT_FACTORY_RESET, MenuAction::confirmReset());
+    _addItem(items, count, TXT_BACK, MenuAction::goMenu(MenuID::DEF));
+}
+
+void MenuBuilder::_buildTestsMenu(MenuItem* items, uint8_t& count) {
+    char lbuf[32];
+    snprintf(lbuf, sizeof(lbuf), TXT_TEST_ALL_FMT, (int)ZONE_TEST_DURATION_S);
+    _addItem(items, count, lbuf, MenuAction::confirmTestAll());
+    for (uint8_t i = 0; i < NUM_ZONES; i++) {
+        snprintf(lbuf, sizeof(lbuf), TXT_TEST_ZONE_ITEM_FMT,
+                 (int)(i + 1), gState.zones[i].name, (int)ZONE_TEST_DURATION_S);
+        _addItem(items, count, lbuf, MenuAction::confirmTestZone(i));
+    }
+    _addItem(items, count, TXT_BACK, MenuAction::goMenu(MenuID::DEF));
+}
+
+void MenuBuilder::_buildBacklightMenu(MenuItem* items, uint8_t& count) {
+    char lbuf[32];
+    auto blmc = [&](uint32_t ms) -> const char* {
+        return (gState.backlight_timeout_ms == ms) ? "[*]" : "[ ]";
+    };
+    snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_30S, blmc(30000UL));
+    _addItem(items, count, lbuf, MenuAction::setBacklight(30000UL));
+    snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_1M, blmc(60000UL));
+    _addItem(items, count, lbuf, MenuAction::setBacklight(60000UL));
+    snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_2M, blmc(120000UL));
+    _addItem(items, count, lbuf, MenuAction::setBacklight(120000UL));
+    snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_5M, blmc(300000UL));
+    _addItem(items, count, lbuf, MenuAction::setBacklight(300000UL));
+    snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_ALWAYS, blmc(BACKLIGHT_TIMEOUT_NEVER));
+    _addItem(items, count, lbuf, MenuAction::setBacklight(BACKLIGHT_TIMEOUT_NEVER));
+    _addItem(items, count, TXT_BACK, MenuAction::goMenu(MenuID::DEF_AVANCADO));
 }
 
 void MenuBuilder::build(MenuID mid, MenuItem* items, uint8_t& itemCount) {
     itemCount = 0;
-    MenuItem* it = items;
-
-    auto add_item = [&](const char* label, const char* action) {
-        if (it - items < MAX_ITEMS) {
-            makeItem(it++, label, action);
-        }
+    auto add = [&](const char* label, const MenuAction& action) {
+        _addItem(items, itemCount, label, action);
     };
-
     auto mc = [&](uint8_t i) -> const char* {
         return ((uint8_t)gState.mode == i) ? "[*]" : "[ ]";
     };
-
     char lbuf[32];
-
-    auto add_custom_items = [&]() {
-        ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_FREQ_DAYS, cs.interval_days);
-        add_item(lbuf, "dur_pick:freq");
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_CYCLES, cs.slot_count);
-        add_item(lbuf, "dur_pick:cycles");
-        uint8_t slotCount = (cs.slot_count <= MAX_SLOTS_PER_MODE) ? cs.slot_count : MAX_SLOTS_PER_MODE;
-        for (uint8_t i = 0; i < slotCount; i++) {
-            snprintf(lbuf, sizeof(lbuf), TXT_MB_CYCLE_TIME, (int)(i + 1), cs.slots[i].hour, cs.slots[i].minute);
-            char act[16];
-            snprintf(act, sizeof(act), "time_edit:c%u", (unsigned)i);
-            add_item(lbuf, act);
-        }
-    };
-
-    auto add_zone_cfg_items = [&]() {
-        for (uint8_t i = 0; i < NUM_ZONES; i++) {
-            Zone& z = gState.zones[i];
-            if (z.enabled && z.duration_min > 0)
-                snprintf(lbuf, sizeof(lbuf), TXT_MB_ZONE_ON, z.duration_min, (int)(i + 1), z.name);
-            else
-                snprintf(lbuf, sizeof(lbuf), TXT_MB_ZONE_OFF, (int)(i + 1), z.name);
-            char act[12]; snprintf(act, sizeof(act), "cfgz:%u", (unsigned)i);
-            add_item(lbuf, act);
-        }
-    };
 
     switch (mid) {
     case MenuID::MAIN:
-        if (gState.watering.active) add_item(TXT_STOP_WATERING, "stop_now");
-        add_item(TXT_MANUAL_WATERING,       "go:manual");
-        add_item(TXT_PROG,       "go:prog");
-        add_item(TXT_MB_SETTINGS,        "go:def");
-        add_item(TXT_BACK,         "go:idle");
+        if (gState.watering.active) add(TXT_STOP_WATERING, MenuAction::stopNow());
+        add(TXT_MANUAL_WATERING, MenuAction::goMenu(MenuID::MANUAL));
+        add(TXT_PROG,            MenuAction::goMenu(MenuID::PROG));
+        add(TXT_MB_SETTINGS,     MenuAction::goMenu(MenuID::DEF));
+        add(TXT_BACK,            MenuAction::goIdle());
         break;
 
     case MenuID::MANUAL:
-        add_item(TXT_MB_GEN_WATERING,    TXT_ACT_CONFIRM_GEN_WATERING);
-        add_item(TXT_CUSTOM, "go:czonas");
-        add_item(TXT_BACK,     "go:main");
+        add(TXT_MB_GEN_WATERING, MenuAction::confirmGeneral());
+        add(TXT_CUSTOM,          MenuAction::goMenu(MenuID::CUSTOM_ZONAS));
+        add(TXT_BACK,            MenuAction::goMenu(MenuID::MAIN));
         break;
 
     case MenuID::PROG:
-        add_item(TXT_MB_VIEW_SCHED,     "horarios");
-        add_item(TXT_MENU_CHANGE_MODE,     "go:modos");
+        add(TXT_MB_VIEW_SCHED,  MenuAction::showSchedule());
+        add(TXT_MENU_CHANGE_MODE, MenuAction::goMenu(MenuID::MODOS));
         if (gState.mode == AppMode::PERSONALIZADO) {
-            add_item(TXT_MENU_CUSTOMIZE, "go:ccustom");
+            add(TXT_MENU_CUSTOMIZE, MenuAction::goMenu(MenuID::CFG_CUSTOM));
         }
-        add_item(TXT_CONFIG_ZONES, "go:cfgz");
-        if (gState.suspended)
-            add_item(TXT_MB_RESUME, "cancel_susp");
-        else if (gState.mode != AppMode::DESATIVADO)
-            add_item(TXT_MB_SUSPEND, "dur_pick:suspend");
-        add_item(TXT_BACK,        "go:main");
+        add(TXT_CONFIG_ZONES, MenuAction::goMenu(MenuID::CFG_ZONAS));
+        if (gState.suspended) {
+            add(TXT_MB_RESUME, MenuAction::cancelSusp());
+        } else if (gState.mode != AppMode::DESATIVADO) {
+            add(TXT_MB_SUSPEND, MenuAction::durPick(DurContext::SUSPEND));
+        }
+        add(TXT_BACK, MenuAction::goMenu(MenuID::MAIN));
         break;
 
     case MenuID::CFG_CUSTOM:
-        add_custom_items();
-        add_item(TXT_FINISH_BACK, "go:prog");
+        _addCustomItems(items, itemCount);
+        add(TXT_FINISH_BACK, MenuAction::goMenu(MenuID::PROG));
         break;
 
     case MenuID::SETUP_CUSTOM:
-        add_custom_items();
-        add_item(TXT_MB_ADVANCE, "setup_advance");
-        add_item(TXT_BACK, "setup_back");
+        _addCustomItems(items, itemCount);
+        add(TXT_MB_ADVANCE, MenuAction::setupAdvance());
+        add(TXT_BACK,       MenuAction::setupBack());
         break;
 
     case MenuID::MODOS:
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_INTENSE,      mc(0)); add_item(lbuf, "sel:0");
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_MEDIUM,         mc(1)); add_item(lbuf, "sel:1");
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_WEAK,         mc(2)); add_item(lbuf, "sel:2");
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_DISABLED,    mc(3)); add_item(lbuf, "sel:3");
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_CUSTOM, mc(4)); add_item(lbuf, "sel:4");
-        add_item(TXT_BACK, "go:prog");
+        snprintf(lbuf, sizeof(lbuf), TXT_MB_INTENSE,  mc(0)); add(lbuf, MenuAction::selectMode(0));
+        snprintf(lbuf, sizeof(lbuf), TXT_MB_MEDIUM,   mc(1)); add(lbuf, MenuAction::selectMode(1));
+        snprintf(lbuf, sizeof(lbuf), TXT_MB_WEAK,     mc(2)); add(lbuf, MenuAction::selectMode(2));
+        snprintf(lbuf, sizeof(lbuf), TXT_MB_DISABLED, mc(3)); add(lbuf, MenuAction::selectMode(3));
+        snprintf(lbuf, sizeof(lbuf), TXT_MB_CUSTOM,   mc(4)); add(lbuf, MenuAction::selectMode(4));
+        add(TXT_BACK, MenuAction::goMenu(MenuID::PROG));
         break;
 
     case MenuID::CFG_ZONAS:
-        add_zone_cfg_items();
-        add_item(TXT_BACK, "go:prog");
+        _addZoneCfgItems(items, itemCount);
+        add(TXT_BACK, MenuAction::goMenu(MenuID::PROG));
         break;
 
     case MenuID::CUSTOM_ZONAS:
@@ -118,164 +214,56 @@ void MenuBuilder::build(MenuID mid, MenuItem* items, uint8_t& itemCount) {
             snprintf(lbuf, sizeof(lbuf), TXT_MB_ZONE_CUSTOM,
                      gState.custom_sel[i] ? "[X]" : "[ ]",
                      (int)(i + 1), gState.zones[i].name);
-            char act[8]; snprintf(act, sizeof(act), "cz:%u", (unsigned)i);
-            add_item(lbuf, act);
+            add(lbuf, MenuAction::toggleCustomZone(i));
         }
-        add_item(TXT_SET_DURATION, "dur_pick:custom");
-        add_item(TXT_BACK,          "go:manual");
+        add(TXT_SET_DURATION, MenuAction::durPick(DurContext::CUSTOM_RUN));
+        add(TXT_BACK,         MenuAction::goMenu(MenuID::MANUAL));
         break;
 
-    case MenuID::HISTORICO: {
-        static_assert(NUM_ZONES == 4, "History display hardcodes 4 zones");
-        HistoryEntry entries[HISTORY_DISPLAY] = {};
-        uint8_t n = history.readLast(HISTORY_DISPLAY, entries);
-
-        if (n == 0) {
-            add_item(TXT_NO_RECORDS, "");
-        } else {
-            for (int8_t i = (int8_t)n - 1; i >= 0; i--) {
-                const HistoryEntry& e = entries[i];
-                uint8_t m = (e.month <= 12) ? e.month : 0;
-                snprintf(lbuf, sizeof(lbuf), "%02d%s %02d:%02d %s",
-                         e.day, monthAbbrev(m), e.hour, e.min,
-                         e.trigger == WaterTrigger::AUTO ? TXT_HIST_TRIG_AUTO :
-                         (e.trigger == WaterTrigger::CUSTOM ? TXT_HIST_TRIG_CUSTOM : TXT_HIST_TRIG_MANUAL));
-
-                char l1[24], l2[24];
-                snprintf(l1, sizeof(l1), TXT_MB_Z1_Z2, e.zone_dur[0], e.zone_dur[1]);
-                snprintf(l2, sizeof(l2), TXT_MB_Z3_Z4, e.zone_dur[2], e.zone_dur[3]);
-
-                char act[80];
-                snprintf(act, sizeof(act),
-                         "info:%02d/%02d %02d:%02d|%s|%s| |hist",
-                         e.day, m, e.hour, e.min, l1, l2);
-                add_item(lbuf, act);
-            }
-        }
-        add_item(TXT_BACK, "go:def");
+    case MenuID::HISTORICO:
+        _buildHistoryMenu(items, itemCount);
         break;
-    }
 
-    case MenuID::DEF: {
-        add_item(TXT_TEST_ZONES,    "go:testes");
-        add_item(TXT_HISTORY,       "go:hist");
-        add_item(TXT_DATETIME,       "date_edit:rtc");
-        add_item(TXT_ADVANCED_SETTINGS,  "go:def_avancado");
-        add_item(TXT_BACK,       "go:main");
+    case MenuID::DEF:
+        add(TXT_TEST_ZONES,        MenuAction::goMenu(MenuID::TESTES));
+        add(TXT_HISTORY,           MenuAction::goMenu(MenuID::HISTORICO));
+        add(TXT_DATETIME,          MenuAction::dateEditRtc());
+        add(TXT_ADVANCED_SETTINGS, MenuAction::goMenu(MenuID::DEF_AVANCADO));
+        add(TXT_BACK,              MenuAction::goMenu(MenuID::MAIN));
         break;
-    }
 
-    case MenuID::DEF_AVANCADO: {
-        add_item(gState.auto_dst ? TXT_TZ_AUTO : TXT_TZ_FIXED, "toggle_dst");
-        const char* blLabel;
-        switch (gState.backlight_timeout_ms) {
-            case 30000UL:                 blLabel = TXT_BL_30S; break;
-            case 60000UL:                 blLabel = TXT_BL_1M; break;
-            case 120000UL:                blLabel = TXT_BL_2M; break;
-            case 300000UL:                blLabel = TXT_BL_5M; break;
-            case BACKLIGHT_TIMEOUT_NEVER: blLabel = TXT_BL_ALWAYS; break;
-            default:
-                if (gState.backlight_timeout_ms >= 60000UL &&
-                    (gState.backlight_timeout_ms % 60000UL) == 0UL) {
-                    snprintf(lbuf, sizeof(lbuf), TXT_BL_MIN_FMT,
-                             (unsigned long)(gState.backlight_timeout_ms / 60000UL));
-                    blLabel = lbuf;
-                } else if (gState.backlight_timeout_ms >= 1000UL) {
-                    snprintf(lbuf, sizeof(lbuf), TXT_BL_SEC_FMT,
-                             (unsigned long)(gState.backlight_timeout_ms / 1000UL));
-                    blLabel = lbuf;
-                } else {
-                    blLabel = TXT_BL_2M;
-                }
-                break;
-        }
-        add_item(blLabel,           "go:blsel");
-        add_item(TXT_FIRMWARE_VER, "info:FIRMWARE|" FW_VERSION "|" FW_BUILD_DATE "|ESP32|def_avancado");
-        add_item(TXT_FACTORY_RESET,   TXT_ACT_CONFIRM_RESET);
-        add_item(TXT_BACK,       "go:def");
+    case MenuID::DEF_AVANCADO:
+        _buildAdvancedMenu(items, itemCount);
         break;
-    }
 
-    case MenuID::TESTES: {
-        char actAll[80];
-        snprintf(lbuf, sizeof(lbuf), TXT_TEST_ALL_FMT, (int)ZONE_TEST_DURATION_S);
-        snprintf(actAll, sizeof(actAll), TXT_ACT_CONFIRM_TEST_ALL, (int)ZONE_TEST_DURATION_S);
-        add_item(lbuf, actAll);
-        for (uint8_t i = 0; i < NUM_ZONES; i++) {
-            char safe_name[16];
-            strlcpy(safe_name, gState.zones[i].name, sizeof(safe_name));
-            for (int k = 0; safe_name[k]; k++) if (safe_name[k] == '|') safe_name[k] = '/';
-            snprintf(lbuf, sizeof(lbuf), TXT_TEST_ZONE_ITEM_FMT, (int)(i + 1), safe_name, (int)ZONE_TEST_DURATION_S);
-            char act[80];
-            snprintf(act, sizeof(act),
-                     TXT_ACT_CONFIRM_TEST_ZONE,
-                     (int)(i + 1), safe_name, (int)ZONE_TEST_DURATION_S, (int)i);
-            add_item(lbuf, act);
-        }
-        add_item(TXT_BACK, "go:def");
+    case MenuID::TESTES:
+        _buildTestsMenu(items, itemCount);
         break;
-    }
 
     case MenuID::SETUP_MODE:
-        add_item(TXT_INTENSE,       "sel:0");
-        add_item(TXT_MEDIUM,         "sel:1");
-        add_item(TXT_WEAK,         "sel:2");
-        add_item(TXT_DISABLED,     "sel:3");
-        add_item(TXT_CUSTOM, "sel:4");
-        add_item(TXT_SKIP,      "setup_advance");
-        add_item(TXT_BACK,     "setup_back");
+        add(TXT_INTENSE,  MenuAction::selectMode(0));
+        add(TXT_MEDIUM,   MenuAction::selectMode(1));
+        add(TXT_WEAK,     MenuAction::selectMode(2));
+        add(TXT_DISABLED, MenuAction::selectMode(3));
+        add(TXT_CUSTOM,   MenuAction::selectMode(4));
+        add(TXT_SKIP,     MenuAction::setupAdvance());
+        add(TXT_BACK,     MenuAction::setupBack());
         break;
 
     case MenuID::SETUP_ZONES:
-        add_zone_cfg_items();
-        add_item(TXT_FINISH,  "setup_advance");
-        add_item(TXT_BACK,   "setup_back");
+        _addZoneCfgItems(items, itemCount);
+        add(TXT_FINISH, MenuAction::setupAdvance());
+        add(TXT_BACK,   MenuAction::setupBack());
         break;
 
-    case MenuID::BLSEL: {
-        auto blmc = [&](uint32_t ms) -> const char* {
-            return (gState.backlight_timeout_ms == ms) ? "[*]" : "[ ]";
-        };
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_30S, blmc(30000UL));
-        add_item(lbuf, "bl:30000");
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_1M,   blmc(60000UL));
-        add_item(lbuf, "bl:60000");
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_2M,  blmc(120000UL));
-        add_item(lbuf, "bl:120000");
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_5M,  blmc(300000UL));
-        add_item(lbuf, "bl:300000");
-        snprintf(lbuf, sizeof(lbuf), TXT_MB_BL_ALWAYS,     blmc(BACKLIGHT_TIMEOUT_NEVER));
-        add_item(lbuf, "bl:4294967295");
-        add_item(TXT_BACK, "go:def_avancado");
+    case MenuID::BLSEL:
+        _buildBacklightMenu(items, itemCount);
         break;
-    }
 
     default:
-        add_item(TXT_BACK, "go:main");
+        add(TXT_BACK, MenuAction::goMenu(MenuID::MAIN));
         break;
     }
-
-    itemCount = (uint8_t)(it - items);
-}
-
-MenuID MenuBuilder::parseMenuID(const char* s) {
-    if (!s) return MenuID::MAIN;
-    if (!strcmp(s,"main"))   return MenuID::MAIN;
-    if (!strcmp(s,"manual")) return MenuID::MANUAL;
-    if (!strcmp(s,"prog"))   return MenuID::PROG;
-    if (!strcmp(s,"modos"))  return MenuID::MODOS;
-    if (!strcmp(s,"cfgz"))   return MenuID::CFG_ZONAS;
-    if (!strcmp(s,"czonas")) return MenuID::CUSTOM_ZONAS;
-    if (!strcmp(s,"ccustom")) return MenuID::CFG_CUSTOM;
-    if (!strcmp(s,"hist"))   return MenuID::HISTORICO;
-    if (!strcmp(s,"def"))    return MenuID::DEF;
-    if (!strcmp(s,"def_avancado")) return MenuID::DEF_AVANCADO;
-    if (!strcmp(s,"testes")) return MenuID::TESTES;
-    if (!strcmp(s,"blsel"))  return MenuID::BLSEL;
-    if (!strcmp(s,"smode"))  return MenuID::SETUP_MODE;
-    if (!strcmp(s,"szones")) return MenuID::SETUP_ZONES;
-    if (!strcmp(s,"scustom")) return MenuID::SETUP_CUSTOM;
-    return MenuID::MAIN;
 }
 
 const char* MenuBuilder::modeName(uint8_t m) {

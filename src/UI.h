@@ -40,7 +40,7 @@ public:
 
     bool flagConfigChanged();
     bool executeConfirmed(const char* tag);
-    void dispatchAction(const char* action);
+    void dispatchAction(const MenuAction& action);
 
     // Get screens
     ScreenIdle& getScreenIdle() { return _screenIdle; }
@@ -91,4 +91,13 @@ private:
     uint8_t _dateDay;
     
     void _startSetup();
+    bool _confirmFactoryReset();
+    void _actSelectMode(uint8_t modeIdx);
+    void _actDurPick(DurContext ctx);
+    void _actBacklight(uint32_t ms);
+    void _actCancelSuspension();
+    void _actShowSchedule();
+    void _actShowHistory(uint8_t entryIdx, uint32_t expectedKey);
+    void _actConfirmTestZone(uint8_t zoneIdx);
+    void _actSetupBack();
 };

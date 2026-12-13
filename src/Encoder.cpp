@@ -1,6 +1,6 @@
 #include "Encoder.h"
 #include "log.h"
-#include "i18n.h"
+#include "i18n_serial.h"
 #include <soc/gpio_struct.h>
 #include <hal/gpio_ll.h>
 

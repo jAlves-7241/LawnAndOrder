@@ -25,19 +25,6 @@ static bool parseStrictIndex(const char* s, int minVal, int maxVal, int& out) {
     return true;
 }
 
-static char* nextToken(char** strp, char delim) {
-    if (!strp || !*strp) return nullptr;
-    char* start = *strp;
-    char* p = strchr(start, delim);
-    if (p) {
-        *p = '\0';
-        *strp = p + 1;
-    } else {
-        *strp = nullptr;
-    }
-    return start;
-}
-
 // ─────────────────────────────────────────────────────────
 // Constructor / begin
 // ─────────────────────────────────────────────────────────
@@ -247,14 +234,7 @@ void UI::completeSetup() {
     _inSetup = false;
     _lastActivity = millis();
     gState.setup_done = true;
-    if (gState.mode == AppMode::PERSONALIZADO &&
-        gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid) {
-        const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-        if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
-            DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
-            gState.custom_ref_day = localDate.unixtime() / 86400UL;
-        }
-    }
+    Scheduler::anchorCustomRefDayIfNeeded();
     // Persist setup_done + config (and pre-anchored custom_ref_day) BEFORE
     // scheduler.onModeChanged() updates sched_tr; Storage also defers sched_tr
     // behind _savePending if storage.save() fails transiently.
@@ -301,6 +281,31 @@ void UI::showWateringActiveInfo(MenuID backMenu) {
     changeScreen(&_screenInfo);
 }
 
+bool UI::_confirmFactoryReset() {
+    LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_RESET);
+    wateringCtrl.stop();
+    if (!storage.beginFactoryReset()) {
+        _screenInfo.setup(TXT_ERR_TITLE, TXT_IDLE_NVS_ERR, "", "", MenuID::DEF_AVANCADO);
+        changeScreen(&_screenInfo);
+        return true;
+    }
+    bool histWiped = false;
+    history.clear(true, false, &histWiped);
+    if (histWiped) {
+        // LittleFS is confirmed wiped; erase the entire NVS namespace including rst_p.
+        storage.clear();
+    } else {
+        // LittleFS wipe failed; erase pre-reset NVS data keys while retaining RST_PENDING_HIST
+        // so the next boot enters setup cleanly and never resurrects pre-reset history.
+        storage.clearDataKeysKeepHistoryWipe();
+    }
+    wateringCtrl.deenergizeRelays();
+    Serial.flush();   // Garantir que logs pendentes no buffer UART são transmitidos
+    delay(50);
+    ESP.restart();
+    return true;
+}
+
 bool UI::executeConfirmed(const char* tag) {
     if (!tag) {
         LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "(null)");
@@ -311,28 +316,7 @@ bool UI::executeConfirmed(const char* tag) {
     LOG_D(TXT_LOG_TAG_UI, TXT_LOG_UI_CONFIRM_TAG, tag);
 
     if (!strcmp(tag, "reset")) {
-        LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_RESET);
-        wateringCtrl.stop();
-        if (!storage.beginFactoryReset()) {
-            _screenInfo.setup(TXT_ERR_TITLE, TXT_IDLE_NVS_ERR, "", "", MenuID::DEF_AVANCADO);
-            changeScreen(&_screenInfo);
-            return true;
-        }
-        bool histWiped = false;
-        history.clear(true, false, &histWiped);
-        if (histWiped) {
-            // LittleFS is confirmed wiped; erase the entire NVS namespace including rst_p.
-            storage.clear();
-        } else {
-            // LittleFS wipe failed; erase pre-reset NVS data keys while retaining RST_PENDING_HIST
-            // so the next boot enters setup cleanly and never resurrects pre-reset history.
-            storage.clearDataKeysKeepHistoryWipe();
-        }
-        wateringCtrl.deenergizeRelays();
-        Serial.flush();   // Garantir que logs pendentes no buffer UART são transmitidos
-        delay(50);
-        ESP.restart();
-        return true;
+        return _confirmFactoryReset();
     }
 
     if (!strcmp(tag, "skip_clock")) {
@@ -342,17 +326,18 @@ bool UI::executeConfirmed(const char* tag) {
         return true;
     }
 
-    if (!strcmp(tag, "general")) {
+    auto guardNotWatering = [&](MenuID backMenu) -> bool {
         if (gState.watering.active || wateringCtrl.isActive()) {
             LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
-            showWateringActiveInfo(MenuID::MAIN);
-            return true;
+            showWateringActiveInfo(backMenu);
+            return false;
         }
-        bool any = false;
-        for (int i = 0; i < NUM_ZONES; i++) {
-            if (gState.zones[i].enabled && gState.zones[i].duration_min > 0) any = true;
-        }
-        if (!any) {
+        return true;
+    };
+
+    if (!strcmp(tag, "general")) {
+        if (!guardNotWatering(MenuID::MAIN)) return true;
+        if (!Scheduler::hasEnabledZones()) {
             LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_NO_ZONES);
             _screenInfo.setup(TXT_ERR_ACTIVE_ZONES, TXT_NO_ACTIVE_ZONES,
                               TXT_ERR_ACTIVATE_ZONES, TXT_ERR_SCHEDULE,
@@ -368,11 +353,7 @@ bool UI::executeConfirmed(const char* tag) {
     }
 
     if (!strcmp(tag, "custom")) {
-        if (gState.watering.active || wateringCtrl.isActive()) {
-            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
-            showWateringActiveInfo(MenuID::MAIN);
-            return true;
-        }
+        if (!guardNotWatering(MenuID::MAIN)) return true;
         if (!wateringCtrl.startCustom(gState.custom_sel, gState.custom_dur_min)) {
             _screenInfo.setup(TXT_ATTENTION, TXT_SELECT_AT_LEAST, TXT_ONE_ZONE, "", MenuID::CUSTOM_ZONAS);
             changeScreen(&_screenInfo);
@@ -382,11 +363,7 @@ bool UI::executeConfirmed(const char* tag) {
     }
 
     if (!strcmp(tag, "test_all")) {
-        if (gState.watering.active || wateringCtrl.isActive()) {
-            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
-            showWateringActiveInfo(MenuID::DEF);
-            return true;
-        }
+        if (!guardNotWatering(MenuID::DEF)) return true;
         if (!wateringCtrl.startTest(-1)) {
             showWateringActiveInfo(MenuID::DEF);
             return true;
@@ -397,11 +374,7 @@ bool UI::executeConfirmed(const char* tag) {
     if (strncmp(tag, "test_", 5) == 0) {
         int z = 0;
         if (parseStrictIndex(tag + 5, 0, NUM_ZONES - 1, z)) {
-            if (gState.watering.active || wateringCtrl.isActive()) {
-                LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
-                showWateringActiveInfo(MenuID::DEF);
-                return true;
-            }
+            if (!guardNotWatering(MenuID::DEF)) return true;
             if (!wateringCtrl.startTest((int8_t)z)) {
                 showWateringActiveInfo(MenuID::DEF);
                 return true;
@@ -416,139 +389,287 @@ bool UI::executeConfirmed(const char* tag) {
     return true;
 }
 
-void UI::dispatchAction(const char* action) {
-    if (!action || !*action) return;
-
-    if (strncmp(action, "go:", 3) == 0) {
-        const char* target = action + 3;
-        if (!strcmp(target, "idle")) {
-            goIdle();
-        } else if (!strcmp(target, "manual") && (gState.watering.active || wateringCtrl.isActive())) {
-            showWateringActiveInfo(MenuID::MAIN);
-        } else if (!strcmp(target, "testes") && (gState.watering.active || wateringCtrl.isActive())) {
-            showWateringActiveInfo(MenuID::DEF);
-        } else {
-            goMenu(MenuBuilder::parseMenuID(target));
-        }
+void UI::_actSelectMode(uint8_t modeIdx) {
+    if (modeIdx >= (uint8_t)AppMode::_COUNT) {
+        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "sel");
         return;
     }
+    const AppMode newMode = (AppMode)modeIdx;
+    const bool modeChanged = (gState.mode != newMode);
+    const bool suspCleared = (newMode == AppMode::DESATIVADO && gState.suspended);
+    gState.mode = newMode;
+    if (suspCleared) {
+        gState.suspended = false;
+        gState.suspended_until = 0;
+    }
+    bool customRespaced = false;
+    if (gState.mode == AppMode::PERSONALIZADO) {
+        ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+        if (hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
+            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_NVS_CUSTOM_RESPACED);
+            respaceCustomSlots(cs);
+            customRespaced = true;
+        }
+    }
+    if (!_inSetup && !modeChanged && !suspCleared && !customRespaced) {
+        goMenu(MenuID::PROG);
+        return;
+    }
+    if (!_inSetup && gState.setup_done) {
+        Scheduler::anchorCustomRefDayIfNeeded();
+    }
+    // Persist new mode (and pre-anchored custom_ref_day) BEFORE onModeChanged()
+    // updates/wipes sched_tr so a crash or NVS failure between writes cannot reload
+    // the previous mode with wiped trigger guards.
+    flagConfigChanged();
+    if (!_inSetup) {
+        scheduler.onModeChanged();
+    }
 
-    if (strncmp(action, "sel:", 4) == 0) {
-        int m = 0;
-        if (!parseStrictIndex(action + 4, 0, (int)AppMode::_COUNT - 1, m)) {
-            LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
-            return;
-        }
-        const AppMode newMode = (AppMode)m;
-        const bool modeChanged = (gState.mode != newMode);
-        const bool suspCleared = (newMode == AppMode::DESATIVADO && gState.suspended);
-        gState.mode = newMode;
-        if (suspCleared) {
-            gState.suspended = false;
-            gState.suspended_until = 0;
-        }
-        bool customRespaced = false;
+    if (_inSetup) {
         if (gState.mode == AppMode::PERSONALIZADO) {
-            ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-            if (hasCustomSlotOverlap(cs, computeMinCustomSpacing())) {
-                LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_NVS_CUSTOM_RESPACED);
-                respaceCustomSlots(cs);
-                customRespaced = true;
-            }
+            _setupStep = SetupStep::CUSTOM_CONFIG;
+            goMenu(MenuID::SETUP_CUSTOM);
+        } else {
+            _setupStep = SetupStep::ZONE_CONFIG;
+            goMenu(MenuID::SETUP_ZONES);
         }
-        if (!_inSetup && !modeChanged && !suspCleared && !customRespaced) {
+    } else {
+        goMenu(MenuID::PROG);
+    }
+}
+
+void UI::_actDurPick(DurContext ctx) {
+    switch (ctx) {
+    case DurContext::CUSTOM_RUN: {
+        if (gState.watering.active || wateringCtrl.isActive()) {
+            showWateringActiveInfo(MenuID::MAIN);
+            return;
+        }
+        bool anySel = false;
+        for (uint8_t i = 0; i < NUM_ZONES; i++) {
+            if (gState.custom_sel[i]) { anySel = true; break; }
+        }
+        if (!anySel) {
+            _screenInfo.setup(TXT_ATTENTION, TXT_SELECT_AT_LEAST, TXT_ONE_ZONE, "", MenuID::CUSTOM_ZONAS);
+            changeScreen(&_screenInfo);
+            return;
+        }
+        _screenDurPick.setup(gState.custom_dur_min > 0 ? gState.custom_dur_min : 5, DurContext::CUSTOM_RUN, 0, MenuID::CUSTOM_ZONAS);
+        break;
+    }
+    case DurContext::SUSPEND:
+        if (gState.mode == AppMode::DESATIVADO) {
             goMenu(MenuID::PROG);
             return;
         }
-        if (!_inSetup && gState.mode == AppMode::PERSONALIZADO &&
-            gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid && gState.setup_done) {
-            const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-            if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
-                DateTime localDate(gState.now.year, gState.now.month, gState.now.day, 0, 0, 0);
-                gState.custom_ref_day = localDate.unixtime() / 86400UL;
-            }
+        _screenDurPick.setup(SUSPEND_DEFAULT_DAYS, DurContext::SUSPEND, 0, MenuID::PROG);
+        break;
+    case DurContext::FREQ_DAYS: {
+        ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+        _screenDurPick.setup(cs.interval_days, DurContext::FREQ_DAYS, 0, _inSetup ? MenuID::SETUP_CUSTOM : MenuID::CFG_CUSTOM);
+        break;
+    }
+    case DurContext::NUM_CYCLES: {
+        ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+        _screenDurPick.setup(cs.slot_count, DurContext::NUM_CYCLES, 0, _inSetup ? MenuID::SETUP_CUSTOM : MenuID::CFG_CUSTOM);
+        break;
+    }
+    default:
+        return; // unsupported context — don't enter uninitialized screen
+    }
+    changeScreen(&_screenDurPick);
+}
+
+void UI::_actBacklight(uint32_t ms) {
+    if (ms != BACKLIGHT_TIMEOUT_NEVER &&
+        (ms < BACKLIGHT_TIMEOUT_MIN_MS || ms > BACKLIGHT_TIMEOUT_MAX_MS)) {
+        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "bl");
+        return;
+    }
+    if (gState.backlight_timeout_ms != ms) {
+        gState.backlight_timeout_ms = ms;
+        if (gState.backlight_timeout_ms == BACKLIGHT_TIMEOUT_NEVER) {
+            LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_BL_NEVER);
+        } else {
+            LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_BL_SEC,
+                  (unsigned long)(gState.backlight_timeout_ms / 1000UL));
         }
-        // Persist new mode (and pre-anchored custom_ref_day) BEFORE onModeChanged()
-        // updates/wipes sched_tr so a crash or NVS failure between writes cannot reload
-        // the previous mode with wiped trigger guards.
         flagConfigChanged();
-        if (!_inSetup) {
-            scheduler.onModeChanged();
-        }
-        
-        if (_inSetup) {
-            if (gState.mode == AppMode::PERSONALIZADO) {
-                _setupStep = SetupStep::CUSTOM_CONFIG;
-                goMenu(MenuID::SETUP_CUSTOM);
+    }
+    _d.displayOn();
+    _d.backlightOn();
+    _lastActivity = millis();
+    goMenu(MenuID::DEF_AVANCADO);
+}
+
+void UI::_actCancelSuspension() {
+    if (!gState.suspended) {
+        goMenu(MenuID::PROG);
+        return;
+    }
+    if (gState.rtc_valid) {
+        const uint32_t cancelEnd = (gState.now.unix <= UNIX_MAX_VALID - 60UL)
+            ? (gState.now.unix + 60UL) : UNIX_MAX_VALID;
+        const uint32_t supUntil = (gState.suspended_until > 0 && gState.suspended_until < cancelEnd)
+            ? gState.suspended_until : cancelEnd;
+        scheduler.markSlotsSuppressedUntil(gState.now.unix, supUntil);
+    }
+    gState.suspended = false;
+    gState.suspended_until = 0;
+    LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_CANCELED);
+    flagConfigChanged();
+    scheduler.refreshNext();
+    _screenDone.setup(TXT_PAUSE_CANCELED, "", MenuID::MAIN);
+    changeScreen(&_screenDone);
+}
+
+void UI::_actShowSchedule() {
+    char l1[LCD_COLS+1], l2[LCD_COLS+1], l3[LCD_COLS+1];
+
+    snprintf(l1, sizeof(l1), TXT_PROG_MODE, MenuBuilder::modeName((uint8_t)gState.mode));
+
+    if (gState.mode == AppMode::DESATIVADO) {
+        snprintf(l2, sizeof(l2), "%s", TXT_PROG_OFF);
+        l3[0] = '\0';
+
+    } else if (gState.mode == AppMode::PERSONALIZADO) {
+        ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+
+        if (cs.slot_count <= 2) {
+            // Cabe numa linha: "H: 06:00+18:00"
+            char hbuf[32];
+            MenuBuilder::modeHours((uint8_t)gState.mode, hbuf, sizeof(hbuf));
+            snprintf(l2, sizeof(l2), "H: %.17s", hbuf);
+            if (cs.interval_days == 1) {
+                snprintf(l3, sizeof(l3), "%s", TXT_PROG_EVERY_1_DAY);
             } else {
-                _setupStep = SetupStep::ZONE_CONFIG;
-                goMenu(MenuID::SETUP_ZONES);
+                snprintf(l3, sizeof(l3), TXT_PROG_EVERY_DAYS, cs.interval_days);
             }
         } else {
-            goMenu(MenuID::PROG);
+            // 3 ou 4 ciclos: dividir em duas linhas de horas
+            snprintf(l2, sizeof(l2), "H:%02d:%02d %02d:%02d %02d:%02d",
+                     (int)(cs.slots[0].hour % 24U), (int)(cs.slots[0].minute % 60U),
+                     (int)(cs.slots[1].hour % 24U), (int)(cs.slots[1].minute % 60U),
+                     (int)(cs.slots[2].hour % 24U), (int)(cs.slots[2].minute % 60U));
+            if (cs.slot_count == 4) {
+                snprintf(l3, sizeof(l3), "  %02d:%02d (%dd)",
+                         (int)(cs.slots[3].hour % 24U), (int)(cs.slots[3].minute % 60U),
+                         cs.interval_days);
+            } else {
+                if (cs.interval_days == 1) snprintf(l3, sizeof(l3), "%s", TXT_PROG_EVERY_1_DAY);
+                else snprintf(l3, sizeof(l3), TXT_PROG_EVERY_DAYS, cs.interval_days);
+            }
         }
-        return;
+
+    } else {
+        // Modos fixos (Intenso, Médio, Fraco): no máximo 3 slots, sempre cabem
+        char hbuf[32];
+        MenuBuilder::modeHours((uint8_t)gState.mode, hbuf, sizeof(hbuf));
+        snprintf(l2, sizeof(l2), "H: %.17s", hbuf);
+        snprintf(l3, sizeof(l3), "%s", TXT_PROG_DAILY);
     }
 
-    if (strncmp(action, "cfgz:", 5) == 0) {
-        int zi = 0;
-        if (parseStrictIndex(action + 5, 0, NUM_ZONES - 1, zi)) {
-            _screenDurPick.setup(gState.zones[zi].duration_min, DurContext::CFG_ZONE, (uint8_t)zi, _inSetup ? MenuID::SETUP_ZONES : MenuID::CFG_ZONAS);
+    _screenInfo.setup(TXT_CURRENT_SCHED, l1, l2, l3, MenuID::PROG);
+    changeScreen(&_screenInfo);
+}
+
+void UI::_actShowHistory(uint8_t entryIdx, uint32_t expectedKey) {
+    static_assert(NUM_ZONES == 4, "History detail hardcodes 4 zones");
+    HistoryEntry entries[HISTORY_DISPLAY] = {};
+    uint8_t n = history.readLast(HISTORY_DISPLAY, entries);
+    int8_t matchedIdx = -1;
+    if (entryIdx < n &&
+        (expectedKey == 0 || MenuBuilder::historyEntryKey(entries[entryIdx]) == expectedKey)) {
+        matchedIdx = (int8_t)entryIdx;
+    } else if (expectedKey != 0) {
+        for (int8_t i = (int8_t)n - 1; i >= 0; i--) {
+            if (MenuBuilder::historyEntryKey(entries[i]) == expectedKey) {
+                matchedIdx = i;
+                break;
+            }
+        }
+    }
+    if (matchedIdx < 0) {
+        goMenu(MenuID::HISTORICO);
+        return;
+    }
+    const HistoryEntry& e = entries[matchedIdx];
+    uint8_t m = (e.month <= 12) ? e.month : 0;
+    char hdr[LCD_COLS + 1], l1[24], l2[24];
+    snprintf(hdr, sizeof(hdr), "%02d/%02d %02d:%02d", e.day, m, e.hour, e.min);
+    snprintf(l1, sizeof(l1), TXT_MB_Z1_Z2, e.zone_dur[0], e.zone_dur[1]);
+    snprintf(l2, sizeof(l2), TXT_MB_Z3_Z4, e.zone_dur[2], e.zone_dur[3]);
+    _screenInfo.setup(hdr, l1, l2, " ", MenuID::HISTORICO);
+    changeScreen(&_screenInfo);
+}
+
+void UI::_actConfirmTestZone(uint8_t zoneIdx) {
+    if (zoneIdx >= NUM_ZONES) {
+        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "test_zone");
+        return;
+    }
+    char l1[32], l2[32], tag[16];
+    snprintf(l1, sizeof(l1), TXT_CONFIRM_TEST_ZONE_L1, (int)(zoneIdx + 1), gState.zones[zoneIdx].name);
+    snprintf(l2, sizeof(l2), TXT_CONFIRM_TEST_ZONE_L2, (int)ZONE_TEST_DURATION_S);
+    snprintf(tag, sizeof(tag), "test_%u", (unsigned)zoneIdx);
+    _screenConfirm.setup(l1, l2, MenuID::TESTES, tag);
+    changeScreen(&_screenConfirm);
+}
+
+void UI::_actSetupBack() {
+    if (_setupStep == SetupStep::MODE_SELECT) {
+        _setupStep = SetupStep::DATE_TIME;
+        _screenDateEdit.setup(MenuID::MAIN);
+        changeScreen(&_screenDateEdit);
+    } else if (_setupStep == SetupStep::ZONE_CONFIG) {
+        if (gState.mode == AppMode::PERSONALIZADO) {
+            _setupStep = SetupStep::CUSTOM_CONFIG;
+            goMenu(MenuID::SETUP_CUSTOM);
+        } else {
+            _setupStep = SetupStep::MODE_SELECT;
+            goMenu(MenuID::SETUP_MODE);
+        }
+    } else if (_setupStep == SetupStep::CUSTOM_CONFIG) {
+        _setupStep = SetupStep::MODE_SELECT;
+        goMenu(MenuID::SETUP_MODE);
+    }
+}
+
+void UI::dispatchAction(const MenuAction& action) {
+    switch (action.kind) {
+    case ActionKind::NONE:
+        return;
+    case ActionKind::GO_IDLE:
+        goIdle();
+        return;
+    case ActionKind::GO_MENU:
+        goMenu(action.menu);
+        return;
+    case ActionKind::SELECT_MODE:
+        _actSelectMode(action.param);
+        return;
+    case ActionKind::CFG_ZONE:
+        if (action.param < NUM_ZONES) {
+            _screenDurPick.setup(gState.zones[action.param].duration_min, DurContext::CFG_ZONE,
+                                 action.param, _inSetup ? MenuID::SETUP_ZONES : MenuID::CFG_ZONAS);
             changeScreen(&_screenDurPick);
-            return;
-        }
-        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
-        return;
-    }
-
-    if (strncmp(action, "cz:", 3) == 0) {
-        int zi = 0;
-        if (parseStrictIndex(action + 3, 0, NUM_ZONES - 1, zi)) {
-            gState.custom_sel[zi] = !gState.custom_sel[zi];
-            goMenu(MenuID::CUSTOM_ZONAS, true);
-            return;
-        }
-        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
-        return;
-    }
-
-    if (strncmp(action, "dur_pick:", 9) == 0) {
-        const char* type = action + 9;
-        if (!strcmp(type, "custom")) {
-            if (gState.watering.active || wateringCtrl.isActive()) {
-                showWateringActiveInfo(MenuID::MAIN);
-                return;
-            }
-            bool anySel = false;
-            for (uint8_t i = 0; i < NUM_ZONES; i++) {
-                if (gState.custom_sel[i]) { anySel = true; break; }
-            }
-            if (!anySel) {
-                _screenInfo.setup(TXT_ATTENTION, TXT_SELECT_AT_LEAST, TXT_ONE_ZONE, "", MenuID::CUSTOM_ZONAS);
-                changeScreen(&_screenInfo);
-                return;
-            }
-            _screenDurPick.setup(gState.custom_dur_min > 0 ? gState.custom_dur_min : 5, DurContext::CUSTOM_RUN, 0, MenuID::CUSTOM_ZONAS);
-        } else if (!strcmp(type, "suspend")) {
-            if (gState.mode == AppMode::DESATIVADO) {
-                goMenu(MenuID::PROG);
-                return;
-            }
-            _screenDurPick.setup(SUSPEND_DEFAULT_DAYS, DurContext::SUSPEND, 0, MenuID::PROG);
-        } else if (!strcmp(type, "freq")) {
-            ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-            _screenDurPick.setup(cs.interval_days, DurContext::FREQ_DAYS, 0, _inSetup ? MenuID::SETUP_CUSTOM : MenuID::CFG_CUSTOM);
-        } else if (!strcmp(type, "cycles")) {
-            ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-            _screenDurPick.setup(cs.slot_count, DurContext::NUM_CYCLES, 0, _inSetup ? MenuID::SETUP_CUSTOM : MenuID::CFG_CUSTOM);
         } else {
-            return; // unknown type — don't enter uninitialized screen
+            LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "cfgz");
         }
-        changeScreen(&_screenDurPick);
         return;
-    }
-
-    if (strncmp(action, "date_edit:", 10) == 0) {
+    case ActionKind::TOGGLE_CUSTOM_ZONE:
+        if (action.param < NUM_ZONES) {
+            gState.custom_sel[action.param] = !gState.custom_sel[action.param];
+            goMenu(MenuID::CUSTOM_ZONAS, true);
+        } else {
+            LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "cz");
+        }
+        return;
+    case ActionKind::DUR_PICK:
+        _actDurPick((DurContext)action.param);
+        return;
+    case ActionKind::DATE_EDIT_RTC:
         if (!_inSetup && !rtclock.isPresent() && !rtclock.probe()) {
             LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_NOT_FOUND);
             _screenInfo.setup(TXT_ERR_NO_RTC, TXT_MODULE_NOT, TXT_FOUND, "", MenuID::DEF);
@@ -558,21 +679,16 @@ void UI::dispatchAction(const char* action) {
         _screenDateEdit.setup(MenuID::DEF);
         changeScreen(&_screenDateEdit);
         return;
-    }
-
-    if (strncmp(action, "time_edit:", 10) == 0) {
-        const char* type = action + 10;
-        int ci = 0;
-        if (type[0] == 'c' && parseStrictIndex(type + 1, 0, MAX_SLOTS_PER_MODE - 1, ci)) {
-            _screenTimeEdit.setup(TimeEditContext::CUSTOM_CYCLE, (uint8_t)ci, _inSetup ? MenuID::SETUP_CUSTOM : MenuID::CFG_CUSTOM);
+    case ActionKind::TIME_EDIT_CYCLE:
+        if (action.param < MAX_SLOTS_PER_MODE) {
+            _screenTimeEdit.setup(TimeEditContext::CUSTOM_CYCLE, action.param,
+                                  _inSetup ? MenuID::SETUP_CUSTOM : MenuID::CFG_CUSTOM);
             changeScreen(&_screenTimeEdit);
-            return;
+        } else {
+            LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "time_edit");
         }
-        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
         return;
-    }
-
-    if (!strcmp(action, "toggle_dst")) {
+    case ActionKind::TOGGLE_DST:
         gState.auto_dst = !gState.auto_dst;
         LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_DST_TOGGLED,
               gState.auto_dst ? TXT_SER_ENABLED : TXT_SER_DISABLED);
@@ -583,180 +699,52 @@ void UI::dispatchAction(const char* action) {
         scheduler.onModeChanged(false);
         goMenu(MenuID::DEF_AVANCADO, true);
         return;
-    }
-
-    if (strncmp(action, "bl:", 3) == 0) {
-        char* endp = nullptr;
-        errno = 0;
-        unsigned long ms = strtoul(action + 3, &endp, 10);
-        if (action[3] < '0' || action[3] > '9' || endp == action + 3 ||
-            *endp != '\0' || errno == ERANGE || ms > BACKLIGHT_TIMEOUT_NEVER ||
-            (ms != BACKLIGHT_TIMEOUT_NEVER && (ms < 30000UL || ms > 3600000UL))) {
-            LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
-            return;
-        }
-        if (gState.backlight_timeout_ms == (uint32_t)ms) {
-            _d.displayOn();
-            _d.backlightOn();
-            _lastActivity = millis();
-            goMenu(MenuID::DEF_AVANCADO);
-            return;
-        }
-        gState.backlight_timeout_ms = (uint32_t)ms;
-        if (gState.backlight_timeout_ms == BACKLIGHT_TIMEOUT_NEVER) {
-            LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_BL_NEVER);
-        } else {
-            LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_BL_SEC,
-                  (unsigned long)(gState.backlight_timeout_ms / 1000UL));
-        }
-        flagConfigChanged();
-        _d.displayOn();
-        _d.backlightOn();
-        _lastActivity = millis();
-        goMenu(MenuID::DEF_AVANCADO);
+    case ActionKind::SET_BACKLIGHT:
+        _actBacklight(action.value);
         return;
-    }
-
-    if (!strcmp(action, "stop_now")) {
-        wateringCtrl.stop();                 // no-op if already inactive
+    case ActionKind::STOP_NOW:
+        wateringCtrl.stop(); // no-op if already inactive
         _screenDone.setup(TXT_WATERING_STOPPED, "", MenuID::MAIN);
         changeScreen(&_screenDone);
         return;
-    }
-
-    if (!strcmp(action, "cancel_susp")) {
-        if (!gState.suspended) {
-            goMenu(MenuID::PROG);
-            return;
-        }
-        if (gState.rtc_valid) {
-            const uint32_t cancelEnd = (gState.now.unix <= UNIX_MAX_VALID - 60UL)
-                ? (gState.now.unix + 60UL) : UNIX_MAX_VALID;
-            const uint32_t supUntil = (gState.suspended_until > 0 && gState.suspended_until < cancelEnd)
-                ? gState.suspended_until : cancelEnd;
-            scheduler.markSlotsSuppressedUntil(gState.now.unix, supUntil);
-        }
-        gState.suspended = false;
-        gState.suspended_until = 0;
-        LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_CANCELED);
-        flagConfigChanged();
-        scheduler.refreshNext();
-        _screenDone.setup(TXT_PAUSE_CANCELED, "", MenuID::MAIN);
-        changeScreen(&_screenDone);
+    case ActionKind::CANCEL_SUSP:
+        _actCancelSuspension();
         return;
-    }
-
-    if (!strcmp(action, "horarios")) {
-        char l1[LCD_COLS+1], l2[LCD_COLS+1], l3[LCD_COLS+1];
-
-        snprintf(l1, sizeof(l1), TXT_PROG_MODE, MenuBuilder::modeName((uint8_t)gState.mode));
-
-        if (gState.mode == AppMode::DESATIVADO) {
-            snprintf(l2, sizeof(l2), "%s", TXT_PROG_OFF);
-            l3[0] = '\0';
-
-        } else if (gState.mode == AppMode::PERSONALIZADO) {
-            ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-
-            if (cs.slot_count <= 2) {
-                // Cabe numa linha: "H: 06:00+18:00"
-                char hbuf[32];
-                MenuBuilder::modeHours((uint8_t)gState.mode, hbuf, sizeof(hbuf));
-                snprintf(l2, sizeof(l2), "H: %.17s", hbuf);
-                if (cs.interval_days == 1) {
-                    snprintf(l3, sizeof(l3), "%s", TXT_PROG_EVERY_1_DAY);
-                } else {
-                    snprintf(l3, sizeof(l3), TXT_PROG_EVERY_DAYS, cs.interval_days);
-                }
-            } else {
-                // 3 ou 4 ciclos: dividir em duas linhas de horas
-                // Linha horas A: ciclos 0 a 2
-                snprintf(l2, sizeof(l2), "H:%02d:%02d %02d:%02d %02d:%02d",
-                         (int)(cs.slots[0].hour % 24U), (int)(cs.slots[0].minute % 60U),
-                         (int)(cs.slots[1].hour % 24U), (int)(cs.slots[1].minute % 60U),
-                         (int)(cs.slots[2].hour % 24U), (int)(cs.slots[2].minute % 60U));
-                // Linha horas B: ciclo 3 + frequência (ou só frequência para 3 ciclos)
-                if (cs.slot_count == 4) {
-                    snprintf(l3, sizeof(l3), "  %02d:%02d (%dd)",
-                             (int)(cs.slots[3].hour % 24U), (int)(cs.slots[3].minute % 60U),
-                             cs.interval_days);
-                } else {
-                    if (cs.interval_days == 1) snprintf(l3, sizeof(l3), "%s", TXT_PROG_EVERY_1_DAY);
-                    else snprintf(l3, sizeof(l3), TXT_PROG_EVERY_DAYS, cs.interval_days);
-                }
-
-            }
-
-        } else {
-            // Modos fixos (Intenso, Médio, Fraco): no máximo 3 slots, sempre cabem
-            char hbuf[32];
-            MenuBuilder::modeHours((uint8_t)gState.mode, hbuf, sizeof(hbuf));
-            snprintf(l2, sizeof(l2), "H: %.17s", hbuf);
-            snprintf(l3, sizeof(l3), "%s", TXT_PROG_DAILY);
-        }
-
-        _screenInfo.setup(TXT_CURRENT_SCHED, l1, l2, l3, MenuID::PROG);
+    case ActionKind::SHOW_SCHEDULE:
+        _actShowSchedule();
+        return;
+    case ActionKind::SHOW_FIRMWARE:
+        _screenInfo.setup("FIRMWARE", FW_VERSION, FW_BUILD_DATE, "ESP32", MenuID::DEF_AVANCADO);
         changeScreen(&_screenInfo);
         return;
-    }
-
-    if (strncmp(action, "info:", 5) == 0) {
-        char buf[80];
-        strncpy(buf, action + 5, sizeof(buf) - 1);
-        buf[sizeof(buf)-1] = '\0';
-        char* saveptr = buf;
-        char* t0 = nextToken(&saveptr, '|');
-        char* t1 = nextToken(&saveptr, '|');
-        char* t2 = nextToken(&saveptr, '|');
-        char* t3 = nextToken(&saveptr, '|');
-        char* back = nextToken(&saveptr, '|');
-        if (t0 && t1 && t2 && t3 && back) {
-            _screenInfo.setup(t0, t1, t2, t3, MenuBuilder::parseMenuID(back));
-            changeScreen(&_screenInfo);
-        }
+    case ActionKind::SHOW_HISTORY:
+        _actShowHistory(action.param, action.value);
+        return;
+    case ActionKind::CONFIRM_GENERAL:
+        _screenConfirm.setup(TXT_CONFIRM_GEN_L1, TXT_CONFIRM_GEN_L2, MenuID::MANUAL, "general");
+        changeScreen(&_screenConfirm);
+        return;
+    case ActionKind::CONFIRM_RESET:
+        _screenConfirm.setup(TXT_CONFIRM_RESET_L1, TXT_CONFIRM_RESET_L2, MenuID::DEF_AVANCADO, "reset");
+        changeScreen(&_screenConfirm);
+        return;
+    case ActionKind::CONFIRM_TEST_ALL: {
+        char l2[32];
+        snprintf(l2, sizeof(l2), TXT_CONFIRM_TEST_ALL_L2, (int)ZONE_TEST_DURATION_S);
+        _screenConfirm.setup(TXT_CONFIRM_TEST_ALL_L1, l2, MenuID::TESTES, "test_all");
+        changeScreen(&_screenConfirm);
         return;
     }
-
-    if (strncmp(action, "confirm:", 8) == 0) {
-        char buf[80];
-        strncpy(buf, action + 8, sizeof(buf) - 1);
-        buf[sizeof(buf)-1] = '\0';
-        char* saveptr = buf;
-        char* t1 = nextToken(&saveptr, '|');
-        char* t2 = nextToken(&saveptr, '|');
-        char* back = nextToken(&saveptr, '|');
-        char* tag = nextToken(&saveptr, '|');
-        if (t1 && t2 && back && tag) {
-            _screenConfirm.setup(t1, t2, MenuBuilder::parseMenuID(back), tag);
-            changeScreen(&_screenConfirm);
-        }
+    case ActionKind::CONFIRM_TEST_ZONE:
+        _actConfirmTestZone(action.param);
         return;
-    }
-
-    if (!strcmp(action, "setup_advance")) {
+    case ActionKind::SETUP_ADVANCE:
         advanceSetup();
         return;
-    }
-
-    if (!strcmp(action, "setup_back")) {
-        if (_setupStep == SetupStep::MODE_SELECT) {
-            _setupStep = SetupStep::DATE_TIME;
-            _screenDateEdit.setup(MenuID::MAIN);
-            changeScreen(&_screenDateEdit);
-        } else if (_setupStep == SetupStep::ZONE_CONFIG) {
-            if (gState.mode == AppMode::PERSONALIZADO) {
-                _setupStep = SetupStep::CUSTOM_CONFIG;
-                goMenu(MenuID::SETUP_CUSTOM);
-            } else {
-                _setupStep = SetupStep::MODE_SELECT;
-                goMenu(MenuID::SETUP_MODE);
-            }
-        } else if (_setupStep == SetupStep::CUSTOM_CONFIG) {
-            _setupStep = SetupStep::MODE_SELECT;
-            goMenu(MenuID::SETUP_MODE);
-        }
+    case ActionKind::SETUP_BACK:
+        _actSetupBack();
         return;
     }
 
-    LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
+    LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "unknown");
 }

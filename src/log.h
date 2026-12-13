@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "AppState.h"
-#include "i18n.h"
+#include "i18n_serial.h"
 
 // ── Niveis de log ─────────────────────────────────────────
 // Definir LOG_LEVEL em config.h (ou build flags) para filtrar em compile-time.

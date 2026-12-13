@@ -41,6 +41,13 @@ public:
     // When afterUtc > 0, resolves the October ambiguous repeated hour relative to afterUtc.
     static DateTime localToUtc(const DateTime& localDt, uint32_t afterUtc = 0);
 
+    // Populate a SystemTime snapshot from local calendar fields and UTC unix timestamp.
+    static SystemTime toSystemTime(const DateTime& localDt, uint32_t utcUnix);
+
+    // Local calendar day number (days since 1970-01-01).
+    static uint32_t localDay1970(uint16_t year, uint8_t month, uint8_t day);
+    static uint32_t localDay1970(const DateTime& localDt);
+
     // Recompute gState.now local calendar/clock fields from gState.now.unix (e.g. after auto_dst changes).
     void refreshLocalTime();
 
@@ -90,6 +97,13 @@ private:
     bool _ensureRtcDriver();
     DateTime _readRtc(bool& ok, bool& lostPower);
     DateTime _adjustAndVerify(const DateTime& utcDt, bool& ok);
+    void _commitUtcTime(const DateTime& utcDt, uint32_t nowMs,
+                        bool clearBatteryLow, bool checkDrift, uint32_t driftRefUnix);
+    static DateTime _resolveRamUtc(const SystemTime& st);
+    DateTime _restoreHardwareFromRam(const SystemTime& st, bool& ok);
+    void _pollHotplug(uint32_t nowMs);
+    void _pollActiveRtc(uint32_t nowMs);
+    void _handleReadError(uint32_t nowMs, const DateTime& badDt);
 
     static void _copyToState(const DateTime& dt);
     static bool _isEU_DST(const DateTime& dt);

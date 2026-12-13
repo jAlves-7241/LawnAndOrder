@@ -514,7 +514,7 @@ static void test_terminal_real_ui_integration_set_time_import_and_clear_history(
     TEST_ASSERT_EQUAL_PTR(&ui.getScreenIdle(), ui._currentScreen);
 
     // 3. set_time over Serial live-refreshes open real ScreenDateEdit and ScreenTimeEdit
-    ui.dispatchAction("date_edit:rtc");
+    ui.dispatchAction(MenuAction::dateEditRtc());
     TEST_ASSERT_EQUAL_PTR(&ui.getScreenDateEdit(), ui._currentScreen);
     Serial.reset();
     Serial.feedInput("set_time 2026-07-20 14:35:00\r\n");

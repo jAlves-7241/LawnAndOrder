@@ -12,8 +12,9 @@ static_assert(RELAY_ON != RELAY_OFF, "RELAY_ON and RELAY_OFF must be opposite lo
 static_assert(sizeof(ZONE1_NAME) <= 8 && sizeof(ZONE2_NAME) <= 8 &&
               sizeof(ZONE3_NAME) <= 8 && sizeof(ZONE4_NAME) <= 8,
               "Zone default names must be <= 7 chars to fit 20x4 LCD menus without truncation");
-static_assert(ZONE1_DUR <= 20 && ZONE2_DUR <= 20 && ZONE3_DUR <= 20 && ZONE4_DUR <= 20,
-              "Default zone durations must be <= 20 min");
+static_assert(ZONE1_DUR <= ZONE_MAX_DUR_MIN && ZONE2_DUR <= ZONE_MAX_DUR_MIN &&
+              ZONE3_DUR <= ZONE_MAX_DUR_MIN && ZONE4_DUR <= ZONE_MAX_DUR_MIN,
+              "Default zone durations must be <= ZONE_MAX_DUR_MIN");
 static_assert(SCHED_INTENSO_SLOT0_H < 24 && SCHED_INTENSO_SLOT0_M < 60 &&
               SCHED_INTENSO_SLOT1_H < 24 && SCHED_INTENSO_SLOT1_M < 60 &&
               SCHED_INTENSO_SLOT2_H < 24 && SCHED_INTENSO_SLOT2_M < 60 &&
@@ -24,8 +25,8 @@ static_assert(SCHED_INTENSO_SLOT0_H < 24 && SCHED_INTENSO_SLOT0_M < 60 &&
               "Default schedule slot times must be valid HH:MM (0..23, 0..59)");
 static_assert(SCHED_CUSTOM_SLOTS >= 1 && SCHED_CUSTOM_SLOTS <= MAX_SLOTS_PER_MODE,
               "SCHED_CUSTOM_SLOTS must be within 1..MAX_SLOTS_PER_MODE");
-static_assert(SCHED_CUSTOM_INTERVAL >= 1 && SCHED_CUSTOM_INTERVAL <= 14,
-              "SCHED_CUSTOM_INTERVAL must be within 1..14 days");
+static_assert(SCHED_CUSTOM_INTERVAL >= 1 && SCHED_CUSTOM_INTERVAL <= CUSTOM_INTERVAL_MAX_DAYS,
+              "SCHED_CUSTOM_INTERVAL must be within 1..CUSTOM_INTERVAL_MAX_DAYS days");
 static_assert(TIMEZONE_OFFSET >= -12 && TIMEZONE_OFFSET <= 14,
               "TIMEZONE_OFFSET must be within -12..+14 hours");
 
@@ -120,17 +121,27 @@ uint8_t daysInMonth(uint16_t year, uint8_t month) {
     return kDays[month - 1];
 }
 
-uint16_t computeMinCustomSpacing() {
+uint16_t computeMinCustomSpacing(const uint8_t durs[NUM_ZONES], const bool enabled[NUM_ZONES]) {
     uint16_t total = 0;
     uint8_t enCount = 0;
     for (int z = 0; z < NUM_ZONES; z++) {
-        if (gState.zones[z].enabled && gState.zones[z].duration_min > 0) {
-            total += gState.zones[z].duration_min;
+        if (enabled[z] && durs[z] > 0) {
+            total += durs[z];
             enCount++;
         }
     }
-    if (enCount > 1) total += (uint16_t)(enCount - 1);
-    return (total > 0) ? total : 1;
+    if (enCount > 1) total += (uint16_t)(enCount - 1U);
+    return (total > 0) ? total : 1U;
+}
+
+uint16_t computeMinCustomSpacing() {
+    uint8_t durs[NUM_ZONES];
+    bool enabled[NUM_ZONES];
+    for (int z = 0; z < NUM_ZONES; z++) {
+        durs[z] = gState.zones[z].duration_min;
+        enabled[z] = gState.zones[z].enabled;
+    }
+    return computeMinCustomSpacing(durs, enabled);
 }
 
 void sortCustomSlots(ModeSchedule& sched) {
@@ -204,13 +215,13 @@ void initAppState() {
     gState.mode            = AppMode::DESATIVADO;
     gState.suspended       = false;
     gState.suspended_until = 0;
-    gState.custom_ref_day  = 0xFFFFFFFFUL; // sentinel: "not yet set" - Scheduler will initialise on first use
+    gState.custom_ref_day  = CUSTOM_REF_DAY_UNSET; // sentinel: "not yet set" - Scheduler will initialise on first use
     // next_hour/next_min are computed by Scheduler after RTC is ready.
     // Set a visible placeholder so the IDLE screen is never blank.
     gState.next_hour = SCHED_MEDIO_SLOT0_H;
     gState.next_min  = SCHED_MEDIO_SLOT0_M;
 
-    gState.backlight_timeout_ms = 120000UL;  // default: 2 minutes
+    gState.backlight_timeout_ms = BACKLIGHT_TIMEOUT_DEFAULT_MS;  // default: 2 minutes
     gState.auto_dst = AUTO_DST_DEFAULT;
     gState.setup_done = false;
 

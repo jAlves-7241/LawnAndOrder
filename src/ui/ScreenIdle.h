@@ -5,16 +5,7 @@
 
 class ScreenIdle : public UIScreen {
 public:
-    ScreenIdle() : _lastWateringActive(false), _lastIsWaiting(false), _lastProgress(255),
-                   _lastYear(0), _lastMonth(0), _lastDay(0), _lastHour(255), _lastMinute(255),
-                   _lastSuspended(false), _lastMode(AppMode::MEDIO),
-                   _lastNextH(0xFF), _lastNextM(0xFF),
-                   _lastZoneIdx(0xFF), _lastRtcValid(false), _lastRtcPresent(false),
-                   _lastBatteryLow(false), _lastHistReady(false), _lastHistCount(0xFFFF),
-                   _lastHistRev(0),
-                   _lastHasEnabledZones(false), _lastSkippedSlot(false),
-                   _lastSkippedHour(0xFF), _lastSkippedMin(0xFF),
-                   _lastNvsSaveErr(false) {}
+    ScreenIdle() = default;
 
     void onEnter(UI& ui) override;
     void handleRotation(UI& ui, int8_t dir) override;
@@ -24,31 +15,38 @@ public:
 
 private:
     UNIT_TEST_FRIEND
-    bool _lastWateringActive;
-    bool _lastIsWaiting;
-    uint8_t _lastProgress;
-    uint16_t _lastYear;
-    uint8_t _lastMonth;
-    uint8_t _lastDay;
-    uint8_t _lastHour;
-    uint8_t _lastMinute;
-    bool _lastSuspended;
-    AppMode _lastMode;
-    uint8_t _lastNextH;
-    uint8_t _lastNextM;
-    uint8_t _lastZoneIdx;
-    bool _lastRtcValid;
-    bool _lastRtcPresent;
-    bool _lastBatteryLow;
-    bool _lastHistReady;
-    uint16_t _lastHistCount;
-    uint32_t _lastHistRev;
-    bool _lastHasEnabledZones;
-    bool _lastSkippedSlot;
-    uint8_t _lastSkippedHour;
-    uint8_t _lastSkippedMin;
-    bool _lastNvsSaveErr;
-    
-    // Renders the entire screen
+    struct IdleSnapshot {
+        bool     wateringActive  = false;
+        bool     isWaiting       = false;
+        uint8_t  progress        = 0;
+        uint8_t  zoneIdx         = 0;
+        uint16_t year            = 0;
+        uint8_t  month           = 0;
+        uint8_t  day             = 0;
+        uint8_t  hour            = 0;
+        uint8_t  minute          = 0;
+        bool     suspended       = false;
+        AppMode  mode            = AppMode::DESATIVADO;
+        uint8_t  nextH           = 0;
+        uint8_t  nextM           = 0;
+        bool     rtcValid        = false;
+        bool     rtcPresent      = false;
+        bool     batteryLow      = false;
+        bool     histReady       = false;
+        uint16_t histCount       = 0;
+        uint32_t histRev         = 0;
+        bool     hasEnabledZones = false;
+        bool     skippedSlot     = false;
+        uint8_t  skippedHour     = 0;
+        uint8_t  skippedMin      = 0;
+        bool     nvsSaveErr      = false;
+
+        bool operator==(const IdleSnapshot& o) const;
+    };
+
+    IdleSnapshot _last;
+    bool _hasSnapshot = false;
+
+    static IdleSnapshot _captureSnapshot();
     void fullRender(UI& ui);
 };

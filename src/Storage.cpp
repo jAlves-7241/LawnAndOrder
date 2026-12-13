@@ -1,4 +1,4 @@
-#include "i18n.h"
+#include "i18n_serial.h"
 #include "Storage.h"
 #include <Preferences.h>
 #include <stddef.h>
@@ -111,7 +111,8 @@ static bool _validateImportBlob(const AppConfigBlob& blob) {
         return false;
     }
     if (blob.backlight_timeout_ms != BACKLIGHT_TIMEOUT_NEVER &&
-        (blob.backlight_timeout_ms < 30000UL || blob.backlight_timeout_ms > 3600000UL)) {
+        (blob.backlight_timeout_ms < BACKLIGHT_TIMEOUT_MIN_MS ||
+         blob.backlight_timeout_ms > BACKLIGHT_TIMEOUT_MAX_MS)) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_BACKLIGHT);
         return false;
     }
@@ -120,18 +121,18 @@ static bool _validateImportBlob(const AppConfigBlob& blob) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_SUSP_END);
         return false;
     }
-    if (blob.custom_ref_day != 0xFFFFFFFFUL && blob.custom_ref_day > CUSTOM_REF_DAY_MAX) {
+    if (blob.custom_ref_day != CUSTOM_REF_DAY_UNSET && blob.custom_ref_day > CUSTOM_REF_DAY_MAX) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_REF_DAY);
         return false;
     }
     for (int i = 0; i < NUM_ZONES; i++) {
-        if (blob.zones[i].duration_min > 20 ||
+        if (blob.zones[i].duration_min > ZONE_MAX_DUR_MIN ||
             (blob.zones[i].enabled && blob.zones[i].duration_min == 0)) {
             LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_ZONE_DUR);
             return false;
         }
     }
-    if (blob.custom_interval_days == 0 || blob.custom_interval_days > 14) {
+    if (blob.custom_interval_days == 0 || blob.custom_interval_days > CUSTOM_INTERVAL_MAX_DAYS) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_INTERVAL);
         return false;
     }
@@ -168,6 +169,118 @@ bool Storage::_migratePrevVersionBlob(const uint8_t* raw, size_t len, AppConfigB
     return false;
 }
 
+bool Storage::_validateConfigBlob(const AppConfigBlob& b, ConfigLoadResult& err) {
+    if (b.version != NVS_VERSION) {
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_VER_MISMATCH,
+              (unsigned)b.version, (unsigned)NVS_VERSION);
+        err = ConfigLoadResult::VERSION_MISMATCH;
+        return false;
+    }
+    if (!_blobHasValidBooleans(b)) {
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_BOOL_INV);
+        err = ConfigLoadResult::CORRUPT;
+        return false;
+    }
+    uint16_t expectedCrc = _crc16(reinterpret_cast<const uint8_t*>(&b),
+                                  offsetof(AppConfigBlob, crc16));
+    if (b.crc16 != expectedCrc) {
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CRC_FAIL, TXT_LOG_NVS_PART_CFG);
+        err = ConfigLoadResult::CORRUPT;
+        return false;
+    }
+    return true;
+}
+
+bool Storage::_readEnvelopedConfigSlot(const char* key, AppConfigBlob& outBlob,
+                                       uint32_t& outSeq, bool& outEnveloped,
+                                       ConfigLoadResult& outErr, bool* outMigrated) {
+    AppConfigSlot slot = {};
+    if (prefs.getBytes(key, &slot, sizeof(slot)) != sizeof(slot)) {
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_SIZE_MISMATCH);
+        outErr = ConfigLoadResult::CORRUPT;
+        return false;
+    }
+    if (slot.magic != CFG_SLOT_MAGIC) {
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CRC_FAIL, TXT_LOG_NVS_PART_CFG);
+        outErr = ConfigLoadResult::CORRUPT;
+        return false;
+    }
+    uint16_t expectedSlotCrc = _crc16(reinterpret_cast<const uint8_t*>(&slot),
+                                      offsetof(AppConfigSlot, slot_crc16));
+    if (slot.slot_crc16 != expectedSlotCrc) {
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CRC_FAIL, TXT_LOG_NVS_PART_CFG);
+        outErr = ConfigLoadResult::CORRUPT;
+        return false;
+    }
+    if (slot.seq == 0) {
+        outErr = ConfigLoadResult::CORRUPT;
+        return false;
+    }
+    if (slot.version != NVS_VERSION) {
+        if (slot.version == (uint8_t)(NVS_VERSION - 1U) &&
+            _migratePrevVersionBlob(reinterpret_cast<const uint8_t*>(&slot.blob),
+                                    sizeof(slot.blob), outBlob) &&
+            _validateConfigBlob(outBlob, outErr)) {
+            outSeq = slot.seq;
+            outEnveloped = true;
+            outErr = ConfigLoadResult::OK;
+            if (outMigrated) *outMigrated = true;
+            return true;
+        }
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_VER_MISMATCH,
+              (unsigned)slot.version, (unsigned)NVS_VERSION);
+        outErr = ConfigLoadResult::VERSION_MISMATCH;
+        return false;
+    }
+    if (!_validateConfigBlob(slot.blob, outErr)) {
+        return false;
+    }
+    outBlob = slot.blob;
+    outSeq = slot.seq;
+    outEnveloped = true;
+    outErr = ConfigLoadResult::OK;
+    return true;
+}
+
+bool Storage::_tryMigrateRawConfigSlot(const char* key, size_t storedLen,
+                                       AppConfigBlob& outBlob, uint32_t& outSeq,
+                                       bool& outEnveloped, ConfigLoadResult& outErr,
+                                       bool* outMigrated) {
+    if (storedLen > 128U) return false;
+    uint8_t rawBuf[128];
+    if (prefs.getBytes(key, rawBuf, storedLen) != storedLen) return false;
+
+    const size_t kEnvelopeHeader = offsetof(AppConfigSlot, blob);
+    const size_t kEnvelopeOverhead = kEnvelopeHeader + sizeof(uint16_t);
+    if (storedLen > kEnvelopeOverhead &&
+        rawBuf[0] == CFG_SLOT_MAGIC &&
+        rawBuf[1] == (uint8_t)(NVS_VERSION - 1U)) {
+        uint16_t storedSlotCrc = 0;
+        memcpy(&storedSlotCrc, rawBuf + storedLen - sizeof(uint16_t), sizeof(storedSlotCrc));
+        uint32_t seq = 0;
+        memcpy(&seq, rawBuf + offsetof(AppConfigSlot, seq), sizeof(seq));
+        if (seq != 0 &&
+            storedSlotCrc == _crc16(rawBuf, storedLen - sizeof(uint16_t)) &&
+            _migratePrevVersionBlob(rawBuf + kEnvelopeHeader,
+                                    storedLen - kEnvelopeOverhead, outBlob) &&
+            _validateConfigBlob(outBlob, outErr)) {
+            outSeq = seq;
+            outEnveloped = true;
+            outErr = ConfigLoadResult::OK;
+            if (outMigrated) *outMigrated = true;
+            return true;
+        }
+    } else if (_migratePrevVersionBlob(rawBuf, storedLen, outBlob) &&
+               _validateConfigBlob(outBlob, outErr)) {
+        outSeq = 0;
+        outEnveloped = false;
+        outErr = ConfigLoadResult::OK;
+        if (outMigrated) *outMigrated = true;
+        return true;
+    }
+    return false;
+}
+
 bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
                               uint32_t& outSeq, bool& outEnveloped,
                               ConfigLoadResult& outErr, bool* outMigrated) {
@@ -184,75 +297,8 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
         return false;
     }
 
-    auto validateBlob = [&](const AppConfigBlob& b, ConfigLoadResult& err) -> bool {
-        if (b.version != NVS_VERSION) {
-            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_VER_MISMATCH,
-                  (unsigned)b.version, (unsigned)NVS_VERSION);
-            err = ConfigLoadResult::VERSION_MISMATCH;
-            return false;
-        }
-        if (!_blobHasValidBooleans(b)) {
-            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_BOOL_INV);
-            err = ConfigLoadResult::CORRUPT;
-            return false;
-        }
-        uint16_t expectedCrc = _crc16(reinterpret_cast<const uint8_t*>(&b),
-                                      offsetof(AppConfigBlob, crc16));
-        if (b.crc16 != expectedCrc) {
-            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CRC_FAIL, TXT_LOG_NVS_PART_CFG);
-            err = ConfigLoadResult::CORRUPT;
-            return false;
-        }
-        return true;
-    };
-
     if (storedLen == sizeof(AppConfigSlot)) {
-        AppConfigSlot slot = {};
-        if (prefs.getBytes(key, &slot, sizeof(slot)) != sizeof(slot)) {
-            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_SIZE_MISMATCH);
-            outErr = ConfigLoadResult::CORRUPT;
-            return false;
-        }
-        if (slot.magic != CFG_SLOT_MAGIC) {
-            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CRC_FAIL, TXT_LOG_NVS_PART_CFG);
-            outErr = ConfigLoadResult::CORRUPT;
-            return false;
-        }
-        uint16_t expectedSlotCrc = _crc16(reinterpret_cast<const uint8_t*>(&slot),
-                                          offsetof(AppConfigSlot, slot_crc16));
-        if (slot.slot_crc16 != expectedSlotCrc) {
-            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_CRC_FAIL, TXT_LOG_NVS_PART_CFG);
-            outErr = ConfigLoadResult::CORRUPT;
-            return false;
-        }
-        if (slot.seq == 0) {
-            outErr = ConfigLoadResult::CORRUPT;
-            return false;
-        }
-        if (slot.version != NVS_VERSION) {
-            if (slot.version == (uint8_t)(NVS_VERSION - 1U) &&
-                _migratePrevVersionBlob(reinterpret_cast<const uint8_t*>(&slot.blob),
-                                        sizeof(slot.blob), outBlob) &&
-                validateBlob(outBlob, outErr)) {
-                outSeq = slot.seq;
-                outEnveloped = true;
-                outErr = ConfigLoadResult::OK;
-                if (outMigrated) *outMigrated = true;
-                return true;
-            }
-            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_VER_MISMATCH,
-                  (unsigned)slot.version, (unsigned)NVS_VERSION);
-            outErr = ConfigLoadResult::VERSION_MISMATCH;
-            return false;
-        }
-        if (!validateBlob(slot.blob, outErr)) {
-            return false;
-        }
-        outBlob = slot.blob;
-        outSeq = slot.seq;
-        outEnveloped = true;
-        outErr = ConfigLoadResult::OK;
-        return true;
+        return _readEnvelopedConfigSlot(key, outBlob, outSeq, outEnveloped, outErr, outMigrated);
     }
 
     ConfigLoadResult directErr = ConfigLoadResult::EMPTY;
@@ -266,14 +312,14 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
         if (blob.version == (uint8_t)(NVS_VERSION - 1U) &&
             _migratePrevVersionBlob(reinterpret_cast<const uint8_t*>(&blob),
                                     sizeof(blob), outBlob) &&
-            validateBlob(outBlob, outErr)) {
+            _validateConfigBlob(outBlob, outErr)) {
             outSeq = 0;
             outEnveloped = false;
             outErr = ConfigLoadResult::OK;
             if (outMigrated) *outMigrated = true;
             return true;
         }
-        if (validateBlob(blob, directErr)) {
+        if (_validateConfigBlob(blob, directErr)) {
             outBlob = blob;
             outSeq = 0;
             outEnveloped = false;
@@ -285,38 +331,8 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
     }
 
     // Attempt N-1 migration for future schema size changes before failing size check
-    if (storedLen <= 128U) {
-        uint8_t rawBuf[128];
-        if (prefs.getBytes(key, rawBuf, storedLen) == storedLen) {
-            const size_t kEnvelopeHeader = offsetof(AppConfigSlot, blob);
-            const size_t kEnvelopeOverhead = kEnvelopeHeader + sizeof(uint16_t);
-            if (storedLen > kEnvelopeOverhead &&
-                rawBuf[0] == CFG_SLOT_MAGIC &&
-                rawBuf[1] == (uint8_t)(NVS_VERSION - 1U)) {
-                uint16_t storedSlotCrc = 0;
-                memcpy(&storedSlotCrc, rawBuf + storedLen - sizeof(uint16_t), sizeof(storedSlotCrc));
-                uint32_t seq = 0;
-                memcpy(&seq, rawBuf + offsetof(AppConfigSlot, seq), sizeof(seq));
-                if (seq != 0 &&
-                    storedSlotCrc == _crc16(rawBuf, storedLen - sizeof(uint16_t)) &&
-                    _migratePrevVersionBlob(rawBuf + kEnvelopeHeader,
-                                            storedLen - kEnvelopeOverhead, outBlob) &&
-                    validateBlob(outBlob, outErr)) {
-                    outSeq = seq;
-                    outEnveloped = true;
-                    outErr = ConfigLoadResult::OK;
-                    if (outMigrated) *outMigrated = true;
-                    return true;
-                }
-            } else if (_migratePrevVersionBlob(rawBuf, storedLen, outBlob) &&
-                       validateBlob(outBlob, outErr)) {
-                outSeq = 0;
-                outEnveloped = false;
-                outErr = ConfigLoadResult::OK;
-                if (outMigrated) *outMigrated = true;
-                return true;
-            }
-        }
+    if (_tryMigrateRawConfigSlot(key, storedLen, outBlob, outSeq, outEnveloped, outErr, outMigrated)) {
+        return true;
     }
 
     if (directErr != ConfigLoadResult::EMPTY) {
@@ -326,6 +342,26 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
     LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_SIZE_MISMATCH);
     outErr = ConfigLoadResult::CORRUPT;
     return false;
+}
+
+static uint8_t _pickPreferredSlot(bool okA, bool okB, bool envA, bool envB,
+                                  uint32_t seqA, uint32_t seqB) {
+    if (okA && okB) {
+        if (envA != envB) return envB ? 1 : 0;
+        return ((int32_t)(seqB - seqA) > 0) ? 1 : 0;
+    }
+    return okA ? 0 : 1;
+}
+
+static uint32_t _maxValidSlotSeq(uint8_t primaryIdx, const bool slotOk[2],
+                                 const uint32_t slotSeq[2]) {
+    uint32_t maxSeq = slotSeq[primaryIdx];
+    const uint8_t other = (uint8_t)(1U - primaryIdx);
+    if (slotOk[other] && slotSeq[other] != 0 &&
+        (maxSeq == 0 || (int32_t)(slotSeq[other] - maxSeq) > 0)) {
+        maxSeq = slotSeq[other];
+    }
+    return maxSeq;
 }
 
 // ─────────────────────────────────────────────────────────
@@ -372,18 +408,7 @@ bool Storage::load() {
     }
 
     // Choose order: newer sequence first (wrap-safe signed delta); enveloped preferred over legacy
-    uint8_t firstIdx = 0;
-    if (okA && okB) {
-        if (envA != envB) {
-            firstIdx = envB ? 1 : 0;
-        } else if ((int32_t)(seqB - seqA) > 0) {
-            firstIdx = 1;
-        } else {
-            firstIdx = 0;
-        }
-    } else {
-        firstIdx = okA ? 0 : 1;
-    }
+    const uint8_t firstIdx = _pickPreferredSlot(okA, okB, envA, envB, seqA, seqB);
 
     const bool slotOk[2] = { okA, okB };
     const uint32_t slotSeq[2] = { seqA, seqB };
@@ -416,13 +441,7 @@ bool Storage::load() {
     }
 
     _activeSlot = chosen;
-    uint32_t maxSeq = slotSeq[chosen];
-    const uint8_t otherSlot = (uint8_t)(1U - chosen);
-    if (slotOk[otherSlot] && slotSeq[otherSlot] != 0 &&
-        (maxSeq == 0 || (int32_t)(slotSeq[otherSlot] - maxSeq) > 0)) {
-        maxSeq = slotSeq[otherSlot];
-    }
-    _configSeq = maxSeq;
+    _configSeq = _maxValidSlotSeq(chosen, slotOk, slotSeq);
     const bool slotMigrated = migA || migB;
     _backupSeeded = (okA && okB && envA && envB && !usedBackup && !slotMigrated);
     _lastLoadResult = ConfigLoadResult::OK;
@@ -445,10 +464,7 @@ bool Storage::load() {
 }
 
 uint32_t Storage::_retryBackoffMs(uint8_t attempts) {
-    if (attempts == 0) return 5000UL;    // 5 s
-    if (attempts == 1) return 30000UL;   // 30 s
-    if (attempts == 2) return 300000UL;  // 5 min
-    return 1800000UL;                    // 30 min cap
+    return nvsRetryBackoffMs(attempts);
 }
 
 // ─────────────────────────────────────────────────────────
@@ -571,29 +587,11 @@ void Storage::_seedSlotMetadata() {
     const bool okB = _readConfigSlot(KEY_CFG_B, blobB, seqB, envB, errB);
     if (!okA && !okB) return;
 
-    uint8_t bestIdx = 0;
-    if (okA && okB) {
-        if (envA != envB) {
-            bestIdx = envB ? 1 : 0;
-        } else if ((int32_t)(seqB - seqA) > 0) {
-            bestIdx = 1;
-        } else {
-            bestIdx = 0;
-        }
-    } else {
-        bestIdx = okA ? 0 : 1;
-    }
-
+    const uint8_t bestIdx = _pickPreferredSlot(okA, okB, envA, envB, seqA, seqB);
     const bool slotOk[2] = { okA, okB };
     const uint32_t slotSeq[2] = { seqA, seqB };
-    uint32_t maxSeq = slotSeq[bestIdx];
-    const uint8_t other = (uint8_t)(1U - bestIdx);
-    if (slotOk[other] && slotSeq[other] != 0 &&
-        (maxSeq == 0 || (int32_t)(slotSeq[other] - maxSeq) > 0)) {
-        maxSeq = slotSeq[other];
-    }
     _activeSlot = bestIdx;
-    _configSeq = maxSeq;
+    _configSeq = _maxValidSlotSeq(bestIdx, slotOk, slotSeq);
     _backupSeeded = false;
 }
 
@@ -609,89 +607,46 @@ bool Storage::tryReopen() {
 }
 
 void Storage::update() {
-    uint32_t nowMs = millis();
-    if (!_ready) {
-        // Retry opening NVS namespace on backoff if a save or trigger write is pending.
-        // Never persist sched_tr while a config save is still pending (_savePending).
-        bool triedSave = false;
-        bool triedTriggers = false;
-        if (_savePending && (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
-            triedSave = true;
-            _lastSaveRetryMs = nowMs;
-            if (tryReopen()) {
-                if (!_saveInternal(true)) {
-                    if (_saveRetryAttempts < 255) _saveRetryAttempts++;
-                } else if (_triggersSavePending) {
-                    triedTriggers = true;
-                    _lastTriggersRetryMs = millis();
-                    if (!_saveLastTriggersInternal(true) && _triggersRetryAttempts < 255) {
-                        _triggersRetryAttempts++;
-                    }
-                }
-            } else if (_saveRetryAttempts < 255) {
-                _saveRetryAttempts++;
-            }
+    // Retry pending config saves and deferred trigger writes with exponential backoff.
+    // Never persist sched_tr while a config save is still pending (_savePending).
+    auto tryPendingSave = [&](uint32_t nowMs) -> bool {
+        if (!_savePending || (nowMs - _lastSaveRetryMs) < _retryBackoffMs(_saveRetryAttempts)) {
+            return false;
         }
-        if (!_ready && !_savePending && _triggersSavePending &&
-            (nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
-            triedTriggers = true;
-            _lastTriggersRetryMs = nowMs;
-            if (tryReopen()) {
-                if (!_saveLastTriggersInternal(true)) {
-                    if (_triggersRetryAttempts < 255) _triggersRetryAttempts++;
-                }
-            } else if (_triggersRetryAttempts < 255) {
-                _triggersRetryAttempts++;
-            }
-        }
-        if (!_ready) return;
-        // Refresh nowMs after blocking prefs.begin()/putBytes() and avoid re-running the
-        // branch just attempted (preventing uint32_t underflow when _last*RetryMs > old nowMs).
-        nowMs = millis();
-        if (!triedSave && _savePending &&
-            (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
-            _lastSaveRetryMs = nowMs;
-            if (!_saveInternal(true)) {
-                if (_saveRetryAttempts < 255) _saveRetryAttempts++;
-            } else if (!triedTriggers && _triggersSavePending) {
-                triedTriggers = true;
-                _lastTriggersRetryMs = millis();
-                if (!_saveLastTriggersInternal(true) && _triggersRetryAttempts < 255) {
-                    _triggersRetryAttempts++;
-                }
-            }
-        }
-        if (!triedTriggers && !_savePending && _triggersSavePending &&
-            (nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
-            _lastTriggersRetryMs = nowMs;
-            if (!_saveLastTriggersInternal(true)) {
-                if (_triggersRetryAttempts < 255) _triggersRetryAttempts++;
-            }
-        }
-        return;
-    }
-    bool saveJustSucceeded = false;
-    if (_savePending && (nowMs - _lastSaveRetryMs) >= _retryBackoffMs(_saveRetryAttempts)) {
         _lastSaveRetryMs = nowMs;
+        if (!_ready && !tryReopen()) {
+            if (_saveRetryAttempts < 255) _saveRetryAttempts++;
+            return false;
+        }
         if (_saveInternal(true)) {
-            saveJustSucceeded = true;
-        } else if (_saveRetryAttempts < 255) {
-            _saveRetryAttempts++;
+            return true;
         }
-    }
-    if (!_savePending && _triggersSavePending) {
-        if (saveJustSucceeded) {
-            _lastTriggersRetryMs = millis();
-            if (!_saveLastTriggersInternal(true) && _triggersRetryAttempts < 255) {
-                _triggersRetryAttempts++;
-            }
-        } else if ((nowMs - _lastTriggersRetryMs) >= _retryBackoffMs(_triggersRetryAttempts)) {
-            _lastTriggersRetryMs = nowMs;
-            if (!_saveLastTriggersInternal(true) && _triggersRetryAttempts < 255) {
-                _triggersRetryAttempts++;
-            }
+        if (_saveRetryAttempts < 255) _saveRetryAttempts++;
+        return false;
+    };
+
+    auto tryPendingTriggers = [&](uint32_t nowMs, bool forceImmediate) {
+        if (_savePending || !_triggersSavePending) return;
+        if (!forceImmediate &&
+            (nowMs - _lastTriggersRetryMs) < _retryBackoffMs(_triggersRetryAttempts)) {
+            return;
         }
-    }
+        _lastTriggersRetryMs = forceImmediate ? millis() : nowMs;
+        if (!_ready && !tryReopen()) {
+            if (_triggersRetryAttempts < 255) _triggersRetryAttempts++;
+            return;
+        }
+        if (!_saveLastTriggersInternal(true) && _triggersRetryAttempts < 255) {
+            _triggersRetryAttempts++;
+        }
+    };
+
+    if (!_savePending && !_triggersSavePending) return;
+
+    const uint32_t nowMs = millis();
+    const bool saveJustSucceeded = tryPendingSave(nowMs);
+    const uint32_t trigNowMs = saveJustSucceeded ? nowMs : millis();
+    tryPendingTriggers(trigNowMs, saveJustSucceeded);
 }
 
 void Storage::flushPendingTriggers() {
@@ -1181,7 +1136,7 @@ bool Storage::importConfigHex(const char* hexIn, uint32_t (*resolveLocalDayFn)()
     // unset custom_ref_day commit in a single NVS config save ahead of sched_tr.
     if (resolveLocalDayFn && gState.setup_done &&
         gState.mode == AppMode::PERSONALIZADO &&
-        gState.custom_ref_day == 0xFFFFFFFFUL && gState.rtc_valid) {
+        gState.custom_ref_day == CUSTOM_REF_DAY_UNSET && gState.rtc_valid) {
         const ModeSchedule& cs = MODE_SCHEDULES[customMode];
         if (cs.day_pattern == DayPattern::EVERY_X_DAYS && cs.slot_count > 0) {
             const uint32_t anchorDay = resolveLocalDayFn();
@@ -1250,23 +1205,16 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
     // (avoids keeping a second full AppState copy on ESP32's 8 KB loopTask stack).
     uint8_t zoneDur[NUM_ZONES];
     bool zoneEn[NUM_ZONES];
-    uint16_t totalMin = 0;
-    uint8_t enCount = 0;
     for (int i = 0; i < NUM_ZONES; i++) {
         zoneEn[i] = !!blob.zones[i].enabled;
-        zoneDur[i] = (blob.zones[i].duration_min <= 20) ? blob.zones[i].duration_min : 8;
+        zoneDur[i] = (blob.zones[i].duration_min <= ZONE_MAX_DUR_MIN) ? blob.zones[i].duration_min : 8;
         if (zoneDur[i] == 0) zoneEn[i] = false;
-        if (zoneEn[i] && zoneDur[i] > 0) {
-            totalMin += zoneDur[i];
-            enCount++;
-        }
     }
-    if (enCount > 1) totalMin += (uint16_t)(enCount - 1U);
-    const uint16_t minSpacing = (totalMin > 0) ? totalMin : 1U;
+    const uint16_t minSpacing = computeMinCustomSpacing(zoneDur, zoneEn);
 
     ModeSchedule candCs = MODE_SCHEDULES[customMode];
     candCs.interval_days = blob.custom_interval_days;
-    if (candCs.interval_days == 0 || candCs.interval_days > 14) candCs.interval_days = 1;
+    if (candCs.interval_days == 0 || candCs.interval_days > CUSTOM_INTERVAL_MAX_DAYS) candCs.interval_days = 1;
     candCs.slot_count = blob.custom_slot_count;
     if (candCs.slot_count == 0 || candCs.slot_count > MAX_SLOTS_PER_MODE) candCs.slot_count = 1;
     for (int i = 0; i < MAX_SLOTS_PER_MODE; i++) {
@@ -1286,8 +1234,9 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
 
     gState.mode = (AppMode)blob.mode;
     if (blob.backlight_timeout_ms != BACKLIGHT_TIMEOUT_NEVER &&
-        (blob.backlight_timeout_ms < 30000UL || blob.backlight_timeout_ms > 3600000UL)) {
-        gState.backlight_timeout_ms = 120000UL; // Fallback para 2 minutos
+        (blob.backlight_timeout_ms < BACKLIGHT_TIMEOUT_MIN_MS ||
+         blob.backlight_timeout_ms > BACKLIGHT_TIMEOUT_MAX_MS)) {
+        gState.backlight_timeout_ms = BACKLIGHT_TIMEOUT_DEFAULT_MS; // Fallback para 2 minutos
     } else {
         gState.backlight_timeout_ms = blob.backlight_timeout_ms;
     }
@@ -1298,8 +1247,8 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
     } else {
         gState.suspended_until = blob.suspended_until;
     }
-    gState.custom_ref_day = (blob.custom_ref_day != 0xFFFFFFFFUL && blob.custom_ref_day > CUSTOM_REF_DAY_MAX)
-                            ? 0xFFFFFFFFUL : blob.custom_ref_day;
+    gState.custom_ref_day = (blob.custom_ref_day != CUSTOM_REF_DAY_UNSET && blob.custom_ref_day > CUSTOM_REF_DAY_MAX)
+                            ? CUSTOM_REF_DAY_UNSET : blob.custom_ref_day;
     gState.auto_dst = !!blob.auto_dst;
     gState.setup_done = !!blob.setup_done;
     if (gState.mode == AppMode::DESATIVADO) {

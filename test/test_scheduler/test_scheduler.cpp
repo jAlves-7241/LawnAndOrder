@@ -292,16 +292,16 @@ static void test_scheduler_dst_fallback_duplicate_block(void) {
     gState.now = { 2026, 10, 25, 8, 0, 0, 0, t1 };
     scheduler._lastMin = 0xFF;
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     // If autumn DST causes hour 8 to repeat 1 hour later (unix + 3600),
     // update() should detect (t.unix - _lastTriggerUnix[0]) < 7200 and block auto-start
     gState.now = { 2026, 10, 25, 8, 0, 1, 0, (uint32_t)(t1 + 3600UL) };
     scheduler._lastMin = 0xFF;
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_on_watering_done_advances_slot(void) {
@@ -370,7 +370,7 @@ static void test_scheduler_last_triggers_persist_across_reboot(void) {
     scheduler.begin();
     scheduler._lastMin = 0xFF;
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     // Simulate reboot 1 hour later during DST fall-back repeated hour
@@ -379,7 +379,7 @@ static void test_scheduler_last_triggers_persist_across_reboot(void) {
     gState.now = { 2026, 10, 25, SCHED_MEDIO_SLOT0_H, SCHED_MEDIO_SLOT0_M, 0, 0, (uint32_t)(t1 + 3600UL) };
     scheduler._lastMin = 0xFF;
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_clock_set_clears_last_triggers(void) {
@@ -392,7 +392,7 @@ static void test_scheduler_clock_set_clears_last_triggers(void) {
     scheduler.begin();
     scheduler._lastMin = 0xFF;
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     // Explicit manual clock rewind (via rtclock.set) increments manualRevision and re-arms slot
@@ -400,7 +400,7 @@ static void test_scheduler_clock_set_clears_last_triggers(void) {
     scheduler.update(); // observes manualRevision change -> clearLastTriggers()
     rtclock.set(2026, 6, 15, SCHED_MEDIO_SLOT0_H, SCHED_MEDIO_SLOT0_M, 0);
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_recovery_max_age_2h(void) {
@@ -476,7 +476,7 @@ static void test_scheduler_catchup_boot_within_grace_window(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 }
 
@@ -486,7 +486,7 @@ static void test_scheduler_catchup_blocked_by_persisted_trigger_on_reboot(void) 
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     // Reboot again at 08:20 local -> _lastTriggerUnix[0] prevents duplicate catch-up
@@ -494,7 +494,7 @@ static void test_scheduler_catchup_blocked_by_persisted_trigger_on_reboot(void) 
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_catchup_skipped_past_grace_window(void) {
@@ -504,7 +504,7 @@ static void test_scheduler_catchup_skipped_past_grace_window(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_catchup_suppressed_by_manual_clock_set(void) {
@@ -514,7 +514,7 @@ static void test_scheduler_catchup_suppressed_by_manual_clock_set(void) {
     scheduler.begin();
     rtclock.set(2026, 6, 15, 8, 10, 0);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_catchup_midnight_wrap(void) {
@@ -529,7 +529,7 @@ static void test_scheduler_catchup_midnight_wrap(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 }
 
@@ -548,11 +548,11 @@ static void test_scheduler_catchup_dst_spring_forward_skipped_slot(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     setSchedulerTestUtcNow(DateTime(2026, 3, 29, 1, 0, 0).unixtime());
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 }
 
@@ -563,13 +563,13 @@ static void test_scheduler_catchup_exact_1800s_boundary(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     setSchedulerTestLocalNow(2026, 6, 15, 8, 30, 0);
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 }
 
@@ -580,10 +580,10 @@ static void test_scheduler_catchup_continuous_wall_jump_within_window(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
     setSchedulerTestLocalNow(2026, 6, 15, 8, 1, 1);
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 }
 
@@ -596,7 +596,7 @@ static void test_scheduler_catchup_suppressed_on_clock_set_and_mode_change(void)
     scheduler.update();
     rtclock.set(2026, 6, 15, 8, 10, 1);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     // onModeChanged() cancels pending catch-up
     setSchedulerTestLocalNow(2026, 6, 15, 8, 10, 0);
@@ -605,7 +605,7 @@ static void test_scheduler_catchup_suppressed_on_clock_set_and_mode_change(void)
     scheduler.onModeChanged(false);
     setSchedulerTestLocalNow(2026, 6, 15, 8, 11, 1);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_catchup_guards_invalid_rtc_active_recovery_and_retry_abort(void) {
@@ -616,7 +616,7 @@ static void test_scheduler_catchup_guards_invalid_rtc_active_recovery_and_retry_
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     // Active recovery at begin() suppresses _catchUpPending
     gState.rtc_valid = true;
@@ -627,7 +627,7 @@ static void test_scheduler_catchup_guards_invalid_rtc_active_recovery_and_retry_
     wateringCtrl.stop();
     setSchedulerTestLocalNow(2026, 6, 15, 8, 16, 0);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     // MAX_RECOVERY_RETRIES aborting AUTO stays blocked by _lastTriggerUnix
     scheduler.clearLastTriggers();
@@ -635,21 +635,21 @@ static void test_scheduler_catchup_guards_invalid_rtc_active_recovery_and_retry_
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     for (int r = 1; r <= MAX_RECOVERY_RETRIES; r++) {
         setSchedulerTestLocalNow(2026, 6, 15, 8, (uint8_t)(r * 5), 0);
         wateringCtrl = WateringController();
         wateringCtrl.begin();
-        TEST_ASSERT_TRUE(wateringCtrl._active);
+        TEST_ASSERT_TRUE(wateringCtrl.isActive());
     }
     setSchedulerTestLocalNow(2026, 6, 15, 8, 20, 0);
     wateringCtrl = WateringController();
     wateringCtrl.begin();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_catchup_suppressed_after_suspension_expiry(void) {
@@ -667,10 +667,10 @@ static void test_scheduler_catchup_suppressed_after_suspension_expiry(void) {
     setSchedulerTestLocalNow(2026, 6, 15, 8, 10, 2);
     scheduler.update();
     TEST_ASSERT_FALSE(gState.suspended);
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
     setSchedulerTestLocalNow(2026, 6, 15, 8, 11, 3);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_catchup_dst_fallback_boundary_and_second_pass_block(void) {
@@ -689,20 +689,20 @@ static void test_scheduler_catchup_dst_fallback_boundary_and_second_pass_block(v
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     setSchedulerTestUtcNow(DateTime(2026, 10, 25, 0, 45, 0).unixtime());
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     setSchedulerTestUtcNow(DateTime(2026, 10, 25, 1, 15, 0).unixtime());
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_catchup_dst_spring_forward_bounds_and_pre_transition_guard(void) {
@@ -721,7 +721,7 @@ static void test_scheduler_catchup_dst_spring_forward_bounds_and_pre_transition_
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     scheduler.clearLastTriggers();
@@ -729,7 +729,7 @@ static void test_scheduler_catchup_dst_spring_forward_bounds_and_pre_transition_
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     scheduler.clearLastTriggers();
     const DateTime preSpring45Local = RTClock::utcToLocal(DateTime(2026, 3, 29, 0, 45, 0));
@@ -738,13 +738,13 @@ static void test_scheduler_catchup_dst_spring_forward_bounds_and_pre_transition_
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
     setSchedulerTestUtcNow(DateTime(2026, 3, 29, 0, 59, 59).unixtime());
     scheduler.update();
     setSchedulerTestUtcNow(DateTime(2026, 3, 29, 1, 0, 0).unixtime());
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_catchup_dow_mask_midnight_wrap(void) {
@@ -762,7 +762,7 @@ static void test_scheduler_catchup_dow_mask_midnight_wrap(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     scheduler.clearLastTriggers();
@@ -771,7 +771,7 @@ static void test_scheduler_catchup_dow_mask_midnight_wrap(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
 static void test_scheduler_catchup_every_x_days_midnight_wrap(void) {
@@ -791,7 +791,7 @@ static void test_scheduler_catchup_every_x_days_midnight_wrap(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_UINT32(activeDay, gState.custom_ref_day);
     wateringCtrl.stop();
 
@@ -800,7 +800,7 @@ static void test_scheduler_catchup_every_x_days_midnight_wrap(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_UINT32(activeDay, gState.custom_ref_day);
 
     gState.custom_ref_day = 0xFFFFFFFFUL;
@@ -823,7 +823,7 @@ static void test_scheduler_catchup_dense_slots_newest_and_overlap_guard(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     // Slot 1 (08:20, newest missed) fires at now (08:25), while older missed slot 0 (08:00)
     // is stamped at its own slot UTC so a subsequent reboot cannot double-water.
     TEST_ASSERT_EQUAL_UINT32(RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime(),
@@ -840,14 +840,14 @@ static void test_scheduler_catchup_dense_slots_newest_and_overlap_guard(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     scheduler.clearLastTriggers();
     setSchedulerTestLocalNow(2026, 6, 15, 8, 14, 0); // 08:14:00 + 901s < 08:30:00 -> allowed
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 }
 
@@ -868,7 +868,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     const uint32_t trig0 = scheduler._lastTriggerUnix[0];
     TEST_ASSERT_TRUE(trig0 > 0UL);
     wateringCtrl.stop();
@@ -880,7 +880,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
     TEST_ASSERT_EQUAL_UINT8(8, gState.now.hour);
     TEST_ASSERT_EQUAL_UINT8(11, gState.now.min);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_UINT32(trig0, scheduler._lastTriggerUnix[0]);
 
     // 2. Transient I2C glitch + hotplug OSF restore during October DST fall-back preserves sched_tr
@@ -900,7 +900,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
     scheduler.begin();
     scheduler.clearLastTriggers();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     const uint32_t dstTrig = scheduler._lastTriggerUnix[0];
     TEST_ASSERT_EQUAL_UINT32(DateTime(2026, 10, 25, 0, 15, 0).unixtime(), dstTrig);
     wateringCtrl.stop();
@@ -920,7 +920,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
     TEST_ASSERT_EQUAL_UINT8(fallSlot15Local.hour(), gState.now.hour);
     TEST_ASSERT_EQUAL_UINT8(fallSlot15Local.minute(), gState.now.min);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     // 3. Cold-boot with absent RTC followed by hotplug must preserve persisted NVS sched_tr before catch-up
     gState.mode = AppMode::MEDIO;
@@ -942,7 +942,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
     rtclock.update();
     TEST_ASSERT_TRUE(gState.rtc_valid);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_UINT32(savedTr[0], scheduler._lastTriggerUnix[0]);
 }
 
@@ -972,7 +972,7 @@ static void test_scheduler_spring_forward_next_unix_no_zones_and_same_min_jump(v
     scheduler.clearLastTriggers();
     setSchedulerTestLocalNow(2026, 6, 15, 8, 0, 0);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._lastTriggerUnix[0]);
     uint32_t persisted[MAX_SLOTS_PER_MODE] = { 99, 99, 99, 99 };
     storage.loadLastTriggers(persisted, MAX_SLOTS_PER_MODE);
@@ -988,12 +988,12 @@ static void test_scheduler_spring_forward_next_unix_no_zones_and_same_min_jump(v
     scheduler = Scheduler();
     scheduler.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     // Jump exactly +60 min (same min=0, same sec=15) via rtclock.set()
     rtclock.set(2026, 6, 15, 8, 0, 15);
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     // 4. Mid-run I2C recovery via rtclock.begin() jumping exactly +60 min (19:00:15 -> 20:00:15, same min)
@@ -1001,12 +1001,12 @@ static void test_scheduler_spring_forward_next_unix_no_zones_and_same_min_jump(v
     rtclock._rtc.adjust(RTClock::localToUtc(DateTime(2026, 6, 15, 19, 0, 15)));
     rtclock.begin();
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
     const uint32_t savedTrig = scheduler._lastTriggerUnix[0];
     rtclock._rtc.adjust(RTClock::localToUtc(DateTime(2026, 6, 15, 20, 0, 15)));
     rtclock.begin();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_UINT32(savedTrig, scheduler._lastTriggerUnix[0]);
     wateringCtrl.stop();
 }
@@ -1025,20 +1025,20 @@ static void test_scheduler_setup_guard_dst_fallback_next_and_start_bounds(void) 
     scheduler.begin();
     TEST_ASSERT_FALSE(scheduler._catchUpPending);
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     // Even inside the 30-min catch-up window, setup_done == false must not fire
     setSchedulerTestLocalNow(2026, 6, 15, 8, 10, 0);
     scheduler._catchUpPending = true;
     scheduler.update();
-    TEST_ASSERT_FALSE(wateringCtrl._active);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
     // Once setup completes and onModeChanged() runs, subsequent exact-minute slots fire normally
     gState.setup_done = true;
     scheduler.onModeChanged(false);
     setSchedulerTestLocalNow(2026, 6, 15, 20, 0, 0);
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     // 2. computeNext() skips already-triggered October DST fall-back slot during the repeated hour,
@@ -1056,7 +1056,7 @@ static void test_scheduler_setup_guard_dst_fallback_next_and_start_bounds(void) 
     scheduler.begin();
     scheduler.clearLastTriggers();
     scheduler.update();
-    TEST_ASSERT_TRUE(wateringCtrl._active);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     // After fall-back to 01:05 UTC, 2nd pass at 01:30 UTC will be blocked -> next must advance to next day
@@ -1666,7 +1666,7 @@ static void test_scheduler_refresh_next_before_dst_spring_forward_preserves_catc
     scheduler = Scheduler();
     storage.clear();
     scheduler.begin();
-    TEST_ASSERT_TRUE(scheduler.refreshNext()); // e.g. cancel_susp or mode edit at 00:59:30
+    TEST_ASSERT_TRUE(scheduler.refreshNext()); // e.g. CANCEL_SUSP or mode edit at 00:59:30
 
     // Roll over across spring-forward to 01:00:00 UTC (local jumps +1h, skipping skipH:30)
     setUtcNow(DateTime(2026, 3, 29, 1, 0, 0).unixtime());
@@ -2026,7 +2026,7 @@ static void test_scheduler_compute_next_custom_1day_dup_skip_cycle_expired_and_c
     // Sub-second MANUAL start while _collisionCatchUpPending is true must convert it to skipped
     TEST_ASSERT_TRUE(wateringCtrl.startCustom(sel, 5));
     scheduler._handleSlotCollision(1, 8, 20, t820);
-    wateringCtrl._active = false;
+    wateringCtrl._phase = WateringController::Phase::IDLE;
     gState.watering.active = false;
     TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
     const DateTime t821Loc = RTClock::utcToLocal(DateTime(t820 + 61UL));
@@ -2228,7 +2228,7 @@ static void test_scheduler_p2_direct_fire_stamps_catchup_post_susp_hotplug_midni
     TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
 
     // End CUSTOM at 08:08 (only 17 min until 08:25, < 20 min cycle -> catch-up overlap-denied)
-    wateringCtrl._active = false;
+    wateringCtrl._phase = WateringController::Phase::IDLE;
     gState.watering.active = false;
     const uint32_t t808 = t800 + 8UL * 60UL;
     const DateTime t808Loc = RTClock::utcToLocal(DateTime(t808));
@@ -2297,7 +2297,7 @@ static void test_scheduler_dst_fallback_long_custom_collision_preserves_pass2_an
 
     // CUSTOM finishes naturally 35 min later (00:40 UTC) -> Pass 1 catch-up expired (>30 min),
     // abandoned slot must NOT stamp _lastTriggerUnix[0] and kill Pass 2!
-    wateringCtrl._active = false;
+    wateringCtrl._phase = WateringController::Phase::IDLE;
     gState.watering.active = false;
     setUtcNow(pass1End35Utc.unixtime() + 1UL);
     scheduler.update();
