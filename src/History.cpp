@@ -164,21 +164,19 @@ void History::_closeRotationFiles() {
     _rotLineOverflow = false;
 }
 
-void History::_resetExportState(bool resumeLogs) {
+void History::_resetExportState() {
     if (_exportFile) _exportFile.close();
     _exportState = ExportState::IDLE;
     _exportChunkLen = 0;
     _exportChunkPos = 0;
     _exportReadErr = false;
     _exportLineOverflow = false;
-    if (resumeLogs) {
-        _log_suspended = false;
-        _log_suppressed_total = 0;
-        _log_suppressed_warn_err = 0;
-    }
+    _log_suspended = false;
+    _log_suppressed_total = 0;
+    _log_suppressed_warn_err = 0;
 }
 
-void History::_clearRamCache(bool bumpRevision) {
+void History::_clearRamCache() {
     _lineCount = 0;
     _cacheCount = 0;
     _rotCorruptLines = 0;
@@ -187,7 +185,7 @@ void History::_clearRamCache(bool bumpRevision) {
     _defHead = 0;
     _defTail = 0;
     _rotPendingLine[0] = '\0';
-    if (bumpRevision) _revision++;
+    _revision++;
     for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
 }
 
@@ -205,11 +203,11 @@ bool History::_formatAndRemount(bool persistNvs, bool* outWiped, bool resetCache
         _lastMountRetryMs = millis();
         if (resetCacheOnFail) {
             _mountRetryAttempts = 0;
-            _clearRamCache(true);
+            _clearRamCache();
         }
         if (formatted) {
             if (outWiped) *outWiped = true;
-            if (!resetCacheOnFail) _clearRamCache(true);
+            if (!resetCacheOnFail) _clearRamCache();
             if (persistNvs) {
                 _clearPendingResetFlag();
                 storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, 0);
@@ -397,7 +395,7 @@ void History::_loadOrRebuildIndex() {
 // ─────────────────────────────────────────────────────────
 bool History::begin(bool formatOnFail) {
     _closeRotationFiles();
-    _resetExportState(true);
+    _resetExportState();
     _rotPendingLine[0] = '\0';
     _rotCorruptLines = 0;
     _defHead = 0;
@@ -546,7 +544,7 @@ bool History::clear(bool forceFormat, bool persistNvs, bool* outWiped) {
     }
 
     if (_exportState != ExportState::IDLE) {
-        _resetExportState(true);
+        _resetExportState();
     }
 
     if (!_ready) {
@@ -595,7 +593,7 @@ bool History::clear(bool forceFormat, bool persistNvs, bool* outWiped) {
     }
 
     if (outWiped) *outWiped = true;
-    _clearRamCache(true);
+    _clearRamCache();
     if (persistNvs) {
         if (!_clearPendingResetFlag()) {
             // Keep History offline while the pending-wipe marker stays in NVS so newly
@@ -1582,7 +1580,7 @@ void History::update() {
     if (_exportState == ExportState::SENDING || _exportState == ExportState::FOOTER) {
         if (Serial.availableForWrite() < 64) {
             if ((uint32_t)(millis() - _exportLastProgressMs) >= EXPORT_STALL_TIMEOUT_MS) {
-                _resetExportState(true);
+                _resetExportState();
                 LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_EXPORT_TIMEOUT);
                 _drainOneDeferred();
             }

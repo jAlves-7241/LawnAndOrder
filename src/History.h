@@ -116,8 +116,8 @@ private:
                                         uint8_t keepLastCount = 0) const;
     void        _mergePendingIntoRotation(uint16_t& pendingWritten);
     void        _closeRotationFiles();
-    void        _resetExportState(bool resumeLogs);
-    void        _clearRamCache(bool bumpRevision);
+    void        _resetExportState();
+    void        _clearRamCache();
     bool        _formatAndRemount(bool persistNvs, bool* outWiped, bool resetCacheOnFail);
     bool        _handlePendingWipeOnBoot();
     bool        _mountLittleFs(bool formatOnFail);

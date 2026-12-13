@@ -420,10 +420,11 @@ void UI::_actGo(const char* target) {
     }
 }
 
-void UI::_actSelectMode(const char* arg, const char* fullAction) {
+void UI::_actSelectMode(const char* action) {
+    const char* arg = action + 4;
     int m = 0;
     if (!parseStrictIndex(arg, 0, (int)AppMode::_COUNT - 1, m)) {
-        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, fullAction);
+        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
         return;
     }
     const AppMode newMode = (AppMode)m;
@@ -509,7 +510,8 @@ void UI::_actDurPick(const char* type) {
     changeScreen(&_screenDurPick);
 }
 
-void UI::_actBacklight(const char* arg, const char* fullAction) {
+void UI::_actBacklight(const char* action) {
+    const char* arg = action + 3;
     char* endp = nullptr;
     errno = 0;
     unsigned long ms = strtoul(arg, &endp, 10);
@@ -517,7 +519,7 @@ void UI::_actBacklight(const char* arg, const char* fullAction) {
         *endp != '\0' || errno == ERANGE || ms > BACKLIGHT_TIMEOUT_NEVER ||
         (ms != BACKLIGHT_TIMEOUT_NEVER &&
          (ms < BACKLIGHT_TIMEOUT_MIN_MS || ms > BACKLIGHT_TIMEOUT_MAX_MS))) {
-        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, fullAction);
+        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, action);
         return;
     }
     if (gState.backlight_timeout_ms != (uint32_t)ms) {
@@ -665,7 +667,7 @@ void UI::dispatchAction(const char* action) {
         return;
     }
     if (strncmp(action, "sel:", 4) == 0) {
-        _actSelectMode(action + 4, action);
+        _actSelectMode(action);
         return;
     }
     if (strncmp(action, "cfgz:", 5) == 0) {
@@ -727,7 +729,7 @@ void UI::dispatchAction(const char* action) {
         return;
     }
     if (strncmp(action, "bl:", 3) == 0) {
-        _actBacklight(action + 3, action);
+        _actBacklight(action);
         return;
     }
     if (!strcmp(action, "stop_now")) {

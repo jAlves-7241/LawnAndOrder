@@ -93,9 +93,9 @@ private:
     void _startSetup();
     bool _confirmFactoryReset();
     void _actGo(const char* target);
-    void _actSelectMode(const char* arg, const char* fullAction);
+    void _actSelectMode(const char* action);
     void _actDurPick(const char* type);
-    void _actBacklight(const char* arg, const char* fullAction);
+    void _actBacklight(const char* action);
     void _actCancelSuspension();
     void _actShowSchedule();
     void _actInfo(const char* payload);
