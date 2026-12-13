@@ -68,6 +68,11 @@ private:
                         WaterTrigger trigger);
     bool _buildQueue(const bool zones[NUM_ZONES], uint32_t dur_ms,
                      WaterTrigger trigger);
+    void _tryRecoverInterruptedCycle();
+    void _stepInterZoneWait(uint32_t nowMs);
+    void _stepRelayDeadTime(uint32_t nowMs);
+    void _stepActiveZone(uint32_t nowMs);
+    void _completeActiveZone(uint32_t effectiveDurationMs, bool capExceeded);
     uint32_t _maxZoneMs() const;
     uint32_t _effectiveZoneDurationMs() const;
     void _startNextZone();

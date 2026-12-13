@@ -95,6 +95,11 @@ private:
                           uint8_t& outIdx, uint8_t& outHour, uint8_t& outMin);
     void _handleSlotCollision(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix);
     bool _tryCatchUp(const SystemTime& t, bool allowExactSecond = false);
+    bool _syncClockRevisions();
+    bool _handleSuspensionExpiry(const SystemTime& t);
+    bool _checkMinuteSlotTrigger(const SystemTime& t, const ModeSchedule& sched);
+    void _handlePendingCatchUp(const SystemTime& t, const ModeSchedule& sched);
+    void _handleCollisionCatchUp(const SystemTime& t);
     void _ensureTriggersLoaded();
     void _stampElapsedWindowSlots(uint32_t nowUnix, uint8_t excludeSlotIdx);
     void _stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix);

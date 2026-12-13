@@ -86,6 +86,13 @@ private:
     static void _padRow(char (&out)[LCD_COLS + 1], const char* text);
     bool _flushRow(uint8_t row);
     void _stageRow(uint8_t row, const char* text);
+    void _stageAllRows(const char* const rows[LCD_ROWS], int startRow = 0);
+    bool _ensureInitAndBacklight(bool& wroteAny);
+    bool _flushFrameRows(const char* const rows[LCD_ROWS], bool fullRowWritten[LCD_ROWS],
+                         bool& wroteAny, int& failedRow);
+    bool _flushPeriodicRefresh(const bool fullRowWritten[LCD_ROWS], bool& wroteAny);
+    void _handleFrameError();
+    void _resetFaultState();
     bool _writeRow(uint8_t row, const char* text, bool* wroteFull = nullptr, bool* didI2c = nullptr);
     void _invalidateShadow();  // force full redraw on next setRows()
 };

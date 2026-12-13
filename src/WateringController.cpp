@@ -33,10 +33,103 @@ WateringController::WateringController()
 }
 
 uint32_t WateringController::_clearRetryBackoffMs(uint8_t attempts) {
-    if (attempts == 0) return 5000UL;    // 5 s
-    if (attempts == 1) return 30000UL;   // 30 s
-    if (attempts == 2) return 300000UL;  // 5 min
-    return 1800000UL;                    // 30 min cap
+    return nvsRetryBackoffMs(attempts);
+}
+
+static bool _validateRecoveryState(const RecoveryState& rs) {
+    const bool validTrigger = (rs.trigger == WaterTrigger::AUTO ||
+                               rs.trigger == WaterTrigger::MANUAL ||
+                               rs.trigger == WaterTrigger::CUSTOM);
+    if (rs.queueLen == 0 || rs.queueLen > NUM_ZONES ||
+        rs.queuePos >= rs.queueLen || !validTrigger) {
+        LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_STATE_INV);
+        return false;
+    }
+    uint8_t seenZonesMask = 0;
+    for (uint8_t i = 0; i < rs.queueLen; i++) {
+        uint8_t z = rs.queue[i].zone_idx;
+        uint32_t durMs = rs.queue[i].duration_ms;
+        if (z >= NUM_ZONES || (seenZonesMask & (1U << z)) != 0 ||
+            durMs < 60000UL || durMs > (uint32_t)ZONE_MAX_DUR_MIN * 60000UL) {
+            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_ZONE_INV);
+            return false;
+        }
+        seenZonesMask |= (uint8_t)(1U << z);
+    }
+    for (uint8_t z = 0; z < NUM_ZONES; z++) {
+        if (rs.zone_dur_min[z] > ZONE_MAX_DUR_MIN) {
+            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_DUR_INV);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool _isSubsumedByLatestHistory(const RecoveryState& rec) {
+    if (rec.trigger == WaterTrigger::TEST) return false;
+    if (rec.start_unix_time < UNIX_MIN_VALID || rec.start_unix_time > UNIX_MAX_VALID) return false;
+    DateTime startDT = RTClock::utcToLocal(DateTime(rec.start_unix_time));
+    if (startDT.year() < DATE_YEAR_MIN || startDT.year() > DATE_YEAR_MAX) return false;
+    HistoryEntry last = {};
+    if (history.readLast(1, &last) != 1) return false;
+    if (last.year != startDT.year() ||
+        last.month != startDT.month() ||
+        last.day != startDT.day() ||
+        last.hour != startDT.hour() ||
+        last.min != startDT.minute() ||
+        last.trigger != rec.trigger) {
+        return false;
+    }
+    for (uint8_t z = 0; z < NUM_ZONES; z++) {
+        if (last.zone_dur[z] < rec.zone_dur_min[z]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool _hasRecordedZoneDur(const RecoveryState& rec) {
+    for (uint8_t z = 0; z < NUM_ZONES; z++) {
+        if (rec.zone_dur_min[z] > 0) return true;
+    }
+    return false;
+}
+
+static void _recordPartialRecovery(const RecoveryState& rec) {
+    // rec.start_unix_time was persisted only while _cycleStartValid == true;
+    // preserve genuine pre-blackout watering minutes even if RTC failed on reboot.
+    if (rec.trigger == WaterTrigger::TEST) return;
+    if (rec.start_unix_time < UNIX_MIN_VALID || rec.start_unix_time > UNIX_MAX_VALID) return;
+    if (!_hasRecordedZoneDur(rec)) return;
+    DateTime startDT = RTClock::utcToLocal(DateTime(rec.start_unix_time));
+    if (startDT.year() < DATE_YEAR_MIN || startDT.year() > DATE_YEAR_MAX) return;
+    if (_isSubsumedByLatestHistory(rec)) return;
+
+    HistoryEntry entry = {};
+    entry.year    = startDT.year();
+    entry.month   = startDT.month();
+    entry.day     = startDT.day();
+    entry.hour    = startDT.hour();
+    entry.min     = startDT.minute();
+    entry.trigger = rec.trigger;
+    memcpy(entry.zone_dur, rec.zone_dur_min, sizeof(entry.zone_dur));
+    history.record(entry, false);
+}
+
+static uint32_t _computeRemainingRecoverySec(const RecoveryState& rs) {
+    uint64_t remaining_ms = 0;
+    const uint8_t remainingZones = (uint8_t)(rs.queueLen - rs.queuePos);
+    for (uint8_t i = rs.queuePos; i < rs.queueLen; i++) {
+        remaining_ms += (uint64_t)rs.queue[i].duration_ms;
+    }
+    if (remainingZones > 0) {
+        const uint8_t waits = (uint8_t)((remainingZones - 1U) + (rs.queuePos > 0 ? 1U : 0U));
+        remaining_ms += (uint64_t)waits * (uint64_t)ZONE_WAIT_DELAY_MS;
+        remaining_ms += (uint64_t)remainingZones * (uint64_t)RELAY_DEADTIME_MS;
+    }
+    uint32_t remaining_sec = (uint32_t)((remaining_ms + 999ULL) / 1000ULL);
+    const uint32_t max_cycle_sec = (uint32_t)NUM_ZONES * (uint32_t)ZONE_MAX_DUR_MIN * 60UL;
+    return (remaining_sec > max_cycle_sec) ? max_cycle_sec : remaining_sec;
 }
 
 void WateringController::begin() {
@@ -68,190 +161,95 @@ void WateringController::begin() {
     _cycleStart = {};
     _syncState();
 
-    // Tentar resgatar ciclo interrompido por blackout
+    _tryRecoverInterruptedCycle();
+}
+
+void WateringController::_tryRecoverInterruptedCycle() {
     RecoveryState rs;
-    if (storage.loadRecoveryState(rs) && rs.active) {
-        const bool validTrigger = (rs.trigger == WaterTrigger::AUTO ||
-                                   rs.trigger == WaterTrigger::MANUAL ||
-                                   rs.trigger == WaterTrigger::CUSTOM);
-        if (rs.queueLen == 0 || rs.queueLen > NUM_ZONES ||
-            rs.queuePos >= rs.queueLen || !validTrigger) {
-            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_STATE_INV);
-            _clearRecoveryState();
-            return;
+    if (!storage.loadRecoveryState(rs) || !rs.active) {
+        return;
+    }
+    if (!_validateRecoveryState(rs)) {
+        _clearRecoveryState();
+        return;
+    }
+
+    // If a completed/stopped cycle already reached history but its NVS recovery clear failed
+    // before reboot, do not re-energize valves or append a duplicate history entry.
+    // For MANUAL/CUSTOM require at least one recorded minute so a back-to-back manual run
+    // started in the same calendar minute is not falsely suppressed.
+    if ((rs.trigger == WaterTrigger::AUTO || _hasRecordedZoneDur(rs)) &&
+        _isSubsumedByLatestHistory(rs)) {
+        _clearRecoveryState();
+        return;
+    }
+
+    if (rs.retry_count >= MAX_RECOVERY_RETRIES) {
+        LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_MAX_RETRY, (unsigned)rs.retry_count);
+        if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
+            gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
+            scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL);
         }
-        uint8_t seenZonesMask = 0;
-        for (uint8_t i = 0; i < rs.queueLen; i++) {
-            uint8_t z = rs.queue[i].zone_idx;
-            uint32_t durMs = rs.queue[i].duration_ms;
-            if (z >= NUM_ZONES || (seenZonesMask & (1U << z)) != 0 ||
-                durMs < 60000UL || durMs > (uint32_t)ZONE_MAX_DUR_MIN * 60000UL) {
-                LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_ZONE_INV);
-                _clearRecoveryState();
+        _recordPartialRecovery(rs);
+        _clearRecoveryState();
+        return;
+    }
+
+    LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_INT_FOUND_INFO,
+          serialTriggerName(rs.trigger),
+          (unsigned)rs.queue[rs.queuePos].zone_idx + 1U);
+    if (!gState.rtc_valid) {
+        LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_RTC_INVALID_RESUME);
+    } else if (storage.configLoadFailed() || !gState.setup_done) {
+        LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_CFG);
+    } else if (gState.suspended && rs.trigger == WaterTrigger::AUTO) {
+        LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_SUSP);
+    } else if (gState.mode == AppMode::DESATIVADO && rs.trigger == WaterTrigger::AUTO) {
+        LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_DISABLED);
+    } else if (rs.start_unix_time >= UNIX_MIN_VALID && rs.start_unix_time <= UNIX_MAX_VALID) {
+        const uint32_t remaining_sec = _computeRemainingRecoverySec(rs);
+        if (!scheduler.isCycleExpired(rs.start_unix_time, gState.now, remaining_sec)) {
+            // Persistir incremento de tentativas ANTES de energizar reles (evita loop de brownout)
+            rs.retry_count++;
+            if (storage.saveRecoveryState(rs)) {
+                _recoveryRetryCount = rs.retry_count;
+                _active = true;
+                _cycleStartValid = true;
+                _runTrigger = rs.trigger;
+                _queueLen = rs.queueLen;
+                for (uint8_t i = 0; i < _queueLen; i++) {
+                    _queue[i].zone_idx = rs.queue[i].zone_idx;
+                    _queue[i].duration_ms = rs.queue[i].duration_ms;
+                }
+                _queuePos = rs.queuePos;
+                memcpy(_zoneDurMin, rs.zone_dur_min, sizeof(_zoneDurMin));
+
+                DateTime utcDT(rs.start_unix_time);
+                _cycleStart = RTClock::toSystemTime(RTClock::utcToLocal(utcDT), utcDT.unixtime());
+
+                _zoneIdx = _queue[_queuePos].zone_idx;
+                LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_RESUME_ZONE,
+                      (unsigned)_zoneIdx + 1U,
+                      (_zoneIdx < NUM_ZONES) ? gState.zones[_zoneIdx].name : "-");
+                if (_queuePos > 0) {
+                    _isWaiting = true;
+                    _waitStartMs = millis();
+                    _syncState();
+                } else {
+                    _startNextZone();
+                }
                 return;
             }
-            seenZonesMask |= (uint8_t)(1U << z);
-        }
-        for (uint8_t z = 0; z < NUM_ZONES; z++) {
-            if (rs.zone_dur_min[z] > ZONE_MAX_DUR_MIN) {
-                LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_DUR_INV);
-                _clearRecoveryState();
-                return;
-            }
-        }
-
-        auto isSubsumedByLatestHistory = [](const RecoveryState& rec) -> bool {
-            if (rec.trigger == WaterTrigger::TEST) return false;
-            if (rec.start_unix_time < UNIX_MIN_VALID || rec.start_unix_time > UNIX_MAX_VALID) return false;
-            DateTime startDT = RTClock::utcToLocal(DateTime(rec.start_unix_time));
-            if (startDT.year() < DATE_YEAR_MIN || startDT.year() > DATE_YEAR_MAX) return false;
-            HistoryEntry last = {};
-            if (history.readLast(1, &last) != 1) return false;
-            if (last.year != startDT.year() ||
-                last.month != startDT.month() ||
-                last.day != startDT.day() ||
-                last.hour != startDT.hour() ||
-                last.min != startDT.minute() ||
-                last.trigger != rec.trigger) {
-                return false;
-            }
-            for (uint8_t z = 0; z < NUM_ZONES; z++) {
-                if (last.zone_dur[z] < rec.zone_dur_min[z]) {
-                    return false;
-                }
-            }
-            return true;
-        };
-
-        auto recordPartialRecovery = [&](const RecoveryState& rec) {
-            // rec.start_unix_time was persisted only while _cycleStartValid == true;
-            // preserve genuine pre-blackout watering minutes even if RTC failed on reboot.
-            if (rec.trigger == WaterTrigger::TEST) return;
-            if (rec.start_unix_time < UNIX_MIN_VALID || rec.start_unix_time > UNIX_MAX_VALID) return;
-            bool anyRun = false;
-            for (uint8_t z = 0; z < NUM_ZONES; z++) {
-                if (rec.zone_dur_min[z] > 0) {
-                    anyRun = true;
-                    break;
-                }
-            }
-            if (!anyRun) return;
-            DateTime startDT = RTClock::utcToLocal(DateTime(rec.start_unix_time));
-            if (startDT.year() < DATE_YEAR_MIN || startDT.year() > DATE_YEAR_MAX) return;
-            if (isSubsumedByLatestHistory(rec)) return;
-
-            HistoryEntry entry = {};
-            entry.year    = startDT.year();
-            entry.month   = startDT.month();
-            entry.day     = startDT.day();
-            entry.hour    = startDT.hour();
-            entry.min     = startDT.minute();
-            entry.trigger = rec.trigger;
-            memcpy(entry.zone_dur, rec.zone_dur_min, sizeof(entry.zone_dur));
-            history.record(entry, false);
-        };
-
-        // If a completed/stopped cycle already reached history but its NVS recovery clear failed
-        // before reboot, do not re-energize valves or append a duplicate history entry.
-        // For MANUAL/CUSTOM require at least one recorded minute so a back-to-back manual run
-        // started in the same calendar minute is not falsely suppressed.
-        bool recHasRecordedDur = false;
-        for (uint8_t z = 0; z < NUM_ZONES; z++) {
-            if (rs.zone_dur_min[z] > 0) {
-                recHasRecordedDur = true;
-                break;
-            }
-        }
-        if ((rs.trigger == WaterTrigger::AUTO || recHasRecordedDur) &&
-            isSubsumedByLatestHistory(rs)) {
-            _clearRecoveryState();
-            return;
-        }
-
-        if (rs.retry_count >= MAX_RECOVERY_RETRIES) {
-            LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_MAX_RETRY, (unsigned)rs.retry_count);
+            LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_NVS);
             if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
                 gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
                 scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL);
             }
-            recordPartialRecovery(rs);
-            _clearRecoveryState();
-            return;
         }
-
-        LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_INT_FOUND_INFO,
-              serialTriggerName(rs.trigger),
-              (unsigned)rs.queue[rs.queuePos].zone_idx + 1U);
-        if (!gState.rtc_valid) {
-            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_RTC_INVALID_RESUME);
-        } else if (storage.configLoadFailed() || !gState.setup_done) {
-            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_CFG);
-        } else if (gState.suspended && rs.trigger == WaterTrigger::AUTO) {
-            LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_SUSP);
-        } else if (gState.mode == AppMode::DESATIVADO && rs.trigger == WaterTrigger::AUTO) {
-            LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_DISABLED);
-        } else if (rs.start_unix_time >= UNIX_MIN_VALID && rs.start_unix_time <= UNIX_MAX_VALID) {
-            uint64_t remaining_ms = 0;
-            uint8_t remainingZones = (uint8_t)(rs.queueLen - rs.queuePos);
-            for (uint8_t i = rs.queuePos; i < rs.queueLen; i++) {
-                remaining_ms += (uint64_t)rs.queue[i].duration_ms;
-            }
-            if (remainingZones > 0) {
-                uint8_t waits = (uint8_t)((remainingZones - 1U) + (rs.queuePos > 0 ? 1U : 0U));
-                remaining_ms += (uint64_t)waits * (uint64_t)ZONE_WAIT_DELAY_MS;
-                remaining_ms += (uint64_t)remainingZones * (uint64_t)RELAY_DEADTIME_MS;
-            }
-            uint32_t remaining_sec = (uint32_t)((remaining_ms + 999ULL) / 1000ULL);
-            const uint32_t max_cycle_sec = (uint32_t)NUM_ZONES * (uint32_t)ZONE_MAX_DUR_MIN * 60UL;
-            if (remaining_sec > max_cycle_sec) remaining_sec = max_cycle_sec;
-            if (!scheduler.isCycleExpired(rs.start_unix_time, gState.now, remaining_sec)) {
-                // Persistir incremento de tentativas ANTES de energizar reles (evita loop de brownout)
-                rs.retry_count++;
-                if (storage.saveRecoveryState(rs)) {
-                    _recoveryRetryCount = rs.retry_count;
-
-                    // Recuperar estado
-                    _active = true;
-                    _cycleStartValid = true;
-                    _runTrigger = rs.trigger;
-                    // Reconstruir queue
-                    _queueLen = rs.queueLen;
-                    for (uint8_t i = 0; i < _queueLen; i++) {
-                        _queue[i].zone_idx = rs.queue[i].zone_idx;
-                        _queue[i].duration_ms = rs.queue[i].duration_ms;
-                    }
-                    _queuePos = rs.queuePos;
-                    memcpy(_zoneDurMin, rs.zone_dur_min, sizeof(_zoneDurMin));
-                    
-                    // Timestamp original do arranque do ciclo (convertido para local time)
-                    DateTime utcDT(rs.start_unix_time);
-                    _cycleStart = RTClock::toSystemTime(RTClock::utcToLocal(utcDT), utcDT.unixtime());
-
-                    _zoneIdx = _queue[_queuePos].zone_idx;
-                    LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_RESUME_ZONE,
-                          (unsigned)_zoneIdx + 1U,
-                          (_zoneIdx < NUM_ZONES) ? gState.zones[_zoneIdx].name : "-");
-                    if (_queuePos > 0) {
-                        _isWaiting = true;
-                        _waitStartMs = millis();
-                        _syncState();
-                    } else {
-                        _startNextZone();
-                    }
-                    return; // Impede _syncState de limpar tudo
-                } else {
-                    LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_NVS);
-                    if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
-                        gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
-                        scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL);
-                    }
-                }
-            }
-        }
-        // Se chegou aqui, nao e valido retomar: preservar minutos ja regados no historico e limpar NVS
-        recordPartialRecovery(rs);
-        _clearRecoveryState();
     }
+    // Se chegou aqui, nao e valido retomar: preservar minutos ja regados no historico e limpar NVS
+    _recordPartialRecovery(rs);
+    _clearRecoveryState();
 }
 
 // ─────────────────────────────────────────────────────────
@@ -436,71 +434,103 @@ void WateringController::flushPendingRecoveryClear() {
 // ─────────────────────────────────────────────────────────
 // update()
 // ─────────────────────────────────────────────────────────
-void WateringController::update() {
-    uint32_t nowMs = millis();
-    // Retry clearing persisted recovery state with exponential backoff if a previous NVS write
-    // failed and the current run (if any) does not own KEY_RECV (idle, TEST, or no-RTC manual).
-    if (_recoveryClearPending && !_activeOwnsRecovery() &&
-        (nowMs - _lastRecoveryClearRetryMs) >= _clearRetryBackoffMs(_recoveryClearRetries)) {
-        _lastRecoveryClearRetryMs = nowMs;
-        if (!_clearRecoveryState(true) && _recoveryClearRetries < 255) {
-            _recoveryClearRetries++;
-        }
-        nowMs = millis();
-    }
-    if (!_active) {
-        // Re-assert idle relay outputs every 1 s against EMI transients
-        if (nowMs - _lastPinRefreshMs >= 1000UL) {
-            _lastPinRefreshMs = nowMs;
-            _deactivateAll();
-        }
+void WateringController::_stepInterZoneWait(uint32_t nowMs) {
+    uint32_t waitElapsed = nowMs - _waitStartMs;
+    if (waitElapsed >= ZONE_WAIT_DELAY_MS) {
+        _isWaiting = false;
+        _startNextZone();
         return;
     }
+    uint32_t remMs = ZONE_WAIT_DELAY_MS - waitElapsed;
+    gState.watering.remaining_sec = (uint16_t)((remMs + 999UL) / 1000UL);
+    if (nowMs - _lastPinRefreshMs >= 1000UL) {
+        _lastPinRefreshMs = nowMs;
+        _deactivateAll();
+    }
+}
 
-    if (_isWaiting) {
-        uint32_t waitElapsed = nowMs - _waitStartMs;
-        if (waitElapsed >= ZONE_WAIT_DELAY_MS) {
-            _isWaiting = false;
-            _startNextZone();
-        } else {
-            uint32_t remMs = ZONE_WAIT_DELAY_MS - waitElapsed;
-            gState.watering.remaining_sec = (uint16_t)((remMs + 999UL) / 1000UL);
-            if (nowMs - _lastPinRefreshMs >= 1000UL) {
-                _lastPinRefreshMs = nowMs;
-                _deactivateAll();
-            }
-        }
+void WateringController::_stepRelayDeadTime(uint32_t nowMs) {
+    if (nowMs - _relayWaitStartMs < RELAY_DEADTIME_MS) return;
+    if (_zoneIdx >= NUM_ZONES) {
+        LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_OOB,
+              (unsigned)_zoneIdx + 1U, (unsigned)NUM_ZONES);
+        stop();
         return;
     }
+    _isRelayDeadTimeWaiting = false;
+    digitalWrite(_relayPins[_zoneIdx], RELAY_ON);
+    _zoneStartMs = millis();
+    _lastPinRefreshMs = _zoneStartMs;
+    gState.watering.progress_pct = 0;
+    _syncState();
+    const uint32_t startDurMs = _effectiveZoneDurationMs();
+    if (startDurMs % 60000UL == 0) {
+        LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_ACTIVE_MIN,
+              (int)_zoneIdx + 1, gState.zones[_zoneIdx].name,
+              (unsigned long)(startDurMs / 60000UL));
+    } else {
+        LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_ACTIVE_SEC,
+              (int)_zoneIdx + 1, gState.zones[_zoneIdx].name,
+              (unsigned long)(startDurMs / 1000UL));
+    }
+}
 
-    if (_isRelayDeadTimeWaiting) {
-        if (nowMs - _relayWaitStartMs >= RELAY_DEADTIME_MS) {
-            if (_zoneIdx < NUM_ZONES) {
-                _isRelayDeadTimeWaiting = false;
-                digitalWrite(_relayPins[_zoneIdx], RELAY_ON);
-                _zoneStartMs = millis();
-                _lastPinRefreshMs = _zoneStartMs;
-                gState.watering.progress_pct = 0;
-                _syncState();
-                const uint32_t startDurMs = _effectiveZoneDurationMs();
-                if (startDurMs % 60000UL == 0) {
-                    LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_ACTIVE_MIN,
-                          (int)_zoneIdx + 1, gState.zones[_zoneIdx].name,
-                          (unsigned long)(startDurMs / 60000UL));
-                } else {
-                    LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_ACTIVE_SEC,
-                          (int)_zoneIdx + 1, gState.zones[_zoneIdx].name,
-                          (unsigned long)(startDurMs / 1000UL));
-                }
-            } else {
-                LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_OOB,
-                      (unsigned)_zoneIdx + 1U, (unsigned)NUM_ZONES);
-                stop();
-            }
-        }
-        return;
+void WateringController::_completeActiveZone(uint32_t effectiveDurationMs, bool capExceeded) {
+    if (capExceeded) {
+        LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_MAX_CAP,
+              (unsigned)_zoneIdx + 1U, (unsigned long)(_maxZoneMs() / 1000UL));
+    }
+    uint32_t raw_min = effectiveDurationMs / 60000UL;
+    if (raw_min < 1) raw_min = 1;
+    uint8_t ran_min = (raw_min > 255) ? 255 : (uint8_t)raw_min;
+    if (_runTrigger != WaterTrigger::TEST && _zoneIdx < NUM_ZONES) {
+        uint16_t total_min = (uint16_t)_zoneDurMin[_zoneIdx] + (uint16_t)ran_min;
+        _zoneDurMin[_zoneIdx] = (total_min > ZONE_MAX_DUR_MIN) ? ZONE_MAX_DUR_MIN : (uint8_t)total_min;
+    }
+    _checkpointedMin = 0;
+
+    _deactivateAll();
+    if (effectiveDurationMs % 60000UL == 0) {
+#if LOG_LEVEL >= LVL_INFO
+        uint8_t loggedMin = (_runTrigger != WaterTrigger::TEST && _zoneIdx < NUM_ZONES)
+            ? _zoneDurMin[_zoneIdx] : ran_min;
+        LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_DEACTIVATED,
+              (int)_zoneIdx + 1,
+              (_zoneIdx < NUM_ZONES) ? gState.zones[_zoneIdx].name : "-",
+              (unsigned)loggedMin);
+#endif
+    } else {
+        LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_DEACTIVATED_SEC,
+              (int)_zoneIdx + 1,
+              (_zoneIdx < NUM_ZONES) ? gState.zones[_zoneIdx].name : "-",
+              (unsigned long)(effectiveDurationMs / 1000UL));
+    }
+    _queuePos++;
+
+    if (_recoveryRetryCount > 0) {
+        _recoveryRetryCount = 0;
+        LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_STABLE);
     }
 
+    if (_queuePos < _queueLen) {
+        LOG_D(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_DONE_WAIT,
+              (int)_zoneIdx + 1, (unsigned long)(ZONE_WAIT_DELAY_MS / 1000UL));
+        _isWaiting = true;
+        _waitStartMs = millis();
+        _zoneIdx = _queue[_queuePos].zone_idx;
+        gState.watering.progress_pct = 0;
+        _syncState();
+        _saveRecoveryState(true);
+    } else {
+        _active = false;
+        _queueLen = 0;
+        _syncState();
+        LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_CYCLE_DONE);
+        _finishCycle();
+    }
+}
+
+void WateringController::_stepActiveZone(uint32_t nowMs) {
     if (nowMs - _lastPinRefreshMs >= 1000UL) {
         _lastPinRefreshMs = nowMs;
         for (uint8_t i = 0; i < NUM_ZONES; i++) {
@@ -510,8 +540,7 @@ void WateringController::update() {
 
     const uint32_t maxZoneMs = _maxZoneMs();
     const uint32_t effectiveDurationMs = _effectiveZoneDurationMs();
-
-    uint32_t elapsed = nowMs - _zoneStartMs;
+    const uint32_t elapsed = nowMs - _zoneStartMs;
 
     if (elapsed < effectiveDurationMs && _runTrigger != WaterTrigger::TEST && _cycleStartValid) {
         uint32_t totalZoneMin = effectiveDurationMs / 60000UL;
@@ -535,65 +564,39 @@ void WateringController::update() {
 
     const bool capExceeded = (_zoneDurationMs > maxZoneMs) && (elapsed >= maxZoneMs);
     if (elapsed >= _zoneDurationMs || elapsed >= maxZoneMs) {
-        if (capExceeded) {
-            LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_MAX_CAP,
-                  (unsigned)_zoneIdx + 1U, (unsigned long)(maxZoneMs / 1000UL));
-        }
-        uint32_t raw_min = effectiveDurationMs / 60000UL;
-        if (raw_min < 1) raw_min = 1;
-        uint8_t ran_min = (raw_min > 255) ? 255 : (uint8_t)raw_min;
-        if (_runTrigger != WaterTrigger::TEST) {
-            if (_zoneIdx < NUM_ZONES) {
-                uint16_t total_min = (uint16_t)_zoneDurMin[_zoneIdx] + (uint16_t)ran_min;
-                _zoneDurMin[_zoneIdx] = (total_min > ZONE_MAX_DUR_MIN) ? ZONE_MAX_DUR_MIN : (uint8_t)total_min;
-            }
-        }
-        _checkpointedMin = 0;
-
-        _deactivateAll();
-        if (effectiveDurationMs % 60000UL == 0) {
-#if LOG_LEVEL >= LVL_INFO
-            uint8_t loggedMin = (_runTrigger != WaterTrigger::TEST && _zoneIdx < NUM_ZONES)
-                ? _zoneDurMin[_zoneIdx] : ran_min;
-            LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_DEACTIVATED,
-                  (int)_zoneIdx + 1,
-                  (_zoneIdx < NUM_ZONES) ? gState.zones[_zoneIdx].name : "-",
-                  (unsigned)loggedMin);
-#endif
-        } else {
-            LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_DEACTIVATED_SEC,
-                  (int)_zoneIdx + 1,
-                  (_zoneIdx < NUM_ZONES) ? gState.zones[_zoneIdx].name : "-",
-                  (unsigned long)(effectiveDurationMs / 1000UL));
-        }
-        _queuePos++;
-
-        if (_queuePos < _queueLen) {
-            LOG_D(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_DONE_WAIT,
-                  (int)_zoneIdx + 1, (unsigned long)(ZONE_WAIT_DELAY_MS / 1000UL));
-            if (_recoveryRetryCount > 0) {
-                _recoveryRetryCount = 0;
-                LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_STABLE);
-            }
-            _isWaiting = true;
-            _waitStartMs = millis();
-            _zoneIdx = _queue[_queuePos].zone_idx;
-            gState.watering.progress_pct = 0;
-            _syncState();
-            
-            _saveRecoveryState(true);
-        } else {
-            if (_recoveryRetryCount > 0) {
-                _recoveryRetryCount = 0;
-                LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_STABLE);
-            }
-            _active = false;
-            _queueLen = 0;
-            _syncState();
-            LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_CYCLE_DONE);
-            _finishCycle();
-        }
+        _completeActiveZone(effectiveDurationMs, capExceeded);
     }
+}
+
+void WateringController::update() {
+    uint32_t nowMs = millis();
+    // Retry clearing persisted recovery state with exponential backoff if a previous NVS write
+    // failed and the current run (if any) does not own KEY_RECV (idle, TEST, or no-RTC manual).
+    if (_recoveryClearPending && !_activeOwnsRecovery() &&
+        (nowMs - _lastRecoveryClearRetryMs) >= _clearRetryBackoffMs(_recoveryClearRetries)) {
+        _lastRecoveryClearRetryMs = nowMs;
+        if (!_clearRecoveryState(true) && _recoveryClearRetries < 255) {
+            _recoveryClearRetries++;
+        }
+        nowMs = millis();
+    }
+    if (!_active) {
+        // Re-assert idle relay outputs every 1 s against EMI transients
+        if (nowMs - _lastPinRefreshMs >= 1000UL) {
+            _lastPinRefreshMs = nowMs;
+            _deactivateAll();
+        }
+        return;
+    }
+    if (_isWaiting) {
+        _stepInterZoneWait(nowMs);
+        return;
+    }
+    if (_isRelayDeadTimeWaiting) {
+        _stepRelayDeadTime(nowMs);
+        return;
+    }
+    _stepActiveZone(nowMs);
 }
 
 // ─────────────────────────────────────────────────────────

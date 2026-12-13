@@ -150,6 +150,14 @@ const char* serialModeName(AppMode m);
 const char* serialTriggerName(WaterTrigger t);
 const char* i2cDeviceName(uint8_t addr);
 
+// Exponential backoff (5 s -> 30 s -> 5 min -> 30 min) for NVS write/clear retries.
+inline uint32_t nvsRetryBackoffMs(uint8_t attempts) {
+    if (attempts == 0) return 5000UL;    // 5 s
+    if (attempts == 1) return 30000UL;   // 30 s
+    if (attempts == 2) return 300000UL;  // 5 min
+    return 1800000UL;                    // 30 min cap
+}
+
 // Wrap-safe 64-bit monotonic uptime tracking (immune to 49.7-day millis() wraparound)
 uint64_t getUptimeMs();
 uint64_t getUptimeSeconds();

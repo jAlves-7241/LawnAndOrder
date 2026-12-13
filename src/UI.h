@@ -91,4 +91,14 @@ private:
     uint8_t _dateDay;
     
     void _startSetup();
+    bool _confirmFactoryReset();
+    void _actGo(const char* target);
+    void _actSelectMode(const char* arg, const char* fullAction);
+    void _actDurPick(const char* type);
+    void _actBacklight(const char* arg, const char* fullAction);
+    void _actCancelSuspension();
+    void _actShowSchedule();
+    void _actInfo(const char* payload);
+    void _actConfirm(const char* payload);
+    void _actSetupBack();
 };

@@ -280,8 +280,7 @@ void Scheduler::_stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint
     storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
 }
 
-// ─────────────────────────────────────────────────────────
-void Scheduler::update() {
+bool Scheduler::_syncClockRevisions() {
     bool clockChanged = false;
     if (rtclock.revision() != _lastClockRev) {
         _lastClockRev = rtclock.revision();
@@ -303,6 +302,129 @@ void Scheduler::update() {
         _prevLocalWallUnix = 0;
         clockChanged = true;
     }
+    return clockChanged;
+}
+
+bool Scheduler::_handleSuspensionExpiry(const SystemTime& t) {
+    _catchUpPending = false;
+    _collisionCatchUpPending = false;
+    _collisionSlotIdx = 0xFF;
+    _prevLocalWallUnix = 0;
+    if (t.unix < gState.suspended_until) {
+        return true; // Still suspended
+    }
+    const uint32_t expiredAt = gState.suspended_until;
+    markSlotsSuppressedUntil(t.unix, expiredAt);
+    gState.suspended = false;
+    gState.suspended_until = 0;
+    _lastMin = 0xFF; // Force schedule evaluation to avoid skip if cleared on same minute
+    if (t.unix > expiredAt && !wateringCtrl.isActive()) {
+        // Recover any post-expiry slot missed during transient RTC hotplug or forward jump
+        _catchUpPending = true;
+    }
+    storage.save();
+    LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_SUSP_EXP);
+    return false;
+}
+
+bool Scheduler::_checkMinuteSlotTrigger(const SystemTime& t, const ModeSchedule& sched) {
+    if (sched.slot_count == 0) return false;
+    const uint32_t current_day_1970 = RTClock::localDay1970(t.year, t.month, t.day);
+    if (!_dayMatches(sched, current_day_1970)) return false;
+
+    for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
+        if (t.hour != sched.slots[i].hour || t.min != sched.slots[i].minute) continue;
+        _catchUpPending = false;
+        // DST fall-back & backward-resync guard: if THIS SPECIFIC SLOT fired within
+        // DST_DUP_WINDOW_S (2h UTC), this is a duplicate from repeated hour or RTC drift.
+        // Same slot on consecutive days is >=23h apart, so symmetric 2h is safe.
+        if (_isSlotDup(i, t.unix)) {
+            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_DUP_BLOCK,
+                  (int)sched.slots[i].hour, (int)sched.slots[i].minute);
+            return false;
+        }
+        if (!hasEnabledZones()) {
+            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_NO_ZONES);
+            return false;
+        }
+        if (gState.watering.active) {
+            _handleSlotCollision(i, sched.slots[i].hour, sched.slots[i].minute, t.unix);
+            return false;
+        }
+        const uint32_t prevTrig = _lastTriggerUnix[i];
+        const ScheduleSlot prevSlot = _lastTriggerSlot[i];
+        _lastTriggerUnix[i] = t.unix;
+        _lastTriggerSlot[i] = sched.slots[i];
+        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
+        if (!wateringCtrl.startGeneral(WaterTrigger::AUTO)) {
+            _lastTriggerUnix[i] = prevTrig;
+            _lastTriggerSlot[i] = prevSlot;
+            storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
+            return false;
+        }
+        if (_collisionCatchUpPending &&
+            (_collisionHour != sched.slots[i].hour || _collisionMin != sched.slots[i].minute)) {
+            if (_collisionSlotIdx != i) {
+                _stampAbandonedCollisionSlot(_collisionSlotIdx, _collisionHour, _collisionMin, t.unix);
+            }
+            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
+                  (int)_collisionHour, (int)_collisionMin);
+        }
+        _stampElapsedWindowSlots(t.unix, i);
+        _collisionCatchUpPending = false;
+        _collisionSlotIdx = 0xFF;
+        _hasSkippedSlot = false;
+        LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_AUTO_START,
+              (int)t.hour, (int)t.min);
+        return true;
+    }
+    return false;
+}
+
+void Scheduler::_handlePendingCatchUp(const SystemTime& t, const ModeSchedule& sched) {
+    _catchUpPending = false;
+    if (sched.slot_count == 0) return;
+    if (!gState.watering.active) {
+        _tryCatchUp(t);
+        return;
+    }
+    uint8_t cIdx = 0, cHour = 0, cMin = 0;
+    if (_findCatchUpSlot(t, false, cIdx, cHour, cMin) &&
+        !_isSlotDup(cIdx, t.unix) &&
+        hasEnabledZones()) {
+        _handleSlotCollision(cIdx, cHour, cMin, t.unix);
+    }
+}
+
+void Scheduler::_handleCollisionCatchUp(const SystemTime& t) {
+    // Retry a slot that collided with a TEST or CUSTOM run once watering ends.
+    // If a general MANUAL/AUTO cycle started before the deferred catch-up could run,
+    // cancel and mark the deferred slot skipped so it does not double-water after MANUAL.
+    if (!gState.watering.active) {
+        const uint8_t abandonedIdx = _collisionSlotIdx;
+        const uint8_t abandonedHour = _collisionHour;
+        const uint8_t abandonedMin  = _collisionMin;
+        _collisionCatchUpPending = false;
+        _collisionSlotIdx = 0xFF;
+        if (!_tryCatchUp(t, true)) {
+            _stampAbandonedCollisionSlot(abandonedIdx, abandonedHour, abandonedMin, t.unix);
+            _hasSkippedSlot = true;
+            _skippedHour = abandonedHour;
+            _skippedMin  = abandonedMin;
+            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
+                  (int)_skippedHour, (int)_skippedMin);
+        }
+    } else {
+        WaterTrigger activeTrig = wateringCtrl.activeTrigger();
+        if (activeTrig != WaterTrigger::TEST && activeTrig != WaterTrigger::CUSTOM) {
+            onWateringStopped();
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────
+void Scheduler::update() {
+    const bool clockChanged = _syncClockRevisions();
 
     if (!gState.setup_done) {
         _catchUpPending = false;
@@ -312,7 +434,7 @@ void Scheduler::update() {
         return;
     }
 
-    if (!gState.rtc_valid)  return;
+    if (!gState.rtc_valid) return;
 
     // Apenas processar se o segundo do relogio tiver mudado ou apos salto/acerto de relogio
     if (!clockChanged && gState.now.sec == _lastSec) return;
@@ -324,33 +446,15 @@ void Scheduler::update() {
     const SystemTime& t = gState.now;
 
     // Auto-wake from suspension
-    if (gState.suspended) {
-        _catchUpPending = false;
-        _collisionCatchUpPending = false;
-        _collisionSlotIdx = 0xFF;
-        _prevLocalWallUnix = 0;
-        if (t.unix >= gState.suspended_until) {
-            const uint32_t expiredAt = gState.suspended_until;
-            markSlotsSuppressedUntil(t.unix, expiredAt);
-            gState.suspended = false;
-            gState.suspended_until = 0;
-            _lastMin = 0xFF; // Force schedule evaluation to avoid skip if cleared on same minute
-            if (t.unix > expiredAt && !wateringCtrl.isActive()) {
-                // Recover any post-expiry slot missed during transient RTC hotplug or forward jump
-                _catchUpPending = true;
-            }
-            storage.save();
-            LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_SUSP_EXP);
-        } else {
-            return; // Still suspended
-        }
+    if (gState.suspended && _handleSuspensionExpiry(t)) {
+        return;
     }
 
     if ((uint8_t)gState.mode >= (uint8_t)AppMode::_COUNT) return;
 
     // On minute rollover, reset trigger guard and recompute next_*
     if (t.min != _lastMin) {
-        _lastMin   = t.min;
+        _lastMin = t.min;
         uint32_t localWallUnix = DateTime(t.year, t.month, t.day, t.hour, t.min, 0).unixtime();
         if (_prevLocalWallUnix > 0 && localWallUnix > _prevLocalWallUnix) {
             uint32_t wallJump = localWallUnix - _prevLocalWallUnix;
@@ -362,108 +466,20 @@ void Scheduler::update() {
 
         // Recompute so next_* is always fresh (catches mode changes too)
         uint32_t old_ref = gState.custom_ref_day;
-        computeNext(gState.mode, t,
-                    gState.next_hour, gState.next_min);
+        computeNext(gState.mode, t, gState.next_hour, gState.next_min);
         if (gState.custom_ref_day != old_ref) storage.save();
 
         const ModeSchedule& sched = MODE_SCHEDULES[(uint8_t)gState.mode];
-        if (sched.slot_count > 0) {
-            DateTime localDate(t.year, t.month, t.day, 0, 0, 0);
-            uint32_t current_day_1970 = localDate.unixtime() / 86400UL;
-
-            if (_dayMatches(sched, current_day_1970)) {
-                for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
-                    if (t.hour == sched.slots[i].hour &&
-                        t.min  == sched.slots[i].minute) {
-                        _catchUpPending = false;
-                        // DST fall-back & backward-resync guard: if THIS SPECIFIC SLOT fired within
-                        // DST_DUP_WINDOW_S (2h UTC), this is a duplicate from repeated hour or RTC drift.
-                        // Same slot on consecutive days is >=23h apart, so symmetric 2h is safe.
-                        if (_isSlotDup(i, t.unix)) {
-                            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_DUP_BLOCK,
-                                  (int)sched.slots[i].hour, (int)sched.slots[i].minute);
-                            break;
-                        }
-                        if (!hasEnabledZones()) {
-                            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_NO_ZONES);
-                            break;
-                        }
-                        if (gState.watering.active) {
-                            _handleSlotCollision(i, sched.slots[i].hour, sched.slots[i].minute, t.unix);
-                            break;
-                        }
-                        const uint32_t prevTrig = _lastTriggerUnix[i];
-                        const ScheduleSlot prevSlot = _lastTriggerSlot[i];
-                        _lastTriggerUnix[i] = t.unix;
-                        _lastTriggerSlot[i] = sched.slots[i];
-                        storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
-                        if (!wateringCtrl.startGeneral(WaterTrigger::AUTO)) {
-                            _lastTriggerUnix[i] = prevTrig;
-                            _lastTriggerSlot[i] = prevSlot;
-                            storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
-                            break;
-                        }
-                        if (_collisionCatchUpPending &&
-                            (_collisionHour != sched.slots[i].hour || _collisionMin != sched.slots[i].minute)) {
-                            if (_collisionSlotIdx != i) {
-                                _stampAbandonedCollisionSlot(_collisionSlotIdx, _collisionHour, _collisionMin, t.unix);
-                            }
-                            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
-                                  (int)_collisionHour, (int)_collisionMin);
-                        }
-                        _stampElapsedWindowSlots(t.unix, i);
-                        _collisionCatchUpPending = false;
-                        _collisionSlotIdx = 0xFF;
-                        _hasSkippedSlot = false;
-                        LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_AUTO_START,
-                              (int)t.hour, (int)t.min);
-                        return;
-                    }
-                }
-            }
+        if (_checkMinuteSlotTrigger(t, sched)) {
+            return;
         }
-
         if (_catchUpPending) {
-            _catchUpPending = false;
-            if (sched.slot_count > 0) {
-                if (!gState.watering.active) {
-                    _tryCatchUp(t);
-                } else {
-                    uint8_t cIdx = 0, cHour = 0, cMin = 0;
-                    if (_findCatchUpSlot(t, false, cIdx, cHour, cMin) &&
-                        !_isSlotDup(cIdx, t.unix) &&
-                        hasEnabledZones()) {
-                        _handleSlotCollision(cIdx, cHour, cMin, t.unix);
-                    }
-                }
-            }
+            _handlePendingCatchUp(t, sched);
         }
     }
 
-    // Retry a slot that collided with a TEST or CUSTOM run once watering ends.
-    // If a general MANUAL/AUTO cycle started before the deferred catch-up could run,
-    // cancel and mark the deferred slot skipped so it does not double-water after MANUAL.
     if (_collisionCatchUpPending) {
-        if (!gState.watering.active) {
-            const uint8_t abandonedIdx = _collisionSlotIdx;
-            const uint8_t abandonedHour = _collisionHour;
-            const uint8_t abandonedMin  = _collisionMin;
-            _collisionCatchUpPending = false;
-            _collisionSlotIdx = 0xFF;
-            if (!_tryCatchUp(t, true)) {
-                _stampAbandonedCollisionSlot(abandonedIdx, abandonedHour, abandonedMin, t.unix);
-                _hasSkippedSlot = true;
-                _skippedHour = abandonedHour;
-                _skippedMin  = abandonedMin;
-                LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
-                      (int)_skippedHour, (int)_skippedMin);
-            }
-        } else {
-            WaterTrigger activeTrig = wateringCtrl.activeTrigger();
-            if (activeTrig != WaterTrigger::TEST && activeTrig != WaterTrigger::CUSTOM) {
-                onWateringStopped();
-            }
-        }
+        _handleCollisionCatchUp(t);
     }
 }
 

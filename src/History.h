@@ -119,6 +119,13 @@ private:
     void        _resetExportState(bool resumeLogs);
     void        _clearRamCache(bool bumpRevision);
     bool        _formatAndRemount(bool persistNvs, bool* outWiped, bool resetCacheOnFail);
+    bool        _handlePendingWipeOnBoot();
+    bool        _mountLittleFs(bool formatOnFail);
+    void        _loadOrRebuildIndex();
+    void        _stepRotationCopy();
+    void        _stepRotationFinish();
+    void        _stepExportSend();
+    void        _stepExportFooter();
     bool        _processRotLine();
     bool        _emitExportLine();
     uint8_t     _readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines) const;

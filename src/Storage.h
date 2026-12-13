@@ -189,6 +189,14 @@ private:
     bool _saveInternal(bool isRetry);
     bool _saveLastTriggersInternal(bool isRetry);
     static uint16_t _crc16(const uint8_t* data, size_t len);
+    static bool _validateConfigBlob(const AppConfigBlob& b, ConfigLoadResult& err);
+    bool _readEnvelopedConfigSlot(const char* key, AppConfigBlob& outBlob,
+                                  uint32_t& outSeq, bool& outEnveloped,
+                                  ConfigLoadResult& outErr, bool* outMigrated);
+    bool _tryMigrateRawConfigSlot(const char* key, size_t storedLen,
+                                  AppConfigBlob& outBlob, uint32_t& outSeq,
+                                  bool& outEnveloped, ConfigLoadResult& outErr,
+                                  bool* outMigrated);
     bool _readConfigSlot(const char* key, AppConfigBlob& outBlob,
                          uint32_t& outSeq, bool& outEnveloped,
                          ConfigLoadResult& outErr, bool* outMigrated = nullptr);

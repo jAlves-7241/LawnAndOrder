@@ -84,12 +84,7 @@ void Display::recover(bool quiet, bool flushShadow) {
             LOG_E(TXT_LOG_TAG_LCD, TXT_LOG_LCD_REC_FAIL);
         }
     } else {
-        _commErrWarned = false;
-        _recoverAttempts = 0;
-        _hasRecoverAttempt = false;
-        _recoverCooldownMs = 10000UL;
-        _backlightOffFailed = false;
-        _displayOffFailed = false;
+        _resetFaultState();
         _backlightSyncNeeded = false;
         _displaySyncNeeded = false;
         if (!quiet) {
@@ -236,14 +231,132 @@ void Display::sync() {
     setRows(nullptr, nullptr, nullptr, nullptr);
 }
 
+void Display::_stageAllRows(const char* const rows[LCD_ROWS], int startRow) {
+    for (int r = startRow; r < LCD_ROWS; r++) {
+        if (rows[r]) _stageRow((uint8_t)r, rows[r]);
+    }
+}
+
+void Display::_resetFaultState() {
+    _busFault = false;
+    _consecErrors = 0;
+    _recoverAttempts = 0;
+    _hasRecoverAttempt = false;
+    _recoverCooldownMs = 10000UL;
+    _commErrWarned = false;
+    _backlightOffFailed = false;
+    _displayOffFailed = false;
+}
+
+bool Display::_ensureInitAndBacklight(bool& wroteAny) {
+    if (_initNeeded) {
+        wroteAny = true;
+        _lcd.init(false, _displayOn, _backlightOn ? 1 : 0);
+        if (_lcd.lastError() != 0) {
+            return false;
+        }
+        _initNeeded = false;
+        _displaySyncNeeded = false;
+        _backlightSyncNeeded = false;
+        _invalidateShadow();
+        _lastPeriodicRecoverMs = millis();
+    }
+    if (_backlightSyncNeeded && _backlightOn) {
+        wroteAny = true;
+        _lcd.backlight();
+        if (_lcd.lastError() != 0) {
+            return false;
+        }
+        _backlightSyncNeeded = false;
+    }
+    return true;
+}
+
+bool Display::_flushFrameRows(const char* const rows[LCD_ROWS], bool fullRowWritten[LCD_ROWS],
+                              bool& wroteAny, int& failedRow) {
+    failedRow = -1;
+    for (int r = 0; r < LCD_ROWS; r++) {
+        if (rows[r]) {
+            bool rowDidI2c = false;
+            if (!_writeRow((uint8_t)r, rows[r], &fullRowWritten[r], &rowDidI2c)) {
+                failedRow = r;
+                return false;
+            }
+            if (rowDidI2c) wroteAny = true;
+        } else if (_dirty[r]) {
+            wroteAny = true;
+            if (!_flushRow((uint8_t)r)) {
+                failedRow = r;
+                return false;
+            }
+            fullRowWritten[r] = true;
+        }
+    }
+    return true;
+}
+
+bool Display::_flushPeriodicRefresh(const bool fullRowWritten[LCD_ROWS], bool& wroteAny) {
+    // Forçar atualização total a cada 60 segundos para autocorrigir ruído no bus I2C (glitches físicos)
+    uint32_t now = millis();
+    if (now - _lastFullRefresh < 60000UL) return true;
+    for (int r = 0; r < LCD_ROWS; r++) {
+        if (fullRowWritten[r]) continue;
+        wroteAny = true;
+        if (!_flushRow((uint8_t)r)) {
+            return false;
+        }
+    }
+    _lastFullRefresh = now;
+    return true;
+}
+
+void Display::_handleFrameError() {
+    _invalidateShadow();
+    _initNeeded = true; // Re-run 4-bit init on next ACK to recover mid-byte nibble desync / brownout
+    _busFault = true;
+    uint32_t now = millis();
+    bool inCooldown = (_hasRecoverAttempt && (now - _lastRecoverMs) < _recoverCooldownMs);
+    if (inCooldown) return;
+
+    if (_consecErrors < 255) _consecErrors++;
+    if (_consecErrors < 3) return;
+
+    if (!_commErrWarned) {
+        LOG_W(TXT_LOG_TAG_LCD, TXT_LOG_LCD_COMM_ERR);
+        _commErrWarned = true;
+    }
+    _consecErrors = 0;
+    const uint32_t seqBefore = _recoverExecSeq;
+    _inErrorCallback = true;
+    _errorDeferred = false;
+    if (_onError) {
+        _onError();
+    } else {
+        recover();
+    }
+    _inErrorCallback = false;
+
+    if (_errorDeferred) {
+        // Shared I2C throttle suppressed bus recovery; retry after 10 s without escalating backoff
+        _lastRecoverMs = millis();
+        _hasRecoverAttempt = true;
+        _recoverCooldownMs = 10000UL;
+    } else if (_recoverExecSeq != seqBefore && !_busFault) {
+        // recover() succeeded and already reset backoff counters
+    } else {
+        _lastRecoverMs = millis();
+        _hasRecoverAttempt = true;
+        if (_recoverAttempts < 255) _recoverAttempts++;
+        _recoverCooldownMs = _cooldownForAttempts(_recoverAttempts);
+    }
+}
+
 void Display::setRows(const char* r0, const char* r1,
                       const char* r2, const char* r3) {
     const char* rows[LCD_ROWS] = { r0, r1, r2, r3 };
     if (!_displayOn) {
         // Keep _shadow coherent while asleep without touching I2C
-        for (int r = 0; r < LCD_ROWS; r++) {
-            if (rows[r]) _stageRow((uint8_t)r, rows[r]);
-        }
+        _stageAllRows(rows);
         return;
     }
     const uint32_t attemptNow = millis();
@@ -251,134 +364,31 @@ void Display::setRows(const char* r0, const char* r1,
         (attemptNow - _lastRecoverMs) < _recoverCooldownMs &&
         (attemptNow - _lastAttemptMs) < 1000UL) {
         // During post-recovery cooldown, throttle I2C retries to 1 Hz while keeping _shadow fresh
-        for (int r = 0; r < LCD_ROWS; r++) {
-            if (rows[r]) _stageRow((uint8_t)r, rows[r]);
-        }
+        _stageAllRows(rows);
         return;
     }
     _lastAttemptMs = attemptNow;
     _lcd.clearError();
-    bool frameError = false;
+
     bool wroteAny = false;
-    if (_initNeeded) {
-        wroteAny = true;
-        _lcd.init(false, _displayOn, _backlightOn ? 1 : 0);
-        if (_lcd.lastError() != 0) {
-            frameError = true;
-        } else {
-            _initNeeded = false;
-            _displaySyncNeeded = false;
-            _backlightSyncNeeded = false;
-            _invalidateShadow();
-            _lastPeriodicRecoverMs = millis();
-        }
-    }
-    if (!frameError && _backlightSyncNeeded && _backlightOn) {
-        wroteAny = true;
-        _lcd.backlight();
-        if (_lcd.lastError() != 0) {
-            frameError = true;
-        } else {
-            _backlightSyncNeeded = false;
-        }
-    }
     bool fullRowWritten[LCD_ROWS] = { false, false, false, false };
     int failedRow = -1;
-    if (!frameError) {
-        for (int r = 0; r < LCD_ROWS; r++) {
-            if (rows[r]) {
-                bool rowDidI2c = false;
-                if (!_writeRow((uint8_t)r, rows[r], &fullRowWritten[r], &rowDidI2c)) {
-                    frameError = true;
-                    failedRow = r;
-                    break;
-                }
-                if (rowDidI2c) wroteAny = true;
-            } else if (_dirty[r]) {
-                wroteAny = true;
-                if (!_flushRow((uint8_t)r)) {
-                    frameError = true;
-                    failedRow = r;
-                    break;
-                }
-                fullRowWritten[r] = true;
-            }
-        }
-    }
 
+    bool frameError = !_ensureInitAndBacklight(wroteAny);
+    if (!frameError && !_flushFrameRows(rows, fullRowWritten, wroteAny, failedRow)) {
+        frameError = true;
+    }
     if (frameError) {
         // Stage remaining non-null rows so subsequent sync()/recover() flushes a coherent frame
-        for (int r = failedRow + 1; r < LCD_ROWS; r++) {
-            if (rows[r]) _stageRow((uint8_t)r, rows[r]);
-        }
-    }
-
-    // Forçar atualização total a cada 60 segundos para autocorrigir ruído no bus I2C (glitches físicos)
-    if (!frameError) {
-        uint32_t now = millis();
-        if (now - _lastFullRefresh >= 60000UL) {
-            for (int r = 0; r < LCD_ROWS; r++) {
-                if (fullRowWritten[r]) continue;
-                wroteAny = true;
-                if (!_flushRow((uint8_t)r)) {
-                    frameError = true;
-                    break;
-                }
-            }
-            if (!frameError) {
-                _lastFullRefresh = now;
-            }
-        }
+        _stageAllRows(rows, failedRow + 1);
+    } else if (!_flushPeriodicRefresh(fullRowWritten, wroteAny)) {
+        frameError = true;
     }
 
     if (frameError) {
-        _invalidateShadow();
-        _initNeeded = true; // Re-run 4-bit init on next ACK to recover mid-byte nibble desync / brownout
-        _busFault = true;
-        uint32_t now = millis();
-        bool inCooldown = (_hasRecoverAttempt && (now - _lastRecoverMs) < _recoverCooldownMs);
-        if (!inCooldown) {
-            if (_consecErrors < 255) _consecErrors++;
-            if (_consecErrors >= 3) {
-                if (!_commErrWarned) {
-                    LOG_W(TXT_LOG_TAG_LCD, TXT_LOG_LCD_COMM_ERR);
-                    _commErrWarned = true;
-                }
-                _consecErrors = 0;
-                const uint32_t seqBefore = _recoverExecSeq;
-                _inErrorCallback = true;
-                _errorDeferred = false;
-                if (_onError) {
-                    _onError();
-                } else {
-                    recover();
-                }
-                _inErrorCallback = false;
-
-                if (_errorDeferred) {
-                    // Shared I2C throttle suppressed bus recovery; retry after 10 s without escalating backoff
-                    _lastRecoverMs = millis();
-                    _hasRecoverAttempt = true;
-                    _recoverCooldownMs = 10000UL;
-                } else if (_recoverExecSeq != seqBefore && !_busFault) {
-                    // recover() succeeded and already reset backoff counters
-                } else {
-                    _lastRecoverMs = millis();
-                    _hasRecoverAttempt = true;
-                    if (_recoverAttempts < 255) _recoverAttempts++;
-                    _recoverCooldownMs = _cooldownForAttempts(_recoverAttempts);
-                }
-            }
-        }
+        _handleFrameError();
     } else if (wroteAny) {
-        _busFault = false;
-        _consecErrors = 0;
-        _recoverAttempts = 0;
-        _hasRecoverAttempt = false;
-        _recoverCooldownMs = 10000UL;
-        _commErrWarned = false;
-        _backlightOffFailed = false;
-        _displayOffFailed = false;
+        _resetFaultState();
     }
 }
 
