@@ -609,7 +609,7 @@ void UI::_actConfirmTestZone(uint8_t zoneIdx) {
         LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "test_zone");
         return;
     }
-    char l1[LCD_COLS + 1], l2[LCD_COLS + 1], tag[12];
+    char l1[32], l2[32], tag[16];
     snprintf(l1, sizeof(l1), TXT_CONFIRM_TEST_ZONE_L1, (int)(zoneIdx + 1), gState.zones[zoneIdx].name);
     snprintf(l2, sizeof(l2), TXT_CONFIRM_TEST_ZONE_L2, (int)ZONE_TEST_DURATION_S);
     snprintf(tag, sizeof(tag), "test_%u", (unsigned)zoneIdx);
@@ -729,7 +729,7 @@ void UI::dispatchAction(const MenuAction& action) {
         changeScreen(&_screenConfirm);
         return;
     case ActionKind::CONFIRM_TEST_ALL: {
-        char l2[LCD_COLS + 1];
+        char l2[32];
         snprintf(l2, sizeof(l2), TXT_CONFIRM_TEST_ALL_L2, (int)ZONE_TEST_DURATION_S);
         _screenConfirm.setup(TXT_CONFIRM_TEST_ALL_L1, l2, MenuID::TESTES, "test_all");
         changeScreen(&_screenConfirm);
