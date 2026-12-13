@@ -1,8 +1,7 @@
-#include "../i18n.h"
+#include "../i18n_ui.h"
 #include "ScreenMenu.h"
 #include "../UI.h"
 #include "../History.h"
-#include <string.h>
 
 void ScreenMenu::setup(MenuID mid, bool preserveCursor) {
     bool keepPos = preserveCursor && (mid == _mid);

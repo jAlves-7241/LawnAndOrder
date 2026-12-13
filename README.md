@@ -19,7 +19,7 @@ Este projeto foi desenvolvido com [PlatformIO](https://platformio.org/) e é com
 - **Hora automática com DST (horário de verão)**: suporte às regras europeias de transição de horário.
 - **Terminal de comandos Serial**: consulta de estado, acerto de hora, exportação/importação de configurações e histórico, reset remoto.
 - **Tolerância a falhas do RTC**: a interface continua a funcionar com relógio por software, mas a hora é marcada como inválida e a rega automática fica inibida até existir uma hora válida. O RTC é consultado periodicamente (intervalo nominal de 30 s); falhas persistentes despoletam tentativas de deteção e, após leituras corrompidas consecutivas, recuperação do barramento I2C.
-- **Suporte multi-idioma**: textos do LCD e do terminal Serial separados e configuráveis independentemente (`PT`/`EN`) em `i18n.h`.
+- **Suporte multi-idioma**: textos do LCD e do terminal Serial separados e configuráveis independentemente (`PT`/`EN`) em `i18n_ui.h` / `i18n_serial.h` (com cabeçalho agregado `i18n.h` e ficheiros dedicados em `src/i18n/`).
 
 ## Decisões de projeto e limites operacionais
 
@@ -72,7 +72,10 @@ A simulação Wokwi usa o modelo RTC disponível no simulador e não reproduz to
 ├── src/
 │   ├── main.cpp            # Ponto de entrada: setup() e loop() principais
 │   ├── config.h            # Pinagem, constantes temporais e valores por defeito
-│   ├── i18n.h               # Strings de interface (LCD) e de sistema (Serial), PT/EN
+│   ├── i18n.h               # Cabeçalho agregado de idiomas (inclui i18n_ui.h e i18n_serial.h)
+│   ├── i18n_ui.h            # Seletor de idioma da interface LCD (PT/EN)
+│   ├── i18n_serial.h        # Seletor de idioma dos logs e terminal Serial (PT/EN)
+│   ├── i18n/                # Tabelas de strings separadas (ui_pt/en.h, serial_pt/en.h)
 │   ├── log.h                # Sistema de logs com 4 níveis, filtrado em compile-time
 │   ├── AppState.h / .cpp     # Estado central da aplicação (gState)
 │   ├── Display.h / .cpp       # Driver LCD com shadow buffering (sem flicker)
@@ -88,7 +91,7 @@ A simulação Wokwi usa o modelo RTC disponível no simulador e não reproduz to
 │   ├── README.md                      # Documentação detalhada do código fonte e da UI
 │   └── ui/                             # Ecrãs da interface (padrão polimórfico)
 │       ├── UIScreen.h                   # Classe base abstrata de ecrã
-│       ├── UITypes.h                     # MenuID, DurContext, TimeEditContext, SetupStep
+│       ├── UITypes.h                     # MenuID, DurContext, TimeEditContext, SetupStep, ActionKind, MenuAction
 │       ├── MenuBuilder.h / .cpp           # Construção dinâmica de itens de menu
 │       ├── ScreenIdle.h / .cpp             # Ecrã principal (idle)
 │       ├── ScreenMenu.h / .cpp              # Menus scrolláveis
@@ -134,7 +137,7 @@ pio device monitor
 Host-native unit test suite executed via PlatformIO and Unity:
 
 ```bash
-# Execute fast unit suites (327 tests across 11 suites)
+# Execute fast unit suites (330 tests across 11 suites)
 pio test -e native
 
 # Execute longevity soak & wraparound suite last, only if unit tests pass (compiled with -O2, 13 tests)

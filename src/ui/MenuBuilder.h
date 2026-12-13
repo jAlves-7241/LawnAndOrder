@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include "UITypes.h"
 
+struct HistoryEntry;
+
 // ─────────────────────────────────────────────────────────
 // MenuItem
 // ─────────────────────────────────────────────────────────
@@ -20,6 +22,7 @@ public:
     static const char* modeName(uint8_t m);
     static const char* monthAbbrev(uint8_t month);
     static void modeHours(uint8_t m, char* dest, size_t maxLen);
+    static uint32_t historyEntryKey(const HistoryEntry& e);
 
 private:
     static void _addItem(MenuItem* items, uint8_t& count, const char* label, const MenuAction& action);

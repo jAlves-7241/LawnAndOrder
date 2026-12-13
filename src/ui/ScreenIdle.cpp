@@ -1,4 +1,4 @@
-#include "../i18n.h"
+#include "../i18n_ui.h"
 #include "ScreenIdle.h"
 #include "../UI.h"
 #include "../AppState.h"

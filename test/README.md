@@ -154,6 +154,7 @@ test/
 * `test_scheduler_compute_next_custom_1day_dup_skip_cycle_expired_and_collisions`: Verifies `computeNext()` skips duplicate 1-day custom slots across midnight, `isCycleExpired()` guards, and consecutive collision handling.
 * `test_scheduler_p2_dst_suppressed_persists_reboot_and_is_cycle_expired`: Verifies persisted DST Pass-1 suppressions (`sched_sup`) survive reboot without firing Pass 1 or blocking Pass 2, and `computeNext()` / `isCycleExpired()` respect persisted Pass-1 suppressions.
 * `test_scheduler_p2_direct_fire_stamps_catchup_post_susp_hotplug_midnight_and_collision`: Verifies direct `AUTO` fires stamp earlier catch-up window slots, post-suspension RTC hotplug recovers missed post-expiry slots, `{0xFF, 0xFF}` `_lastTriggerSlot` sentinel avoids midnight `{0, 0}` collisions, and abandoned deferred collisions are stamped cleanly.
+* `test_scheduler_dst_fallback_long_custom_collision_preserves_pass2_and_catchup_stamps_older_slots`: Verifies long `CUSTOM` collisions spanning EU DST fall-back preserve Pass 2 without premature double-stamping and catch-up fires stamp older missed slots in the window.
 
 ### `test_storage`
 * `test_storage_export_hex_length_and_format`: Verifies exported string length equals `sizeof(AppConfigBlob) * 2` (72 hex chars for NVS v5 + CRC16) with valid uppercase hexadecimal representation.
@@ -280,17 +281,17 @@ test/
 ### `test_ui`
 * `test_display_delta_rows_and_nullptr_preservation_across_refresh`: Verifies shadow-buffer delta writes, `nullptr` row preservation across `recover()` and 60s full refreshes, and absence of `0xFF` corruption bytes.
 * `test_display_formatting_helpers_and_null_safety`: Verifies 20-column formatting (`fx`, `cx`, `hdr`, `pbar`), percentage clamping, and `nullptr` input safety.
-* `test_menubuilder_dynamic_stop_watering_and_live_menu_refresh`: Verifies dynamic `"stop_now"` injection in `MenuID::MAIN` and live removal when watering finishes while viewing the menu.
-* `test_menubuilder_history_localization_and_dynamic_test_duration`: Verifies localized `TXT_HIST_TRIG_MANUAL` label, dynamic `ZONE_TEST_DURATION_S` formatting, and `|` delimiter sanitization in zone names.
+* `test_menubuilder_dynamic_stop_watering_and_live_menu_refresh`: Verifies dynamic `ActionKind::STOP_NOW` injection in `MenuID::MAIN` and live removal when watering finishes while viewing the menu.
+* `test_menubuilder_history_localization_and_dynamic_test_duration`: Verifies localized `TXT_HIST_TRIG_MANUAL` label, dynamic `ZONE_TEST_DURATION_S` formatting, and verbatim `|` preservation in zone names via typed `MenuAction` confirmation dispatch.
 * `test_ui_setup_wizard_skip_mode_advances_to_zones_not_complete`: Verifies full first-boot Setup Wizard flow and ensures skipping mode selection advances to `SETUP_ZONES` rather than skipping zone configuration.
 * `test_ui_setup_missing_rtc_skip_clock_back_and_ok_flow`: Verifies missing-RTC `"skip_clock"` confirmation returns to `ScreenDateEdit` on `>Back` and advances to `SETUP_MODE` on `>OK`.
 * `test_ui_info_and_done_post_enter_rotation_bounce_guard`: Verifies 350ms post-enter rotation bounce guard on `ScreenInfo`/`ScreenDone`.
-* `test_ui_actions_dst_refresh_custom_respace_zero_dur_and_reset_safety`: Verifies immediate DST refresh, custom slot auto-respacing on `"sel:4"`, 0-min zone guard on `"general"`, and relay shutdown on `"reset"`.
+* `test_ui_actions_dst_refresh_custom_respace_zero_dur_and_reset_safety`: Verifies immediate DST refresh, custom slot auto-respacing on `MenuAction::selectMode(4)`, 0-min zone guard on `"general"`, and relay shutdown on `"reset"`.
 * `test_ui_idle_screen_waiting_between_zones_and_backlight_never`: Verifies `TXT_IDLE_WAITING` rendering during inter-zone pauses and display wake-up under `BACKLIGHT_TIMEOUT_NEVER`.
 * `test_display_i2c_fault_abort_cooldown_and_recovery_callback`: Verifies `Display` frame abort on I2C error, 3-error recovery threshold, frozen `_consecErrors` during the 10s recovery cooldown, `_commErrWarned` log deduplication, and wake/sleep `_i2cErr` clearance.
 * `test_ui_four_cycle_horarios_and_zero_dur_overlap_guard`: Verifies 4-cycle schedule display formatting (with interval) within 20 LCD columns and `min_spacing = 1` overlap protection.
 * `test_ui_clock_editor_refresh_and_freq_days_without_rtc`: Verifies `refreshClockEditors()` updates active date/time editors and `FREQ_DAYS` keeps `0xFFFFFFFFUL` when `!rtc_valid`.
-* `test_ui_settings_logs_unknown_confirm_and_missing_rtc_warning`: Verifies `bl:` timeout and editor save logs (`CFG_ZONE`, `FREQ_DAYS`, `NUM_CYCLES`, `CUSTOM_CYCLE`), `"general"` no-zones warning, unknown confirm tag error screen guard, and `ScreenTimeEdit` missing-RTC warning.
+* `test_ui_settings_logs_unknown_confirm_and_missing_rtc_warning`: Verifies `ActionKind::SET_BACKLIGHT` timeout and editor save logs (`CFG_ZONE`, `FREQ_DAYS`, `NUM_CYCLES`, `CUSTOM_CYCLE`), `"general"` no-zones warning, unknown confirm tag error screen guard, and `ScreenTimeEdit` missing-RTC warning.
 * `test_display_recover_flushes_shadow_and_sync_catches_always_on_lcd_fault`: Verifies `Display::recover()` flushes valid `_shadow` rows and 1s `Display::sync()` catches LCD-only I2C faults under `BACKLIGHT_TIMEOUT_NEVER`.
 * `test_ui_idle_displays_battery_low_warning_immediately_and_clears_on_set`: Verifies `ScreenIdle` renders `TXT_IDLE_RTC_BAT` immediately when battery-low latches and clears it after saving valid RTC time.
 * **40 isolated UI & Display regression tests** (split from former multi-scenario bundles for single-failure diagnosis):
@@ -298,7 +299,7 @@ test/
   * Display wake/sleep/recovery & I2C backoff (`test_ui_quiet_wake_recovery_without_log_spam`, `test_ui_wake_from_display_off_skips_stale_shadow_flush`, `test_ui_periodic_6h_lcd_recovery`, `test_ui_periodic_6h_recovery_guards`, `test_display_exponential_backoff_on_persistent_i2c_fault`, `test_display_throttled_recovery_defers_without_escalating_backoff`, `test_display_mid_frame_i2c_error_keeps_coherent_shadow`, `test_ui_setup_welcome_wakes_with_backlight_never`, `test_display_sleep_i2c_error_keeps_logical_on_and_recovers`, `test_display_recover_while_sleeping_keeps_display_off`, `test_display_failed_wake_arms_sync_retry`).
   * `ScreenIdle` status & alerts (`test_ui_idle_last_watering_history_err_and_rtc_missing`, `test_ui_idle_cold_rtc_missing_and_battery_priority`, `test_ui_idle_rerenders_on_same_minute_hour_change`, `test_ui_idle_long_interval_shows_date_short_shows_weekday`, `test_ui_idle_zero_enabled_zones_shows_warning`).
   * Editors, menus, confirmations & actions (`test_ui_time_edit_hw_write_fail_leaves_rtc_invalid`, `test_ui_num_cycles_preserves_slots_and_zeroes_trailing`, `test_ui_custom_cycle_logs_post_sort_index`, `test_ui_suspend_clamps_to_max_valid_unix`, `test_ui_cancel_suspend_recomputes_next_slot`, `test_ui_cancel_suspend_preserves_persisted_triggers`, `test_ui_menu_live_refresh_clamps_offset_and_updates_prog`, `test_ui_main_menu_live_rebuild_preserves_selected_action`, `test_ui_inplace_menu_toggles_preserve_cursor_and_scroll`, `test_ui_strict_action_parsing_rejects_invalid_inputs`, `test_ui_factory_reset_repairs_unmounted_history_fs`, `test_ui_freq_days_unchanged_preserves_ref_day_and_triggers`, `test_ui_time_edit_displays_normalized_spring_forward_dst_gap`, `test_ui_time_edit_distinguishes_utc_range_error_from_missing_rtc`, `test_ui_confirm_post_enter_rotation_bounce_guard`, `test_ui_confirm_setup_handles_nullptr_tag`, `test_ui_horarios_screen_uses_distinct_frequency_prefix`, `test_ui_suspend_zero_days_cancels_cleanly`, `test_ui_settings_date_edit_fails_fast_when_rtc_missing`).
-* `test_ui_blocks_manual_and_test_while_watering_active`: Verifies early menu gates (`go:manual`, `go:testes`) and late confirmation gates (`general`, `custom`, `test_all`, `test_0`) refuse to preempt an active cycle and show `TXT_WATERING_ACTIVE` / `TXT_STOP_FIRST`.
+* `test_ui_blocks_manual_and_test_while_watering_active`: Verifies early menu gates (`MenuAction::goMenu(MenuID::MANUAL)` / `MenuID::TESTES`) and late confirmation gates (`general`, `custom`, `test_all`, `test_0`) refuse to preempt an active cycle and show `TXT_WATERING_ACTIVE` / `TXT_STOP_FIRST`.
 * `test_ui_idle_displays_skipped_slot_notice`: Verifies `ScreenIdle` Row 1 displays `TXT_IDLE_SKIPPED_FMT` after a `MANUAL` collision skips an `AUTO` slot.
 * `test_ui_shows_config_lost_alert_only_on_load_failure`: Verifies `UI::begin()` shows a persistent `TXT_ERR_CFG_LOST_TITLE` screen before `ScreenSetupWelcome` only on genuine NVS config corruption/version-mismatch (never on fresh empty NVS).
 * `test_ui_post_watering_emi_recover_and_disable_clears_suspend`: Verifies switching mode to `DESATIVADO` clears stale suspension state and finishing a watering cycle triggers a quiet post-watering LCD re-init after `POST_WATERING_LCD_RECOVER_MS` (2 s) while awake on Idle.
@@ -312,13 +313,15 @@ test/
 * `test_ui_date_edit_ymd_single_pass_leap_day_and_day_31`: Verifies Y→M→D editing order allows selecting Feb 29 (leap year) and day 31 in a single pass without premature day clamping.
 * `test_ui_idle_nvs_err_priority_and_disabled_mode_suspend_guards`: Verifies `ScreenIdle` prioritizes persistent NVS errors over skipped-slot notices and `DESATIVADO` over suspension, while hiding/blocking `Suspend` in `MenuID::PROG`, `dispatchAction()`, and `ScreenDurPick`.
 * `test_display_transient_fault_resyncs_4bit_init`: Verifies transient LCD I2C faults arm `_initNeeded` for full 4-bit HD44780 re-init and throttle cooldown retries to 1 Hz.
-* `test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_triggers`: Verifies `cancel_susp` stamps suppressed slots via `markSlotsSuppressedUntil()` and no-op mode/time edits preserve triggers without writing NVS.
+* `test_ui_cancel_susp_stamps_suppressed_slot_and_noop_edits_preserve_triggers`: Verifies `ActionKind::CANCEL_SUSP` stamps suppressed slots via `markSlotsSuppressedUntil()` and no-op mode/time edits preserve triggers without writing NVS.
 * `test_ui_display_off_fault_recovery_and_noop_edits_preserve_backoff`: Verifies display-off I2C fault recovery and that no-op edits preserve NVS retry backoff.
-* `test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards`: Verifies DST Pass-2 `cancel_susp`, single-write `PERSONALIZADO` anchoring and config-before-trigger persistence order on mode switch, active-watering menu guards, `MENU_WRAP_AROUND` boundaries, and `ScreenDateEdit` year clamping.
+* `test_ui_dst_cancel_susp_pass2_menu_wrap_and_nav_guards`: Verifies DST Pass-2 `ActionKind::CANCEL_SUSP`, single-write `PERSONALIZADO` anchoring and config-before-trigger persistence order on mode switch, active-watering menu guards, `MENU_WRAP_AROUND` boundaries, and `ScreenDateEdit` year clamping.
 * `test_ui_setup_completion_persists_cfg_before_triggers`: Verifies Setup Wizard completion pre-anchors `custom_ref_day` and persists `setup_done` + mode config to NVS before `scheduler.onModeChanged()` writes `sched_tr`.
 * `test_ui_setup_finish_commits_before_complete_screen_and_defers_triggers_on_cfg_fail`: Verifies selecting `"Finish >"` in `SETUP_ZONES` commits `setup_done`, `storage.save()`, and `scheduler.onModeChanged()` immediately before showing the informational completion screen (and defers `sched_tr` if `cfg` save fails).
 * `test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_evicts_menus`: Verifies unchanged `ScreenDateEdit`/`ScreenTimeEdit` clicks exit without rewriting RTC or wiping DST guards, and background auto-watering immediately evicts manual/custom/test menus.
 * `test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear_fail`: Verifies factory reset retains `RST_PENDING_HIST` and de-energizes relays when LittleFS wipe fails, clears NVS completely when `format()` succeeds despite post-format remount failure, and retains `RST_PENDING_ALL` when the final `storage.clear()` fails.
+* `test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_watering`: Verifies confirming an unchanged clock while battery-low is latched still writes RTC to clear the warning, and active watering evicts `DurContext::CUSTOM_RUN` duration pickers.
+* `test_ui_show_history_key_resolution_and_cursor_anchoring`: Verifies `ActionKind::SHOW_HISTORY` detail rendering, distinct `MenuBuilder::historyEntryKey()` hashing for same-minute records, `MenuID::HISTORICO` live-rebuild cursor anchoring, same-tick cache-shift key resolution, and safe fallback on evicted entries.
 
 ### `test_watering`
 * `test_watering_general_builds_queue_and_skips_disabled`: Queue compilation validating that disabled zones and zones with `duration_min == 0` are excluded.
@@ -338,7 +341,7 @@ test/
 * `test_watering_logs_seconds_for_test_and_clean_stop_during_deadtime`: Verifies second-precision completion/early-stop logs for sub-minute runs and ensures `stop()` during initial pre-Zone-1 relay dead-time does not log a spurious inter-zone transition.
 * `test_watering_oob_deadtime_guard_cycle_done_order_and_arg_warnings`: Verifies `startCustom`/`startTest` invalid-argument warnings, out-of-bounds relay dead-time abort avoiding bogus duration/transition logs, and `TXT_LOG_CYCLE_DONE` logging before `_finishCycle()`.
 * `test_watering_max_zone_cap_and_periodic_pin_refresh`: Verifies 1s periodic GPIO relay re-assertion during idle and active watering, plus hard zone runtime caps (`20 min` / `ZONE_TEST_DURATION_S`) against corrupted `_zoneDurationMs`.
-* `test_watering_inter_zone_wait_pin_refresh_and_clamped_start_log`: Verifies 1s periodic `RELAY_OFF` re-assertion during the 5s `_isWaiting` inter-zone pause and clamped zone-duration logging at dead-time completion.
+* `test_watering_inter_zone_wait_pin_refresh_and_clamped_start_log`: Verifies 1s periodic `RELAY_OFF` re-assertion during the 5s `Phase::INTER_ZONE_WAIT` pause and clamped zone-duration logging at dead-time completion.
 * `test_watering_mid_cycle_rtc_set_and_aborted_recovery_history`: Verifies cycles started without valid RTC never persist recovery checkpoints or log bogus `2026-01-01` entries after a mid-cycle clock set or reboot, aborted valid blackout recoveries preserve already-watered partial minutes in history while corrupt blobs do not, single-zone recovery logs `TXT_LOG_REC_STABLE`, and early stop on a resumed zone logs cumulative minutes.
 * `test_watering_begin_core3_periman_glitch_free_relay_off`: Simulates ESP32 Arduino Core 3.x `periman` behavior (unconfigured GPIO writes dropped by `digitalWrite()`, reset-default LOW output latches) and verifies `WateringController::begin()` pre-loads `RELAY_OFF` via `gpio_set_level()` before `pinMode(..., OUTPUT)` with zero spurious active-LOW relay energization glitches.
 * `test_watering_manual_recovery_under_suspension_and_dead_rtc_partial_history`: Verifies `MANUAL` blackout recovery resumes near suspended automatic slots without false safety-gap abort, and valid pre-blackout partial minutes are preserved in history even when reboot has `!gState.rtc_valid`.
@@ -385,7 +388,7 @@ test/
 ## 4. Usage & Execution Commands
 
 ```bash
-# Execute fast unit suites (327 test cases across 11 suites; skips test_soak)
+# Execute fast unit suites (330 test cases across 11 suites; skips test_soak)
 pio test -e native
 
 # Execute soak & wraparound suite last, only if the 11 unit suites pass (-O2, 13 test cases)
@@ -489,7 +492,7 @@ Continuous integration is defined in `.github/workflows/ci.yml` and executes on 
 
 ## 7. Code Coverage (`gcov`)
 
-Measured across the 11 fast unit suites (`env:native`, 327 tests) with GCC (`--coverage -O0 -lgcov`, default flags `LANG_UI_PT` / `LANG_SERIAL_EN` / `LOG_LEVEL=LVL_INFO`) using `test/coverage.py` (which aggregates the union of executed lines, non-throw branches, and functions across all compiled `src/` and `lib/` translation units and headers via `gcov -b --json-format --stdout` and fails on unexpected uncompiled production sources):
+Measured across the 11 fast unit suites (`env:native`, 330 tests) with GCC (`--coverage -O0 -lgcov`, default flags `LANG_UI_PT` / `LANG_SERIAL_EN` / `LOG_LEVEL=LVL_INFO`) using `test/coverage.py` (which aggregates the union of executed lines, non-throw branches, and functions across all compiled `src/` and `lib/` translation units and headers via `gcov -b --json-format --stdout` and fails on unexpected uncompiled production sources):
 
 ```bash
 # Linux / macOS:
@@ -507,41 +510,43 @@ python test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
 |---|---:|---:|---:|---:|---:|---:|
 | `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` | 165 / 251 | 65.7% | 70 / 127 | 55.1% | 21 / 47 | 44.7% |
 | `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.h` | 2 / 2 | 100.0% | 0 / 0 | 100.0% | 2 / 2 | 100.0% |
-| `src/AppState.cpp` | 110 / 114 | 96.5% | 78 / 88 | 88.6% | 14 / 14 | 100.0% |
-| `src/Display.cpp` | 361 / 390 | 92.6% | 220 / 302 | 72.8% | 21 / 21 | 100.0% |
+| `src/AppState.cpp` | 115 / 119 | 96.6% | 80 / 90 | 88.9% | 15 / 15 | 100.0% |
+| `src/AppState.h` | 4 / 5 | 80.0% | 5 / 6 | 83.3% | 1 / 1 | 100.0% |
+| `src/Display.cpp` | 368 / 396 | 92.9% | 213 / 291 | 73.2% | 27 / 27 | 100.0% |
 | `src/Display.h` | 9 / 9 | 100.0% | 2 / 2 | 100.0% | 9 / 9 | 100.0% |
 | `src/Encoder.cpp` | 93 / 93 | 100.0% | 42 / 48 | 87.5% | 6 / 6 | 100.0% |
-| `src/History.cpp` | 1093 / 1207 | 90.6% | 1060 / 1415 | 74.9% | 62 / 62 | 100.0% |
+| `src/History.cpp` | 1025 / 1085 | 94.5% | 982 / 1249 | 78.6% | 86 / 86 | 100.0% |
 | `src/History.h` | 1 / 1 | 100.0% | 0 / 0 | 100.0% | 1 / 1 | 100.0% |
-| `src/RTClock.cpp` | 518 / 565 | 91.7% | 436 / 561 | 77.7% | 23 / 23 | 100.0% |
+| `src/RTClock.cpp` | 485 / 520 | 93.3% | 388 / 493 | 78.7% | 33 / 33 | 100.0% |
 | `src/RTClock.h` | 6 / 6 | 100.0% | 2 / 2 | 100.0% | 6 / 6 | 100.0% |
-| `src/Scheduler.cpp` | 727 / 775 | 93.8% | 664 / 848 | 78.3% | 23 / 23 | 100.0% |
+| `src/Scheduler.cpp` | 672 / 709 | 94.8% | 607 / 741 | 81.9% | 39 / 39 | 100.0% |
 | `src/Scheduler.h` | 3 / 3 | 100.0% | 0 / 0 | 100.0% | 3 / 3 | 100.0% |
-| `src/Storage.cpp` | 741 / 868 | 85.4% | 654 / 928 | 70.5% | 37 / 37 | 100.0% |
+| `src/Storage.cpp` | 726 / 826 | 87.9% | 633 / 842 | 75.2% | 43 / 43 | 100.0% |
 | `src/Storage.h` | 11 / 11 | 100.0% | 18 / 18 | 100.0% | 6 / 6 | 100.0% |
 | `src/SystemBoot.cpp` | 126 / 127 | 99.2% | 47 / 50 | 94.0% | 7 / 7 | 100.0% |
-| `src/Terminal.cpp` | 562 / 669 | 84.0% | 428 / 558 | 76.7% | 28 / 31 | 90.3% |
-| `src/UI.cpp` | 426 / 510 | 83.5% | 366 / 517 | 70.8% | 17 / 17 | 100.0% |
+| `src/Terminal.cpp` | 560 / 661 | 84.7% | 422 / 550 | 76.7% | 35 / 38 | 92.1% |
+| `src/UI.cpp` | 430 / 517 | 83.2% | 318 / 428 | 74.3% | 25 / 26 | 96.2% |
 | `src/UI.h` | 19 / 20 | 95.0% | 0 / 0 | 100.0% | 17 / 18 | 94.4% |
-| `src/WateringController.cpp` | 506 / 515 | 98.3% | 397 / 479 | 82.9% | 23 / 23 | 100.0% |
-| `src/WateringController.h` | 7 / 7 | 100.0% | 9 / 10 | 90.0% | 6 / 6 | 100.0% |
+| `src/WateringController.cpp` | 502 / 508 | 98.8% | 382 / 461 | 82.9% | 31 / 31 | 100.0% |
+| `src/WateringController.h` | 8 / 8 | 100.0% | 9 / 10 | 90.0% | 7 / 7 | 100.0% |
 | `src/log.h` | 31 / 35 | 88.6% | 25 / 35 | 71.4% | 1 / 1 | 100.0% |
 | `src/main.cpp` | 0 / 0 | 0.0% (not compiled) | 0 / 0 | 0.0% | 0 / 0 | 0.0% |
-| `src/ui/MenuBuilder.cpp` | 187 / 239 | 78.2% | 103 / 175 | 58.9% | 9 / 11 | 81.8% |
+| `src/ui/MenuBuilder.cpp` | 194 / 235 | 82.6% | 97 / 141 | 68.8% | 13 / 16 | 81.2% |
 | `src/ui/ScreenCommon.cpp` | 74 / 81 | 91.4% | 39 / 45 | 86.7% | 13 / 15 | 86.7% |
-| `src/ui/ScreenEditors.cpp` | 295 / 335 | 88.1% | 205 / 284 | 72.2% | 18 / 18 | 100.0% |
-| `src/ui/ScreenIdle.cpp` | 152 / 159 | 95.6% | 104 / 126 | 82.5% | 5 / 6 | 83.3% |
-| `src/ui/ScreenIdle.h` | 10 / 10 | 100.0% | 0 / 0 | 100.0% | 1 / 1 | 100.0% |
-| `src/ui/ScreenMenu.cpp` | 97 / 107 | 90.7% | 92 / 113 | 81.4% | 8 / 8 | 100.0% |
+| `src/ui/ScreenEditors.cpp` | 312 / 349 | 89.4% | 214 / 296 | 72.3% | 26 / 26 | 100.0% |
+| `src/ui/ScreenIdle.cpp` | 129 / 133 | 97.0% | 103 / 123 | 83.7% | 7 / 8 | 87.5% |
+| `src/ui/ScreenIdle.h` | 1 / 1 | 100.0% | 0 / 0 | 100.0% | 1 / 1 | 100.0% |
+| `src/ui/ScreenMenu.cpp` | 101 / 111 | 91.0% | 97 / 119 | 81.5% | 8 / 8 | 100.0% |
 | `src/ui/ScreenSetup.cpp` | 25 / 27 | 92.6% | 10 / 11 | 90.9% | 4 / 5 | 80.0% |
 | `src/ui/UIScreen.h` | 3 / 6 | 50.0% | 0 / 0 | 100.0% | 3 / 6 | 50.0% |
-| **Total `src/` (compiled)** | **6193 / 6889** | **89.9%** | **5001 / 6615** | **75.6%** | **371 / 384** | **96.6%** |
-| **Total `src/` + `lib/` (compiled)** | **6360 / 7142** | **89.1%** | **5071 / 6742** | **75.2%** | **394 / 433** | **91.0%** |
+| `src/ui/UITypes.h` | 27 / 27 | 100.0% | 7 / 8 | 87.5% | 25 / 25 | 100.0% |
+| **Total `src/` (compiled)** | **6060 / 6629** | **91.4%** | **4742 / 6059** | **78.3%** | **498 / 513** | **97.1%** |
+| **Total `src/` + `lib/` (compiled)** | **6227 / 6882** | **90.5%** | **4812 / 6186** | **77.8%** | **521 / 562** | **92.7%** |
 
 **Coverage gaps to keep in mind**:
 * `src/main.cpp` is intentionally not compiled in host-native tests (ESP32 WDT setup, `Serial.setRxBufferSize`, and `debugI2cScan`). Boot ordering and the cooperative tick loop live in `src/SystemBoot.cpp` (`bootSystem()` / `tickSystem()`, 99.2% line / 94.0% branch / 100.0% function coverage) and are shared directly with `test_system` and `test_soak`.
 * `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` (65.7% lines, 55.1% branches, 44.7% functions) retains unused upstream HD44780 API methods (cursor blink, display scroll, autoscroll).
-* `src/ui/MenuBuilder.cpp` (78.2% lines, 58.9% branches) and `src/UI.cpp` (83.5% lines, 70.8% branches) contain interactive menu branches and editor rotation paths that are only partially traversed by automated tests.
+* `src/ui/MenuBuilder.cpp` (82.6% lines, 68.8% branches) and `src/UI.cpp` (83.2% lines, 74.3% branches) contain interactive menu branches and editor rotation paths that are only partially traversed by automated tests.
 
 ---
 

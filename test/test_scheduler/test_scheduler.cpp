@@ -1666,7 +1666,7 @@ static void test_scheduler_refresh_next_before_dst_spring_forward_preserves_catc
     scheduler = Scheduler();
     storage.clear();
     scheduler.begin();
-    TEST_ASSERT_TRUE(scheduler.refreshNext()); // e.g. cancel_susp or mode edit at 00:59:30
+    TEST_ASSERT_TRUE(scheduler.refreshNext()); // e.g. CANCEL_SUSP or mode edit at 00:59:30
 
     // Roll over across spring-forward to 01:00:00 UTC (local jumps +1h, skipping skipH:30)
     setUtcNow(DateTime(2026, 3, 29, 1, 0, 0).unixtime());

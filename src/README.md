@@ -6,15 +6,15 @@ Este diretório contém o firmware do controlador ESP32. A execução é coopera
 
 - `main.cpp`, `SystemBoot.h / .cpp`: ponto de entrada ESP32 (exige ESP-IDF 5 / Core 3.x, configura WDT e buffer UART RX de 1024 B) e orquestração partilhada `bootSystem()` / `tickSystem()`, arranque seguro dos relés (`initRelayPinsSafe`), recuperação do barramento I²C (`clearI2CBus`, `recoverI2CWith`) e avaliação de suspensão no boot (`evaluateBootSuspension`).
 - `AppState.h / .cpp`: estruturas da aplicação e estado central `gState`.
-- `WateringController.h / .cpp`: fila de zonas, temporização, comutação dos relés, recusa de preempção sobre ciclos ativos e estado de recuperação persistente.
+- `WateringController.h / .cpp`: fila de zonas, máquina de estados (`Phase`: `IDLE`, `RELAY_DEADTIME`, `WATERING`, `INTER_ZONE_WAIT`), temporização, comutação dos relés, recusa de preempção sobre ciclos ativos e estado de recuperação persistente.
 - `Scheduler.h / .cpp`: cálculo limitado do próximo horário, tratamento de frequência personalizada, disparo de ciclos automáticos, recuperação adiada após colisões com `TEST`/`CUSTOM` e indicador de horário omitido (`hasSkippedSlot()`).
 - `RTClock.h / .cpp`: DS3231 no hardware, conversão local/UTC, DST europeu e avanço por software entre leituras do RTC.
 - `Storage.h / .cpp`: configuração NVS v5 redundante em dois slots alternados (`cfg` / `cfg_b`) com contador de sequência, integridade por CRC-16/CCITT em `AppConfigBlob` (72 carateres hex, retrocompatível com `cfg` v5 legado e com hook de migração `N-1`), diagnóstico de falha (`ConfigLoadResult` / `configLoadFailed()`), `save()` puro sem mutar `gState`, cache atómica de histórico (`hblob`), estado de recuperação (`recv`), marcadores `sched_tr`/`sched_sup` e intenção persistente de reposição de fábrica em duas fases (`rst_p`).
 - `History.h / .cpp`: CSV em LittleFS, cache de entradas recentes e dimensão esperada do ficheiro na NVS (`hblob`), persistência de adiamentos durante rotação em `/hist_pend.txt` e exportação série.
 - `Display.h / .cpp`, `Encoder.h / .cpp`, `UI.h / .cpp`: LCD com shadow buffer, encoder via ISR/debounce e encaminhamento dos ecrãs.
 - `Terminal.h / .cpp`: CLI Serial a 115200 baud, com leitura incremental de comandos (incluindo `stop`, `reboot`, `i2c_scan`, gestão de configurações e histórico).
-- `log.h`, `i18n.h`, `config.h`: logs, idiomas e parâmetros/hardware.
-- `ui/`: ecrãs individuais e construção de menus. O `MenuBuilder` gera ações textuais que o gestor UI encaminha (incluindo a injeção do botão "Parar Rega" quando há rega em curso).
+- `log.h`, `i18n.h`, `i18n_ui.h`, `i18n_serial.h`, `i18n/`, `config.h`: logs, idiomas modularizados (LCD e Serial separados) e parâmetros/hardware.
+- `ui/`: ecrãs individuais e construção de menus (`UITypes.h`, `MenuBuilder`, `ScreenIdle` com `IdleSnapshot`). O `MenuBuilder` gera ações tipadas (`MenuAction` / `ActionKind`) que o gestor UI encaminha (incluindo a injeção do botão "Parar Rega" quando há rega em curso).
 
 A separação por módulos é acompanhada por singletons e estado global partilhado (`gState`), uma escolha simples para este firmware de uma só aplicação, suportada para testes unitários isolados através da suite nativa com mocks em `test/` (ver [test/README.md](../test/README.md)). O encoder é o único serviço com entrada assíncrona por interrupção; o delta é protegido por secção crítica.
 

@@ -92,13 +92,12 @@ private:
     
     void _startSetup();
     bool _confirmFactoryReset();
-    void _actGoMenu(MenuID target);
     void _actSelectMode(uint8_t modeIdx);
     void _actDurPick(DurContext ctx);
     void _actBacklight(uint32_t ms);
     void _actCancelSuspension();
     void _actShowSchedule();
-    void _actShowHistory(uint8_t entryIdx);
+    void _actShowHistory(uint8_t entryIdx, uint32_t expectedKey);
     void _actConfirmTestZone(uint8_t zoneIdx);
     void _actSetupBack();
 };

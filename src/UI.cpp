@@ -389,16 +389,6 @@ bool UI::executeConfirmed(const char* tag) {
     return true;
 }
 
-void UI::_actGoMenu(MenuID target) {
-    if (target == MenuID::MANUAL && (gState.watering.active || wateringCtrl.isActive())) {
-        showWateringActiveInfo(MenuID::MAIN);
-    } else if (target == MenuID::TESTES && (gState.watering.active || wateringCtrl.isActive())) {
-        showWateringActiveInfo(MenuID::DEF);
-    } else {
-        goMenu(target);
-    }
-}
-
 void UI::_actSelectMode(uint8_t modeIdx) {
     if (modeIdx >= (uint8_t)AppMode::_COUNT) {
         LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "sel");
@@ -584,15 +574,27 @@ void UI::_actShowSchedule() {
     changeScreen(&_screenInfo);
 }
 
-void UI::_actShowHistory(uint8_t entryIdx) {
+void UI::_actShowHistory(uint8_t entryIdx, uint32_t expectedKey) {
     static_assert(NUM_ZONES == 4, "History detail hardcodes 4 zones");
     HistoryEntry entries[HISTORY_DISPLAY] = {};
     uint8_t n = history.readLast(HISTORY_DISPLAY, entries);
-    if (entryIdx >= n) {
+    int8_t matchedIdx = -1;
+    if (entryIdx < n &&
+        (expectedKey == 0 || MenuBuilder::historyEntryKey(entries[entryIdx]) == expectedKey)) {
+        matchedIdx = (int8_t)entryIdx;
+    } else if (expectedKey != 0) {
+        for (int8_t i = (int8_t)n - 1; i >= 0; i--) {
+            if (MenuBuilder::historyEntryKey(entries[i]) == expectedKey) {
+                matchedIdx = i;
+                break;
+            }
+        }
+    }
+    if (matchedIdx < 0) {
         goMenu(MenuID::HISTORICO);
         return;
     }
-    const HistoryEntry& e = entries[entryIdx];
+    const HistoryEntry& e = entries[matchedIdx];
     uint8_t m = (e.month <= 12) ? e.month : 0;
     char hdr[LCD_COLS + 1], l1[24], l2[24];
     snprintf(hdr, sizeof(hdr), "%02d/%02d %02d:%02d", e.day, m, e.hour, e.min);
@@ -642,7 +644,7 @@ void UI::dispatchAction(const MenuAction& action) {
         goIdle();
         return;
     case ActionKind::GO_MENU:
-        _actGoMenu(action.menu);
+        goMenu(action.menu);
         return;
     case ActionKind::SELECT_MODE:
         _actSelectMode(action.param);
@@ -716,7 +718,7 @@ void UI::dispatchAction(const MenuAction& action) {
         changeScreen(&_screenInfo);
         return;
     case ActionKind::SHOW_HISTORY:
-        _actShowHistory(action.param);
+        _actShowHistory(action.param, action.value);
         return;
     case ActionKind::CONFIRM_GENERAL:
         _screenConfirm.setup(TXT_CONFIRM_GEN_L1, TXT_CONFIRM_GEN_L2, MenuID::MANUAL, "general");

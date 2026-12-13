@@ -1,10 +1,28 @@
-#include "../i18n.h"
+#include "../i18n_ui.h"
 #include "MenuBuilder.h"
 #include "../AppState.h"
 #include "../History.h"
 #include <string.h>
 #include <stdio.h>
-#include <stdlib.h>
+
+uint32_t MenuBuilder::historyEntryKey(const HistoryEntry& e) {
+    uint32_t h = 2166136261UL;
+    auto mix = [&](uint8_t b) {
+        h ^= b;
+        h *= 16777619UL;
+    };
+    mix((uint8_t)(e.year & 0xFFU));
+    mix((uint8_t)((e.year >> 8) & 0xFFU));
+    mix((e.month <= 12) ? e.month : 0);
+    mix(e.day);
+    mix(e.hour);
+    mix(e.min);
+    mix((uint8_t)e.trigger);
+    for (uint8_t z = 0; z < NUM_ZONES; z++) {
+        mix(e.zone_dur[z]);
+    }
+    return (h != 0) ? h : 1UL;
+}
 
 void MenuBuilder::_addItem(MenuItem* items, uint8_t& count, const char* label, const MenuAction& action) {
     if (!items || count >= MAX_ITEMS) return;
@@ -58,8 +76,7 @@ void MenuBuilder::_buildHistoryMenu(MenuItem* items, uint8_t& count) {
                      e.day, monthAbbrev(m), e.hour, e.min,
                      e.trigger == WaterTrigger::AUTO ? TXT_HIST_TRIG_AUTO :
                      (e.trigger == WaterTrigger::CUSTOM ? TXT_HIST_TRIG_CUSTOM : TXT_HIST_TRIG_MANUAL));
-            const uint32_t key = ((uint32_t)e.day << 20) | ((uint32_t)m << 16) |
-                                 ((uint32_t)e.hour << 8) | (uint32_t)e.min;
+            const uint32_t key = historyEntryKey(e);
             _addItem(items, count, lbuf, MenuAction::showHistory((uint8_t)i, key));
         }
     }

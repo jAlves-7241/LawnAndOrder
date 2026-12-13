@@ -625,7 +625,6 @@ void WateringController::_activateQueue(const QueueEntry* candidate,
     _cycleStartValid        = gState.rtc_valid;
     memset(_zoneDurMin, 0, sizeof(_zoneDurMin));
     _queuePos               = 0;
-    _phase                  = Phase::RELAY_DEADTIME;
     _recoveryRetryCount     = 0;
     _checkpointedMin        = 0;
 

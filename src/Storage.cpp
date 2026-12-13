@@ -641,6 +641,8 @@ void Storage::update() {
         }
     };
 
+    if (!_savePending && !_triggersSavePending) return;
+
     const uint32_t nowMs = millis();
     const bool saveJustSucceeded = tryPendingSave(nowMs);
     const uint32_t trigNowMs = saveJustSucceeded ? nowMs : millis();

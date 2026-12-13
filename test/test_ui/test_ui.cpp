@@ -2702,6 +2702,59 @@ static void test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_wa
     gState.watering.active = false;
 }
 
+static void test_ui_show_history_key_resolution_and_cursor_anchoring(void) {
+    initUiIdleFixture();
+    gState.rtc_valid = true;
+    history.clear();
+
+    // Populate 3 full RAM cache entries (e0 oldest -> e2 newest)
+    HistoryEntry e0 = { 2026, 6, 15, 8, 10, { 4, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    HistoryEntry e1 = { 2026, 6, 15, 9, 20, { 0, 7, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    HistoryEntry e2 = { 2026, 6, 15, 9, 20, { 0, 0, 9, 0 }, WaterTrigger::CUSTOM, 0 }; // same minute, distinct trigger/dur
+    history.record(e0);
+    history.record(e1);
+    history.record(e2);
+
+    // Same-minute entries with distinct triggers/durations must yield distinct keys
+    TEST_ASSERT_NOT_EQUAL_UINT32(MenuBuilder::historyEntryKey(e1), MenuBuilder::historyEntryKey(e2));
+
+    // Open MenuID::HISTORICO: item 0 = e2 (newest), item 1 = e1, item 2 = e0, item 3 = Back
+    testUi.goMenu(MenuID::HISTORICO);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL_UINT8(4, testUi.getScreenMenu()._itemCount);
+    const MenuAction actE2 = testUi.getScreenMenu()._items[0].action;
+    const MenuAction actE1 = testUi.getScreenMenu()._items[1].action;
+    const MenuAction actE0 = testUi.getScreenMenu()._items[2].action;
+    TEST_ASSERT_EQUAL(ActionKind::SHOW_HISTORY, actE1.kind);
+
+    // 1. Direct dispatch opens ScreenInfo with exact entry header & zone durations
+    testUi.dispatchAction(actE1);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(0), "15/06 09:20") != nullptr);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), "7m") != nullptr);
+
+    // 2. Live-rebuild cursor anchoring when viewing MenuID::HISTORICO on e1 and a new record arrives
+    testUi.goMenu(MenuID::HISTORICO);
+    testUi.getScreenMenu()._cur = 1; // pointing at e1 (key == actE1.value)
+    HistoryEntry e3 = { 2026, 6, 16, 10, 30, { 0, 0, 0, 12 }, WaterTrigger::AUTO, 0 };
+    history.record(e3); // evicts e0; cache is now [e1, e2, e3], menu items [e3, e2, e1, Back]
+    testUi.update();
+    TEST_ASSERT_EQUAL_UINT8(2, testUi.getScreenMenu()._cur); // cursor stayed anchored on e1!
+    TEST_ASSERT_EQUAL_UINT32(actE1.value, testUi.getScreenMenu()._items[2].action.value);
+
+    // 3. Same-tick cache shift: stale action built before e3 arrived (actE2 had idx=2, now at idx=1)
+    //    must still resolve to e2 via its expectedKey instead of opening e3 at idx=2
+    testUi.dispatchAction(actE2);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(0), "15/06 09:20") != nullptr);
+    TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(2), "9m") != nullptr);
+
+    // 4. Evicted entry: stale action for e0 (no longer in 3-entry cache) falls back cleanly to MenuID::HISTORICO
+    testUi.dispatchAction(actE0);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::HISTORICO, testUi.getScreenMenu()._mid);
+}
+
 };
 
 void setUp(void) {
@@ -2806,5 +2859,6 @@ int main(void) {
     RUN_UT(test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_evicts_menus);
     RUN_UT(test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear_fail);
     RUN_UT(test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_watering);
+    RUN_UT(test_ui_show_history_key_resolution_and_cursor_anchoring);
     return UNITY_END();
 }

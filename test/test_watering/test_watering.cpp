@@ -93,7 +93,7 @@ static void test_watering_dead_time_and_relay_activation(void) {
     wateringCtrl.update();
 
     // Dead-time elapsed -> Relay 1 must be ON!
-    TEST_ASSERT_FALSE(wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME);
+    TEST_ASSERT_TRUE(wateringCtrl.phase() == WateringController::Phase::WATERING);
     TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
     TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_2));
     TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_3));
@@ -113,6 +113,7 @@ static void test_watering_emergency_stop(void) {
     wateringCtrl.stop();
 
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_TRUE(wateringCtrl.phase() == WateringController::Phase::IDLE);
     TEST_ASSERT_FALSE(gState.watering.active);
     // All relays must immediately be OFF
     TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
@@ -171,8 +172,9 @@ static void test_watering_blackout_recovery_resumes_interrupted_cycle(void) {
     // 3. Re-initialize controller (simulating reboot)
     wateringCtrl.begin();
 
-    // 4. Verify cycle resumed from Zone 2
+    // 4. Verify cycle resumed from Zone 2 in inter-zone wait
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_TRUE(wateringCtrl.phase() == WateringController::Phase::INTER_ZONE_WAIT);
     TEST_ASSERT_EQUAL_UINT8(1, wateringCtrl._queuePos);
     TEST_ASSERT_EQUAL_UINT8(2, wateringCtrl._queue[wateringCtrl._queuePos].zone_idx);
 }
@@ -201,7 +203,7 @@ static void test_watering_multi_zone_sequence_and_history_logging(void) {
     // 1. Pass dead-time for Zone 0
     advanceMockMillis(60);
     wateringCtrl.update();
-    TEST_ASSERT_FALSE(wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME);
+    TEST_ASSERT_TRUE(wateringCtrl.phase() == WateringController::Phase::WATERING);
     TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1)); // Zone 0 ON
 
     // 2. Complete Zone 0 duration (1 min = 60000 ms)
@@ -226,7 +228,7 @@ static void test_watering_multi_zone_sequence_and_history_logging(void) {
     // 5. Pass dead-time for Zone 2
     advanceMockMillis(60);
     wateringCtrl.update();
-    TEST_ASSERT_FALSE(wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME);
+    TEST_ASSERT_TRUE(wateringCtrl.phase() == WateringController::Phase::WATERING);
     TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_3)); // Zone 2 ON
 
     // 6. Complete Zone 2 duration (2 min = 120000 ms)
@@ -235,6 +237,7 @@ static void test_watering_multi_zone_sequence_and_history_logging(void) {
 
     // 7. Verify cycle finished and relays OFF
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_TRUE(wateringCtrl.phase() == WateringController::Phase::IDLE);
     TEST_ASSERT_FALSE(gState.watering.active);
     TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_3));
 
@@ -732,7 +735,7 @@ static void test_watering_inter_zone_wait_pin_refresh_and_clamped_start_log(void
     wateringCtrl.update();
     TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
 
-    // Complete Zone 1 -> enter 5 s inter-zone wait (_isWaiting)
+    // Complete Zone 1 -> enter 5 s inter-zone wait (Phase::INTER_ZONE_WAIT)
     advanceMockMillis(60000UL);
     wateringCtrl.update();
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
