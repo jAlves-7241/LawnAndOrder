@@ -1,7 +1,7 @@
 #include "RTClock.h"
 #include "Storage.h"
 #include "log.h"
-#include "i18n.h"
+#include "i18n_serial.h"
 #include <Wire.h>
 
 RTClock rtclock;

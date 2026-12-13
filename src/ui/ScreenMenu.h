@@ -28,5 +28,5 @@ private:
     AppMode _lastMode = AppMode::DESATIVADO;
     uint32_t _lastHistRev = 0;
 
-    void dispatch(UI& ui, const char* action);
+    void dispatch(UI& ui, const MenuAction& action);
 };

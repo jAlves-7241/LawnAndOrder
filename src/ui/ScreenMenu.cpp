@@ -45,9 +45,9 @@ void ScreenMenu::update(UI& ui) {
     if ((_mid == MenuID::MAIN && _lastWateringActive != gState.watering.active) ||
         (_mid == MenuID::PROG && (_lastSuspended != gState.suspended || _lastMode != gState.mode)) ||
         (_mid == MenuID::HISTORICO && _lastHistRev != history.revision())) {
-        char prevAction[sizeof(_items[0].action)] = {};
+        MenuAction prevAction = MenuAction::none();
         if (_itemCount > 0 && _cur < _itemCount) {
-            strlcpy(prevAction, _items[_cur].action, sizeof(prevAction));
+            prevAction = _items[_cur].action;
         }
         _lastWateringActive = gState.watering.active;
         _lastSuspended = gState.suspended;
@@ -58,10 +58,14 @@ void ScreenMenu::update(UI& ui) {
             _cur = 0;
             _off = 0;
         } else {
-            // Keep cursor anchored to the same menu action when dynamic items (e.g. "stop_now") appear/disappear
-            if (prevAction[0] != '\0') {
+            // Keep cursor anchored to the same menu action when dynamic items (e.g. STOP_NOW) appear/disappear
+            if (prevAction) {
                 for (uint8_t i = 0; i < _itemCount; i++) {
-                    if (strcmp(_items[i].action, prevAction) == 0) {
+                    bool same = (prevAction.kind == ActionKind::SHOW_HISTORY)
+                        ? (_items[i].action.kind == ActionKind::SHOW_HISTORY &&
+                           _items[i].action.value == prevAction.value)
+                        : (_items[i].action == prevAction);
+                    if (same) {
                         _cur = i;
                         break;
                     }
@@ -104,8 +108,7 @@ void ScreenMenu::handleRotation(UI& ui, int8_t dir) {
 
 void ScreenMenu::handleClick(UI& ui) {
     if (_itemCount == 0 || _cur >= _itemCount) return;
-    char actionCopy[sizeof(_items[0].action)];
-    strlcpy(actionCopy, _items[_cur].action, sizeof(actionCopy));
+    const MenuAction actionCopy = _items[_cur].action;
     dispatch(ui, actionCopy);
 }
 
@@ -158,6 +161,6 @@ void ScreenMenu::render(UI& ui) {
     ui.getDisplay().setRows(hbuf, rows[0], rows[1], rows[2]);
 }
 
-void ScreenMenu::dispatch(UI& ui, const char* action) {
+void ScreenMenu::dispatch(UI& ui, const MenuAction& action) {
     ui.dispatchAction(action);
 }

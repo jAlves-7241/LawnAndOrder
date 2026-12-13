@@ -2,7 +2,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "log.h"
-#include "i18n.h"
+#include "i18n_serial.h"
 
 Display::Display()
     : _lcd(LCD_ADDR, LCD_COLS, LCD_ROWS),

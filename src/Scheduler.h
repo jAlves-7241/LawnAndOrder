@@ -82,6 +82,10 @@ public:
     // Returns true if at least one zone is enabled with duration_min > 0.
     static bool hasEnabledZones();
 
+    // Anchor gState.custom_ref_day to today's local day when PERSONALIZADO is active,
+    // RTC is valid, and no anchor has been set yet.
+    static bool anchorCustomRefDayIfNeeded();
+
     // True when a scheduled slot was skipped because another watering run was active.
     bool    hasSkippedSlot() const { return _hasSkippedSlot; }
     uint8_t skippedHour()    const { return _skippedHour; }

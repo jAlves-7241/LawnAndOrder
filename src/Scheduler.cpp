@@ -1,4 +1,4 @@
-#include "i18n.h"
+#include "i18n_serial.h"
 #include "Scheduler.h"
 #include "WateringController.h"
 #include "Storage.h"
@@ -1070,4 +1070,18 @@ bool Scheduler::_dayMatches(const ModeSchedule& sched, uint32_t candidate_day_19
         default:
             return false;
     }
+}
+
+bool Scheduler::anchorCustomRefDayIfNeeded() {
+    if (gState.mode != AppMode::PERSONALIZADO ||
+        gState.custom_ref_day != CUSTOM_REF_DAY_UNSET ||
+        !gState.rtc_valid) {
+        return false;
+    }
+    const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    if (cs.day_pattern != DayPattern::EVERY_X_DAYS || cs.slot_count == 0) {
+        return false;
+    }
+    gState.custom_ref_day = RTClock::localDay1970(gState.now.year, gState.now.month, gState.now.day);
+    return true;
 }

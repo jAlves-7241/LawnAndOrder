@@ -10,6 +10,13 @@
 
 class WateringController {
 public:
+    enum class Phase : uint8_t {
+        IDLE = 0,
+        RELAY_DEADTIME,
+        WATERING,
+        INTER_ZONE_WAIT
+    };
+
     WateringController();
 
     void begin();
@@ -22,7 +29,8 @@ public:
     void flushPendingRecoveryClear();
     void update();
 
-    bool         isActive()                        const { return _active; }
+    Phase        phase()                           const { return _phase; }
+    bool         isActive()                        const { return _phase != Phase::IDLE; }
     uint8_t      currentZone()                     const { return _zoneIdx; }
     WaterTrigger activeTrigger()                   const { return _runTrigger; }
     bool         hasPendingRecoveryClear()         const { return _recoveryClearPending; }
@@ -39,9 +47,7 @@ private:
     uint8_t    _queueLen;
     uint8_t    _queuePos;
 
-    bool     _active;
-    bool     _isWaiting;
-    bool     _isRelayDeadTimeWaiting;
+    Phase    _phase;
     bool     _cycleStartValid;
     bool     _recoveryClearPending;
     uint8_t  _recoveryClearRetries;
@@ -62,7 +68,7 @@ private:
 
     static uint32_t _clearRetryBackoffMs(uint8_t attempts);
     bool _activeOwnsRecovery() const {
-        return _active && _runTrigger != WaterTrigger::TEST && _cycleStartValid;
+        return isActive() && _runTrigger != WaterTrigger::TEST && _cycleStartValid;
     }
     void _activateQueue(const QueueEntry* candidate, uint8_t candidateLen,
                         WaterTrigger trigger);

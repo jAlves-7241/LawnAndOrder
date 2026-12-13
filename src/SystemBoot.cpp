@@ -17,7 +17,7 @@
 #include "UI.h"
 #include "WateringController.h"
 #include "log.h"
-#include "i18n.h"
+#include "i18n_serial.h"
 
 void initRelayPinsSafe() {
     // On Arduino-ESP32 Core 3.x (periman), digitalWrite() before pinMode() is ignored,

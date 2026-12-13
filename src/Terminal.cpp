@@ -1,4 +1,4 @@
-#include "i18n.h"
+#include "i18n_serial.h"
 #include "Terminal.h"
 #include "AppState.h"
 #include "History.h"

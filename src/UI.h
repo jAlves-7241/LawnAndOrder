@@ -40,7 +40,7 @@ public:
 
     bool flagConfigChanged();
     bool executeConfirmed(const char* tag);
-    void dispatchAction(const char* action);
+    void dispatchAction(const MenuAction& action);
 
     // Get screens
     ScreenIdle& getScreenIdle() { return _screenIdle; }
@@ -92,13 +92,13 @@ private:
     
     void _startSetup();
     bool _confirmFactoryReset();
-    void _actGo(const char* target);
-    void _actSelectMode(const char* action);
-    void _actDurPick(const char* type);
-    void _actBacklight(const char* action);
+    void _actGoMenu(MenuID target);
+    void _actSelectMode(uint8_t modeIdx);
+    void _actDurPick(DurContext ctx);
+    void _actBacklight(uint32_t ms);
     void _actCancelSuspension();
     void _actShowSchedule();
-    void _actInfo(const char* payload);
-    void _actConfirm(const char* payload);
+    void _actShowHistory(uint8_t entryIdx);
+    void _actConfirmTestZone(uint8_t zoneIdx);
     void _actSetupBack();
 };

@@ -1,4 +1,4 @@
-#include "i18n.h"
+#include "i18n_serial.h"
 #include "WateringController.h"
 #include "Scheduler.h"
 #include "Storage.h"
@@ -20,7 +20,7 @@ WateringController wateringCtrl;
 // ─────────────────────────────────────────────────────────
 WateringController::WateringController()
     : _queueLen(0), _queuePos(0),
-      _active(false), _isWaiting(false), _isRelayDeadTimeWaiting(false),
+      _phase(Phase::IDLE),
       _cycleStartValid(false), _recoveryClearPending(false), _recoveryClearRetries(0),
       _recoveryRetryCount(0), _zoneIdx(0),
       _zoneStartMs(0), _zoneDurationMs(0), _waitStartMs(0), _relayWaitStartMs(0),
@@ -141,9 +141,7 @@ void WateringController::begin() {
     }
     _queueLen = 0;
     _queuePos = 0;
-    _active = false;
-    _isWaiting = false;
-    _isRelayDeadTimeWaiting = false;
+    _phase = Phase::IDLE;
     _cycleStartValid = false;
     _recoveryClearPending = false;
     _recoveryClearRetries = 0;
@@ -213,7 +211,6 @@ void WateringController::_tryRecoverInterruptedCycle() {
             rs.retry_count++;
             if (storage.saveRecoveryState(rs)) {
                 _recoveryRetryCount = rs.retry_count;
-                _active = true;
                 _cycleStartValid = true;
                 _runTrigger = rs.trigger;
                 _queueLen = rs.queueLen;
@@ -232,7 +229,7 @@ void WateringController::_tryRecoverInterruptedCycle() {
                       (unsigned)_zoneIdx + 1U,
                       (_zoneIdx < NUM_ZONES) ? gState.zones[_zoneIdx].name : "-");
                 if (_queuePos > 0) {
-                    _isWaiting = true;
+                    _phase = Phase::INTER_ZONE_WAIT;
                     _waitStartMs = millis();
                     _syncState();
                 } else {
@@ -257,7 +254,7 @@ void WateringController::_tryRecoverInterruptedCycle() {
 // ─────────────────────────────────────────────────────────
 
 bool WateringController::startGeneral(WaterTrigger trigger) {
-    if (_active) {
+    if (isActive()) {
         LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
         return false;
     }
@@ -301,7 +298,7 @@ bool WateringController::startCustom(const bool zones[NUM_ZONES],
         LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_NO_ZONES);
         return false;
     }
-    if (_active) {
+    if (isActive()) {
         LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
         return false;
     }
@@ -336,7 +333,7 @@ bool WateringController::startTest(int8_t zone_idx) {
               (unsigned)NUM_ZONES);
         return false;
     }
-    if (_active) {
+    if (isActive()) {
         LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_ALREADY_ACTIVE);
         return false;
     }
@@ -363,9 +360,9 @@ bool WateringController::startTest(int8_t zone_idx) {
 }
 
 void WateringController::stop() {
-    if (_active) {
+    if (isActive()) {
         _deactivateAll();
-        if (!_isWaiting && !_isRelayDeadTimeWaiting && _zoneIdx < NUM_ZONES) {
+        if (_phase == Phase::WATERING && _zoneIdx < NUM_ZONES) {
             uint32_t elapsed = millis() - _zoneStartMs;
             // Se correu menos de 30s, registar 0 min (evita "1 min" para interrupcoes imediatas)
             uint8_t ran_min = 0;
@@ -396,15 +393,13 @@ void WateringController::stop() {
                       (unsigned)loggedMin);
 #endif
             }
-        } else if ((_isWaiting || _queuePos > 0) && _zoneIdx < NUM_ZONES) {
+        } else if ((_phase == Phase::INTER_ZONE_WAIT || _queuePos > 0) && _zoneIdx < NUM_ZONES) {
             // Avoid reporting a transition between zones if stopped during initial dead-time
             LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_STOP_DURING_WAIT,
                   (int)_zoneIdx + 1,
                   gState.zones[_zoneIdx].name);
         }
-        _active = false;
-        _isWaiting = false;
-        _isRelayDeadTimeWaiting = false;
+        _phase = Phase::IDLE;
         _recoveryRetryCount = 0;
         _checkpointedMin = 0;
         _queueLen = 0;
@@ -437,7 +432,6 @@ void WateringController::flushPendingRecoveryClear() {
 void WateringController::_stepInterZoneWait(uint32_t nowMs) {
     uint32_t waitElapsed = nowMs - _waitStartMs;
     if (waitElapsed >= ZONE_WAIT_DELAY_MS) {
-        _isWaiting = false;
         _startNextZone();
         return;
     }
@@ -457,7 +451,7 @@ void WateringController::_stepRelayDeadTime(uint32_t nowMs) {
         stop();
         return;
     }
-    _isRelayDeadTimeWaiting = false;
+    _phase = Phase::WATERING;
     digitalWrite(_relayPins[_zoneIdx], RELAY_ON);
     _zoneStartMs = millis();
     _lastPinRefreshMs = _zoneStartMs;
@@ -515,14 +509,14 @@ void WateringController::_completeActiveZone(uint32_t effectiveDurationMs, bool 
     if (_queuePos < _queueLen) {
         LOG_D(TXT_LOG_TAG_WATER, TXT_LOG_ZONE_DONE_WAIT,
               (int)_zoneIdx + 1, (unsigned long)(ZONE_WAIT_DELAY_MS / 1000UL));
-        _isWaiting = true;
+        _phase = Phase::INTER_ZONE_WAIT;
         _waitStartMs = millis();
         _zoneIdx = _queue[_queuePos].zone_idx;
         gState.watering.progress_pct = 0;
         _syncState();
         _saveRecoveryState(true);
     } else {
-        _active = false;
+        _phase = Phase::IDLE;
         _queueLen = 0;
         _syncState();
         LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_CYCLE_DONE);
@@ -580,23 +574,24 @@ void WateringController::update() {
         }
         nowMs = millis();
     }
-    if (!_active) {
-        // Re-assert idle relay outputs every 1 s against EMI transients
-        if (nowMs - _lastPinRefreshMs >= 1000UL) {
-            _lastPinRefreshMs = nowMs;
-            _deactivateAll();
-        }
-        return;
+    switch (_phase) {
+        case Phase::IDLE:
+            // Re-assert idle relay outputs every 1 s against EMI transients
+            if (nowMs - _lastPinRefreshMs >= 1000UL) {
+                _lastPinRefreshMs = nowMs;
+                _deactivateAll();
+            }
+            break;
+        case Phase::INTER_ZONE_WAIT:
+            _stepInterZoneWait(nowMs);
+            break;
+        case Phase::RELAY_DEADTIME:
+            _stepRelayDeadTime(nowMs);
+            break;
+        case Phase::WATERING:
+            _stepActiveZone(nowMs);
+            break;
     }
-    if (_isWaiting) {
-        _stepInterZoneWait(nowMs);
-        return;
-    }
-    if (_isRelayDeadTimeWaiting) {
-        _stepRelayDeadTime(nowMs);
-        return;
-    }
-    _stepActiveZone(nowMs);
 }
 
 // ─────────────────────────────────────────────────────────
@@ -630,9 +625,7 @@ void WateringController::_activateQueue(const QueueEntry* candidate,
     _cycleStartValid        = gState.rtc_valid;
     memset(_zoneDurMin, 0, sizeof(_zoneDurMin));
     _queuePos               = 0;
-    _active                 = true;
-    _isWaiting              = false;
-    _isRelayDeadTimeWaiting = false;
+    _phase                  = Phase::RELAY_DEADTIME;
     _recoveryRetryCount     = 0;
     _checkpointedMin        = 0;
 
@@ -643,7 +636,7 @@ void WateringController::_activateQueue(const QueueEntry* candidate,
 bool WateringController::_buildQueue(const bool zones[NUM_ZONES],
                                      uint32_t dur_ms,
                                      WaterTrigger trigger) {
-    if (_active || !zones || dur_ms == 0) return false;
+    if (isActive() || !zones || dur_ms == 0) return false;
     if (trigger != WaterTrigger::TEST && dur_ms > (uint32_t)ZONE_MAX_DUR_MIN * 60000UL) return false;
 
     QueueEntry candidate[NUM_ZONES];
@@ -752,7 +745,7 @@ void WateringController::_saveRecoveryState(bool active) {
 void WateringController::_activateRelay() {
     _deactivateAll();
 
-    _isRelayDeadTimeWaiting = true;
+    _phase = Phase::RELAY_DEADTIME;
     _relayWaitStartMs = millis();
 }
 
@@ -762,17 +755,18 @@ void WateringController::_deactivateAll() {
 }
 
 void WateringController::_syncState() {
-    gState.watering.active      = _active;
-    gState.watering.is_waiting  = _isWaiting;
-    gState.watering.zone_idx    = _active ? _zoneIdx : 0;
-    gState.watering.queue_total = _active ? _queueLen : 0;
-    gState.watering.queue_step  = (_active && _queueLen > 0) ? (uint8_t)(_queuePos + 1U) : 0;
-    if (!_active) {
+    const bool active = isActive();
+    gState.watering.active      = active;
+    gState.watering.is_waiting  = (_phase == Phase::INTER_ZONE_WAIT);
+    gState.watering.zone_idx    = active ? _zoneIdx : 0;
+    gState.watering.queue_total = active ? _queueLen : 0;
+    gState.watering.queue_step  = (active && _queueLen > 0) ? (uint8_t)(_queuePos + 1U) : 0;
+    if (!active) {
         gState.watering.progress_pct  = 0;
         gState.watering.remaining_sec = 0;
-    } else if (_isWaiting) {
+    } else if (_phase == Phase::INTER_ZONE_WAIT) {
         gState.watering.remaining_sec = (uint16_t)((ZONE_WAIT_DELAY_MS + 999UL) / 1000UL);
-    } else if (_isRelayDeadTimeWaiting || gState.watering.progress_pct == 0) {
+    } else if (_phase == Phase::RELAY_DEADTIME || gState.watering.progress_pct == 0) {
         uint32_t effMs = _effectiveZoneDurationMs();
         gState.watering.remaining_sec = (uint16_t)((effMs + 999UL) / 1000UL);
     }

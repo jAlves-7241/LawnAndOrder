@@ -53,3 +53,69 @@ enum class SetupStep : uint8_t {
     ZONE_CONFIG,   // configurar zonas
     COMPLETE,      // ecrã final
 };
+
+// ─────────────────────────────────────────────────────────
+// Typed UI Menu Actions
+// ─────────────────────────────────────────────────────────
+enum class ActionKind : uint8_t {
+    NONE = 0,
+    GO_IDLE,
+    GO_MENU,
+    SELECT_MODE,
+    CFG_ZONE,
+    TOGGLE_CUSTOM_ZONE,
+    DUR_PICK,
+    DATE_EDIT_RTC,
+    TIME_EDIT_CYCLE,
+    TOGGLE_DST,
+    SET_BACKLIGHT,
+    STOP_NOW,
+    CANCEL_SUSP,
+    SHOW_SCHEDULE,
+    SHOW_FIRMWARE,
+    SHOW_HISTORY,
+    CONFIRM_GENERAL,
+    CONFIRM_RESET,
+    CONFIRM_TEST_ALL,
+    CONFIRM_TEST_ZONE,
+    SETUP_ADVANCE,
+    SETUP_BACK,
+};
+
+struct MenuAction {
+    ActionKind kind  = ActionKind::NONE;
+    MenuID     menu  = MenuID::MAIN;
+    uint8_t    param = 0;
+    uint32_t   value = 0;
+
+    bool operator==(const MenuAction& o) const {
+        return kind == o.kind && menu == o.menu && param == o.param && value == o.value;
+    }
+    bool operator!=(const MenuAction& o) const { return !(*this == o); }
+    explicit operator bool() const { return kind != ActionKind::NONE; }
+
+    static MenuAction none() { return {}; }
+    static MenuAction goIdle() { return { ActionKind::GO_IDLE, MenuID::MAIN, 0, 0 }; }
+    static MenuAction goMenu(MenuID m) { return { ActionKind::GO_MENU, m, 0, 0 }; }
+    static MenuAction selectMode(uint8_t m) { return { ActionKind::SELECT_MODE, MenuID::MAIN, m, 0 }; }
+    static MenuAction cfgZone(uint8_t z) { return { ActionKind::CFG_ZONE, MenuID::MAIN, z, 0 }; }
+    static MenuAction toggleCustomZone(uint8_t z) { return { ActionKind::TOGGLE_CUSTOM_ZONE, MenuID::MAIN, z, 0 }; }
+    static MenuAction durPick(DurContext ctx) { return { ActionKind::DUR_PICK, MenuID::MAIN, (uint8_t)ctx, 0 }; }
+    static MenuAction dateEditRtc() { return { ActionKind::DATE_EDIT_RTC, MenuID::MAIN, 0, 0 }; }
+    static MenuAction timeEditCycle(uint8_t c) { return { ActionKind::TIME_EDIT_CYCLE, MenuID::MAIN, c, 0 }; }
+    static MenuAction toggleDst() { return { ActionKind::TOGGLE_DST, MenuID::MAIN, 0, 0 }; }
+    static MenuAction setBacklight(uint32_t ms) { return { ActionKind::SET_BACKLIGHT, MenuID::MAIN, 0, ms }; }
+    static MenuAction stopNow() { return { ActionKind::STOP_NOW, MenuID::MAIN, 0, 0 }; }
+    static MenuAction cancelSusp() { return { ActionKind::CANCEL_SUSP, MenuID::MAIN, 0, 0 }; }
+    static MenuAction showSchedule() { return { ActionKind::SHOW_SCHEDULE, MenuID::MAIN, 0, 0 }; }
+    static MenuAction showFirmware() { return { ActionKind::SHOW_FIRMWARE, MenuID::MAIN, 0, 0 }; }
+    static MenuAction showHistory(uint8_t entryIdx, uint32_t key) {
+        return { ActionKind::SHOW_HISTORY, MenuID::HISTORICO, entryIdx, key };
+    }
+    static MenuAction confirmGeneral() { return { ActionKind::CONFIRM_GENERAL, MenuID::MANUAL, 0, 0 }; }
+    static MenuAction confirmReset() { return { ActionKind::CONFIRM_RESET, MenuID::DEF_AVANCADO, 0, 0 }; }
+    static MenuAction confirmTestAll() { return { ActionKind::CONFIRM_TEST_ALL, MenuID::TESTES, 0, 0 }; }
+    static MenuAction confirmTestZone(uint8_t z) { return { ActionKind::CONFIRM_TEST_ZONE, MenuID::TESTES, z, 0 }; }
+    static MenuAction setupAdvance() { return { ActionKind::SETUP_ADVANCE, MenuID::MAIN, 0, 0 }; }
+    static MenuAction setupBack() { return { ActionKind::SETUP_BACK, MenuID::MAIN, 0, 0 }; }
+};
