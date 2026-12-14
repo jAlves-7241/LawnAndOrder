@@ -36,13 +36,14 @@ uint32_t WateringController::_clearRetryBackoffMs(uint8_t attempts) {
     return nvsRetryBackoffMs(attempts);
 }
 
-static bool _validateRecoveryState(const RecoveryState& rs) {
+static bool _validateRecoveryState(const RecoveryState& rs, bool quiet = false) {
+    (void)quiet;
     const bool validTrigger = (rs.trigger == WaterTrigger::AUTO ||
                                rs.trigger == WaterTrigger::MANUAL ||
                                rs.trigger == WaterTrigger::CUSTOM);
     if (rs.queueLen == 0 || rs.queueLen > NUM_ZONES ||
         rs.queuePos >= rs.queueLen || !validTrigger) {
-        LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_STATE_INV);
+        if (!quiet) LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_STATE_INV);
         return false;
     }
     uint8_t seenZonesMask = 0;
@@ -51,14 +52,14 @@ static bool _validateRecoveryState(const RecoveryState& rs) {
         uint32_t durMs = rs.queue[i].duration_ms;
         if (z >= NUM_ZONES || (seenZonesMask & (1U << z)) != 0 ||
             durMs < 60000UL || durMs > (uint32_t)ZONE_MAX_DUR_MIN * 60000UL) {
-            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_ZONE_INV);
+            if (!quiet) LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_ZONE_INV);
             return false;
         }
         seenZonesMask |= (uint8_t)(1U << z);
     }
     for (uint8_t z = 0; z < NUM_ZONES; z++) {
         if (rs.zone_dur_min[z] > ZONE_MAX_DUR_MIN) {
-            LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_DUR_INV);
+            if (!quiet) LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_REC_DUR_INV);
             return false;
         }
     }
@@ -424,6 +425,26 @@ void WateringController::flushPendingRecoveryClear() {
     if (_recoveryClearPending && !_activeOwnsRecovery()) {
         _clearRecoveryState(true);
     }
+}
+
+bool WateringController::willResumeAfterReboot() {
+    if (!isActive() || _runTrigger == WaterTrigger::TEST) return false;
+    if (!gState.rtc_valid || !gState.setup_done || storage.configLoadFailed()) return false;
+    if (_runTrigger == WaterTrigger::AUTO &&
+        (gState.mode == AppMode::DESATIVADO || gState.suspended)) {
+        return false;
+    }
+    RecoveryState rs = {};
+    if (!storage.loadRecoveryState(rs) || !rs.active) return false;
+    if (!_validateRecoveryState(rs, true)) return false;
+    if ((rs.trigger == WaterTrigger::AUTO || _hasRecordedZoneDur(rs)) &&
+        _isSubsumedByLatestHistory(rs)) {
+        return false;
+    }
+    if (rs.retry_count >= MAX_RECOVERY_RETRIES) return false;
+    if (rs.start_unix_time < UNIX_MIN_VALID || rs.start_unix_time > UNIX_MAX_VALID) return false;
+    const uint32_t remaining_sec = _computeRemainingRecoverySec(rs);
+    return !scheduler.isCycleExpired(rs.start_unix_time, gState.now, remaining_sec, true);
 }
 
 // ─────────────────────────────────────────────────────────

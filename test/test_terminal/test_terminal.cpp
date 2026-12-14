@@ -51,6 +51,7 @@ void setUp(void) {
     _ui_refreshed_clock = false;
     _ui_disp_fault = false;
     rtclock = RTClock();
+    mockRtc.resetMock();
     storage = Storage();
     history = History();
     wateringCtrl = WateringController();
@@ -315,6 +316,7 @@ static void test_terminal_stop_command(void) {
 
 static void test_terminal_set_time_rejects_trailing_garbage_and_plus_sign(void) {
     rtclock = RTClock();
+    mockRtc.resetMock();
     gState.rtc_valid = false;
 
     // 1. Trailing garbage after valid timestamp
@@ -619,7 +621,7 @@ static void test_logging_export_suppression_summary_and_human_modes(void) {
 static void test_terminal_sw_clock_status_pipelined_export_and_wipe_failure(void) {
     // 1. Software clock (rtc_valid == true, mockPresent == false) reports TXT_TERM_STAT_RTC_SW and omits Unix Time
     rtclock._found = false;
-    rtclock._rtc.mockPresent = false;
+    mockRtc.mockPresent = false;
     TEST_ASSERT_FALSE(rtclock.set(2026, 6, 15, 11, 20, 0));
     TEST_ASSERT_TRUE(gState.rtc_valid);
 
@@ -696,6 +698,7 @@ static void test_terminal_sw_clock_status_pipelined_export_and_wipe_failure(void
 
 static void test_terminal_status_reports_and_clears_rtc_battery_warning(void) {
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     rtclock.set(2026, 6, 15, 12, 0, 0);
 
@@ -707,7 +710,7 @@ static void test_terminal_status_reports_and_clears_rtc_battery_warning(void) {
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_RTC_BAT) == std::string::npos);
 
     // 2. Mid-run battery failure restored from RAM still shows battery warning in status
-    rtclock._rtc.mockLostPower = true;
+    mockRtc.mockLostPower = true;
     advanceMockMillis(31000);
     rtclock.update();
     TEST_ASSERT_TRUE(rtclock.isBatteryLow());
@@ -897,6 +900,7 @@ static void test_terminal_expired_clear_history_appends_blank_line(void) {
 
 static void test_terminal_set_time_reports_effective_dst_gap_and_utc_range_rejection(void) {
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     gState.auto_dst = true;
 
@@ -940,6 +944,7 @@ static void test_terminal_set_time_reports_effective_dst_gap_and_utc_range_rejec
 
 static void test_terminal_import_config_clears_expired_suspension_immediately(void) {
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     TEST_ASSERT_TRUE(rtclock.set(2026, 6, 15, 10, 0, 0));
     const uint32_t nowUnix = gState.now.unix;
@@ -1677,6 +1682,46 @@ static void test_terminal_clear_history_retries_leftover_pending_and_clears_rese
     TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
 }
 
+static void test_terminal_reboot_omits_active_notice_when_safety_gap_blocks_resume(void) {
+    // F1: reboot must not promise automatic resume when SAFETY_GAP_SEC will abort recovery on boot
+    gState.setup_done = true;
+    gState.mode = AppMode::FRACO; // single daily slot at 08:00
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+    TEST_ASSERT_TRUE(storage.save());
+
+    // 1. Start MANUAL at 07:00 (only 1 h before 08:00 slot -> < SAFETY_GAP_SEC 2 h)
+    rtclock.set(2026, 6, 15, 7, 0, 0);
+    scheduler.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    TEST_ASSERT_FALSE(wateringCtrl.willResumeAfterReboot());
+
+    Serial.reset();
+    ESP.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) == std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_SCHED_REC_GAP) == std::string::npos);
+    wateringCtrl.stop();
+
+    // 2. Start MANUAL at 09:00 (23 h before next 08:00 slot -> > SAFETY_GAP_SEC 2 h)
+    rtclock.set(2026, 6, 15, 9, 0, 0);
+    scheduler.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    TEST_ASSERT_TRUE(wateringCtrl.willResumeAfterReboot());
+
+    Serial.reset();
+    ESP.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) != std::string::npos);
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -1727,5 +1772,6 @@ int main(void) {
     RUN_UT(test_terminal_import_config_setup_done_guard_and_preanchors_custom_ref_day);
     RUN_UT(test_terminal_p2_single_cmd_per_tick_and_tab_separator);
     RUN_UT(test_terminal_clear_history_retries_leftover_pending_and_clears_reset_marker);
+    RUN_UT(test_terminal_reboot_omits_active_notice_when_safety_gap_blocks_resume);
     return UNITY_END();
 }

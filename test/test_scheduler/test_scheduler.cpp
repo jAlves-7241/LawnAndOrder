@@ -17,6 +17,7 @@
 void setUp(void) {
     resetAllTestMocks();
     rtclock = RTClock();
+    mockRtc.resetMock();
     storage = Storage();
     history = History();
     wateringCtrl = WateringController();
@@ -363,6 +364,7 @@ static void test_scheduler_cycle_expired_bounds_and_overflow_safety(void) {
 static void test_scheduler_last_triggers_persist_across_reboot(void) {
     storage.begin();
     rtclock = RTClock();
+    mockRtc.resetMock();
     gState.mode = AppMode::MEDIO;
     uint32_t t1 = 1792915200UL; // 2026-10-25 08:00:00
     gState.now = { 2026, 10, 25, SCHED_MEDIO_SLOT0_H, SCHED_MEDIO_SLOT0_M, 0, 0, t1 };
@@ -385,6 +387,7 @@ static void test_scheduler_last_triggers_persist_across_reboot(void) {
 static void test_scheduler_clock_set_clears_last_triggers(void) {
     storage.begin();
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     gState.mode = AppMode::MEDIO;
 
@@ -463,6 +466,7 @@ static void setSchedulerTestUtcNow(uint32_t utcUnix) {
 static void initCatchUpFixture(void) {
     storage.begin();
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     gState.mode = AppMode::MEDIO; // 08:00, 20:00
     gState.zones[0] = { "Z1", true, 5 };
@@ -861,9 +865,10 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
     // 1. Forward RTC drift (>300s) after completed 08:00 slot must NOT wipe _lastTriggerUnix or catch-up double-run
     const DateTime slot08Utc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0));
     rtclock = RTClock();
-    rtclock._rtc.mockPresent = true;
-    rtclock._rtc.mockLostPower = false;
-    rtclock._rtc.adjust(slot08Utc);
+    mockRtc.resetMock();
+    mockRtc.mockPresent = true;
+    mockRtc.mockLostPower = false;
+    mockRtc.adjust(slot08Utc);
     rtclock.begin();
     scheduler = Scheduler();
     scheduler.begin();
@@ -875,7 +880,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
 
     // Advance 5 min in software clock (08:05 local), then simulate RTC ahead by +6 min (08:11 local -> >300s drift)
     advanceMockMillis(300000UL);
-    rtclock._rtc.adjust(DateTime(slot08Utc.unixtime() + 11UL * 60UL));
+    mockRtc.adjust(DateTime(slot08Utc.unixtime() + 11UL * 60UL));
     rtclock.update();
     TEST_ASSERT_EQUAL_UINT8(8, gState.now.hour);
     TEST_ASSERT_EQUAL_UINT8(11, gState.now.min);
@@ -892,9 +897,10 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
     gState.mode = AppMode::PERSONALIZADO;
 
     rtclock = RTClock();
-    rtclock._rtc.mockPresent = true;
-    rtclock._rtc.mockLostPower = false;
-    rtclock._rtc.adjust(DateTime(2026, 10, 25, 0, 15, 0)); // 1st repeated-hour pass
+    mockRtc.resetMock();
+    mockRtc.mockPresent = true;
+    mockRtc.mockLostPower = false;
+    mockRtc.adjust(DateTime(2026, 10, 25, 0, 15, 0)); // 1st repeated-hour pass
     rtclock.begin();
     scheduler = Scheduler();
     scheduler.begin();
@@ -907,7 +913,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
 
     // Simulate RTC drop + hotplug OSF restore at 00:30 UTC (preserves revision() and manualRevision())
     rtclock._found = false;
-    rtclock._rtc.mockLostPower = true;
+    mockRtc.mockLostPower = true;
     advanceMockMillis(900000UL); // +15 min -> 00:30 UTC
     rtclock.update();
     scheduler.update();
@@ -915,7 +921,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
 
     // 45 min later at 01:15 UTC: repeated hour must STILL be blocked
     advanceMockMillis(2700000UL);
-    rtclock._rtc.adjust(DateTime(2026, 10, 25, 1, 15, 0));
+    mockRtc.adjust(DateTime(2026, 10, 25, 1, 15, 0));
     rtclock.update();
     TEST_ASSERT_EQUAL_UINT8(fallSlot15Local.hour(), gState.now.hour);
     TEST_ASSERT_EQUAL_UINT8(fallSlot15Local.minute(), gState.now.min);
@@ -929,15 +935,16 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
 
     gState.rtc_valid = false;
     rtclock = RTClock();
-    rtclock._rtc.mockPresent = false;
+    mockRtc.resetMock();
+    mockRtc.mockPresent = false;
     rtclock.begin();
     scheduler = Scheduler();
     scheduler.begin(); // loads savedTr from NVS, _catchUpPending = true
 
     // Hotplug RTC at 08:10 local (within 30-min catch-up window of 08:00)
-    rtclock._rtc.mockPresent = true;
-    rtclock._rtc.mockLostPower = false;
-    rtclock._rtc.adjust(DateTime(slot08Utc.unixtime() + 10UL * 60UL));
+    mockRtc.mockPresent = true;
+    mockRtc.mockLostPower = false;
+    mockRtc.adjust(DateTime(slot08Utc.unixtime() + 10UL * 60UL));
     advanceMockMillis(35000UL);
     rtclock.update();
     TEST_ASSERT_TRUE(gState.rtc_valid);
@@ -949,6 +956,7 @@ static void test_scheduler_non_manual_rtc_revisions_preserve_triggers(void) {
 static void test_scheduler_spring_forward_next_unix_no_zones_and_same_min_jump(void) {
     storage.begin();
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     gState.auto_dst = true;
 
@@ -981,9 +989,10 @@ static void test_scheduler_spring_forward_next_unix_no_zones_and_same_min_jump(v
     // 3. Exact 60-minute mid-minute clock jump (07:00:15 -> 08:00:15, same min & sec) evaluates new hour slot immediately
     gState.zones[0] = { "Z1", true, 5 };
     rtclock = RTClock();
-    rtclock._rtc.mockPresent = true;
-    rtclock._rtc.mockLostPower = false;
-    rtclock._rtc.adjust(RTClock::localToUtc(DateTime(2026, 6, 15, 7, 0, 15)));
+    mockRtc.resetMock();
+    mockRtc.mockPresent = true;
+    mockRtc.mockLostPower = false;
+    mockRtc.adjust(RTClock::localToUtc(DateTime(2026, 6, 15, 7, 0, 15)));
     rtclock.begin();
     scheduler = Scheduler();
     scheduler.begin();
@@ -998,12 +1007,12 @@ static void test_scheduler_spring_forward_next_unix_no_zones_and_same_min_jump(v
 
     // 4. Mid-run I2C recovery via rtclock.begin() jumping exactly +60 min (19:00:15 -> 20:00:15, same min)
     //    must bump revision() and evaluate 20:00 immediately without clearing sched_tr
-    rtclock._rtc.adjust(RTClock::localToUtc(DateTime(2026, 6, 15, 19, 0, 15)));
+    mockRtc.adjust(RTClock::localToUtc(DateTime(2026, 6, 15, 19, 0, 15)));
     rtclock.begin();
     scheduler.update();
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
     const uint32_t savedTrig = scheduler._lastTriggerUnix[0];
-    rtclock._rtc.adjust(RTClock::localToUtc(DateTime(2026, 6, 15, 20, 0, 15)));
+    mockRtc.adjust(RTClock::localToUtc(DateTime(2026, 6, 15, 20, 0, 15)));
     rtclock.begin();
     scheduler.update();
     TEST_ASSERT_TRUE(wateringCtrl.isActive());

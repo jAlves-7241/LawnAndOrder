@@ -89,7 +89,8 @@ static void resetRamForReboot(uint32_t bootUtc, bool resetWire = true) {
         Wire.enforceInitialized = true;
     }
     rtclock = RTClock();
-    rtclock._rtc.advanceHardwareClock(DateTime(bootUtc));
+    mockRtc.resetMock();
+    mockRtc.advanceHardwareClock(DateTime(bootUtc));
     storage = Storage();
     history = History();
     wateringCtrl = WateringController();
@@ -657,7 +658,7 @@ static void test_factory_reset_power_loss_and_flash_failure_never_resurrect_hist
     LittleFS.removeFail = true;
     LittleFS.formatFail = true;
     ESP.reset();
-    TEST_ASSERT_TRUE(ui.executeConfirmed("reset"));
+    TEST_ASSERT_TRUE(ui.executeConfirmed(ConfirmAction::reset()));
     TEST_ASSERT_TRUE(ESP.rebooted);
     TEST_ASSERT_TRUE(storage.isHistoryWipePending());
 

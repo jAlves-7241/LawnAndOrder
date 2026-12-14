@@ -1028,18 +1028,7 @@ void Terminal::_cmdClearHistory(char* args) {
 }
 
 void Terminal::_cmdReboot(char* /*args*/) {
-    RecoveryState activeRec = {};
-    const WaterTrigger activeTrig = wateringCtrl.activeTrigger();
-    const bool willResume = wateringCtrl.isActive() &&
-                            activeTrig != WaterTrigger::TEST &&
-                            gState.rtc_valid &&
-                            gState.setup_done &&
-                            !storage.configLoadFailed() &&
-                            (activeTrig != WaterTrigger::AUTO ||
-                             (gState.mode != AppMode::DESATIVADO && !gState.suspended)) &&
-                            storage.loadRecoveryState(activeRec) &&
-                            activeRec.active &&
-                            activeRec.retry_count < MAX_RECOVERY_RETRIES;
+    const bool willResume = wateringCtrl.willResumeAfterReboot();
     LOG_I(TXT_LOG_TAG_TERM, TXT_LOG_TERM_REBOOT);
     wateringCtrl.deenergizeRelays();
     wateringCtrl.flushPendingRecoveryClear();

@@ -36,7 +36,11 @@ void MenuBuilder::_addItem(MenuItem* items, uint8_t& count, const char* label, c
 void MenuBuilder::_addCustomItems(MenuItem* items, uint8_t& count) {
     char lbuf[32];
     const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
-    snprintf(lbuf, sizeof(lbuf), TXT_MB_FREQ_DAYS, cs.interval_days);
+    if (cs.interval_days == 1) {
+        snprintf(lbuf, sizeof(lbuf), "%s", TXT_MB_FREQ_1_DAY);
+    } else {
+        snprintf(lbuf, sizeof(lbuf), TXT_MB_FREQ_DAYS, cs.interval_days);
+    }
     _addItem(items, count, lbuf, MenuAction::durPick(DurContext::FREQ_DAYS));
     snprintf(lbuf, sizeof(lbuf), TXT_MB_CYCLES, cs.slot_count);
     _addItem(items, count, lbuf, MenuAction::durPick(DurContext::NUM_CYCLES));

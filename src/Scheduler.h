@@ -68,7 +68,8 @@ public:
 
     // Returns true if an interrupted cycle shouldn't be resumed because
     // too much time has passed, or it overlaps with the next cycle.
-    bool isCycleExpired(uint32_t start_unix, const SystemTime& current_time, uint32_t remaining_duration_sec);
+    bool isCycleExpired(uint32_t start_unix, const SystemTime& current_time,
+                        uint32_t remaining_duration_sec, bool quiet = false);
 
     // Helper to get the exact unix timestamp of the next scheduled cycle
     uint32_t getNextCycleUnix(SystemTime now);

@@ -166,9 +166,9 @@ void ScreenIdle::fullRender(UI& ui) {
                 } else if (nextDay1970 == currentDay1970 + 1) {
                     dayStr = TXT_TOMORROW;
                 } else if (nextDay1970 > currentDay1970 && (nextDay1970 - currentDay1970) < 7UL) {
-                    static const char* DOW_NAMES[] = {TXT_DOW_SUN, TXT_DOW_MON, TXT_DOW_TUE, TXT_DOW_WED, TXT_DOW_THU, TXT_DOW_FRI, TXT_DOW_SAT};
+                    static const char* kUiDowNames[] = {TXT_DOW_SUN, TXT_DOW_MON, TXT_DOW_TUE, TXT_DOW_WED, TXT_DOW_THU, TXT_DOW_FRI, TXT_DOW_SAT};
                     uint8_t dow = (nextDay1970 + 4) % 7;
-                    dayStr = DOW_NAMES[dow];
+                    dayStr = kUiDowNames[dow];
                 } else {
                     DateTime nextDt(nextDay1970 * 86400UL);
                     snprintf(dateBuf, sizeof(dateBuf), "%02d%s",

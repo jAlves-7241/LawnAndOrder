@@ -1,4 +1,4 @@
-#include "i18n.h"
+#include "i18n_serial.h"
 #include "AppState.h"
 #include <Arduino.h>
 #include <esp_timer.h>
@@ -201,11 +201,7 @@ void initAppState() {
     const uint8_t durs[NUM_ZONES]    = { ZONE1_DUR, ZONE2_DUR, ZONE3_DUR, ZONE4_DUR };
 
     for (uint8_t i = 0; i < NUM_ZONES; i++) {
-        if (names[i] != nullptr) {
-            strncpy(gState.zones[i].name, names[i], sizeof(gState.zones[i].name) - 1);
-        } else {
-            snprintf(gState.zones[i].name, sizeof(gState.zones[i].name), TXT_ZONE_PREFIX, (int)(i + 1));
-        }
+        strncpy(gState.zones[i].name, names[i], sizeof(gState.zones[i].name) - 1);
         gState.zones[i].name[sizeof(gState.zones[i].name) - 1] = '\0';
         gState.zones[i].enabled      = (durs[i] > 0);
         gState.zones[i].duration_min = durs[i];

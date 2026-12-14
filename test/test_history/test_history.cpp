@@ -2143,6 +2143,28 @@ static void test_history_clear_out_wiped_backoff_and_pending_reset_enforcement(v
     TEST_ASSERT_FALSE(storage.isHistoryWipePending());
 }
 
+static void test_history_flush_deferred_before_reboot_resets_export_suppression_counters(void) {
+    // F5: flushDeferredBeforeReboot() reuses _resetExportState() so suppression counters and flags clear
+    HistoryEntry e = { 2026, 6, 15, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e);
+    TEST_ASSERT_TRUE(history.startExport(false));
+    TEST_ASSERT_TRUE(history.isExporting());
+    TEST_ASSERT_TRUE(_log_suspended);
+
+    _log_suppressed_total = 7;
+    _log_suppressed_warn_err = 2;
+    history._exportReadErr = true;
+    history._exportLineOverflow = true;
+
+    history.flushDeferredBeforeReboot();
+    TEST_ASSERT_FALSE(history.isExporting());
+    TEST_ASSERT_FALSE(_log_suspended);
+    TEST_ASSERT_EQUAL_UINT16(0, _log_suppressed_total);
+    TEST_ASSERT_EQUAL_UINT16(0, _log_suppressed_warn_err);
+    TEST_ASSERT_FALSE(history._exportReadErr);
+    TEST_ASSERT_FALSE(history._exportLineOverflow);
+}
+
 };
 
 int main(void) {
@@ -2187,5 +2209,6 @@ int main(void) {
     RUN_UT(test_history_rebuild_read_error_does_not_poison_nvs_hblob);
     RUN_UT(test_history_p2_pending_truncate_fallback_and_large_partial_replay_dedup);
     RUN_UT(test_history_clear_out_wiped_backoff_and_pending_reset_enforcement);
+    RUN_UT(test_history_flush_deferred_before_reboot_resets_export_suppression_counters);
     return UNITY_END();
 }
