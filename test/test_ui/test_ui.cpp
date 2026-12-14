@@ -229,7 +229,7 @@ static void test_ui_setup_wizard_skip_mode_advances_to_zones_not_complete(void) 
 }
 
 static void test_ui_setup_missing_rtc_skip_clock_back_and_ok_flow(void) {
-    rtclock._rtc.mockPresent = false;
+    mockRtc.mockPresent = false;
     gState.rtc_valid = false;
     gState.setup_done = false;
 
@@ -615,7 +615,7 @@ static void test_ui_settings_logs_unknown_confirm_and_missing_rtc_warning(void) 
 
     // 5. ScreenTimeEdit(RTC) when hardware RTC is disconnected logs TXT_LOG_RTC_NOT_FOUND
     rtclock._found = false;
-    rtclock._rtc.mockPresent = false;
+    mockRtc.mockPresent = false;
     testUi.getScreenTimeEdit().setup(TimeEditContext::RTC, 0, MenuID::DEF);
     testUi.changeScreen(&testUi.getScreenTimeEdit());
     simulateClick(testUi); // hours -> minutes
@@ -682,7 +682,7 @@ static void test_ui_idle_displays_battery_low_warning_immediately_and_clears_on_
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_IDLE_RTC_BAT) == nullptr);
 
     // Mid-run battery loss (mockLostPower=true) surfaces warning immediately on LCD Row 1 while keeping clock
-    rtclock._rtc.mockLostPower = true;
+    mockRtc.mockLostPower = true;
     advanceMockMillis(31000);
     rtclock.update();
     testUi.update();
@@ -699,8 +699,9 @@ static void test_ui_idle_displays_battery_low_warning_immediately_and_clears_on_
 
     // Cold boot with dead battery (!rtc_valid) shows battery warning alongside time-set prompt
     rtclock = RTClock();
+    mockRtc.resetMock();
     gState.rtc_valid = false;
-    rtclock._rtc.mockLostPower = true;
+    mockRtc.mockLostPower = true;
     TEST_ASSERT_TRUE(rtclock.begin());
     testUi.goIdle();
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(0), "--:--") != nullptr);
@@ -939,7 +940,8 @@ static void test_ui_idle_cold_rtc_missing_and_battery_priority(void) {
     HistoryEntry he = { 2026, 6, 14, 8, 30, { 10, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
     history.record(he);
     rtclock = RTClock();
-    rtclock._rtc.mockPresent = false;
+    mockRtc.resetMock();
+    mockRtc.mockPresent = false;
     gState.rtc_valid = false;
     TEST_ASSERT_FALSE(rtclock.begin());
     testUi.begin();
@@ -959,8 +961,9 @@ static void test_ui_idle_cold_rtc_missing_and_battery_priority(void) {
 static void test_ui_time_edit_hw_write_fail_leaves_rtc_invalid(void) {
     // Failed hardware write in ScreenTimeEdit leaves rtc_valid == false (no silent SW fallback)
     rtclock = RTClock();
-    rtclock._rtc.mockPresent = true;
-    rtclock._rtc.mockAdjustFail = true;
+    mockRtc.resetMock();
+    mockRtc.mockPresent = true;
+    mockRtc.mockAdjustFail = true;
     rtclock._found = true;
     gState.rtc_valid = false;
     gState.now = { 2026, 1, 1, 0, 0, 0, 4, 0 };
@@ -1221,6 +1224,7 @@ static void test_ui_time_edit_displays_normalized_spring_forward_dst_gap(void) {
     // ScreenTimeEdit displays effective normalized local time on spring-forward DST gap
     gState.auto_dst = true;
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     testUi.setInSetup(false);
     const DateTime gapLocal(DateTime(2026, 3, 29, 1, 30, 0).unixtime() + (int32_t)TIMEZONE_OFFSET * 3600L);
@@ -1416,7 +1420,7 @@ static void test_ui_settings_date_edit_fails_fast_when_rtc_missing(void) {
     initUiIdleFixture();
     // Settings -> Date/Time fails fast when RTC is missing outside Setup Wizard
     rtclock._found = false;
-    rtclock._rtc.mockPresent = false;
+    mockRtc.mockPresent = false;
     testUi.setInSetup(false);
     testUi.dispatchAction(MenuAction::dateEditRtc());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
@@ -2515,8 +2519,8 @@ static void test_ui_p2_noop_clock_edit_preserves_dst_guards_and_active_watering_
     // 1. [M-15a] Clicking through Date/Time outside setup without rotating any field returns to
     //    MenuID::DEF without calling rtclock.set(), preserving seconds and 2-hour DST guards.
     initUiIdleFixture();
-    rtclock._rtc.resetMock();
-    rtclock._rtc.adjust(DateTime(2026, 10, 25, 0, 45, 45));
+    mockRtc.resetMock();
+    mockRtc.adjust(DateTime(2026, 10, 25, 0, 45, 45));
     TEST_ASSERT_TRUE(rtclock.begin());
     const uint32_t revBefore = rtclock.manualRevision();
     const uint8_t secBefore = gState.now.sec;
@@ -2646,14 +2650,14 @@ static void test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_wa
     //    recovery), confirming Date/Time without changing fields must call rtclock.set() so
     //    the "Check RTC battery!" warning clears.
     initUiIdleFixture();
-    rtclock._rtc.resetMock();
-    rtclock._rtc.adjust(DateTime(2026, 6, 15, 10, 30, 20));
+    mockRtc.resetMock();
+    mockRtc.adjust(DateTime(2026, 6, 15, 10, 30, 20));
     TEST_ASSERT_TRUE(rtclock.begin());
     TEST_ASSERT_TRUE(gState.rtc_valid);
     TEST_ASSERT_FALSE(rtclock.isBatteryLow());
 
     // Trigger runtime OSF recovery so gState.rtc_valid stays true while _batteryLow latches true
-    rtclock._rtc.mockLostPower = true;
+    mockRtc.mockLostPower = true;
     advanceMockMillis(30001UL);
     rtclock.update();
     TEST_ASSERT_TRUE(gState.rtc_valid);
@@ -2760,6 +2764,7 @@ static void test_ui_show_history_key_resolution_and_cursor_anchoring(void) {
 void setUp(void) {
     resetAllTestMocks();
     rtclock = RTClock();
+    mockRtc.resetMock();
     storage = Storage();
     history = History();
     wateringCtrl = WateringController();

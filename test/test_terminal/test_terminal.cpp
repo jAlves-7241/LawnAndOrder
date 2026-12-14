@@ -51,6 +51,7 @@ void setUp(void) {
     _ui_refreshed_clock = false;
     _ui_disp_fault = false;
     rtclock = RTClock();
+    mockRtc.resetMock();
     storage = Storage();
     history = History();
     wateringCtrl = WateringController();
@@ -315,6 +316,7 @@ static void test_terminal_stop_command(void) {
 
 static void test_terminal_set_time_rejects_trailing_garbage_and_plus_sign(void) {
     rtclock = RTClock();
+    mockRtc.resetMock();
     gState.rtc_valid = false;
 
     // 1. Trailing garbage after valid timestamp
@@ -619,7 +621,7 @@ static void test_logging_export_suppression_summary_and_human_modes(void) {
 static void test_terminal_sw_clock_status_pipelined_export_and_wipe_failure(void) {
     // 1. Software clock (rtc_valid == true, mockPresent == false) reports TXT_TERM_STAT_RTC_SW and omits Unix Time
     rtclock._found = false;
-    rtclock._rtc.mockPresent = false;
+    mockRtc.mockPresent = false;
     TEST_ASSERT_FALSE(rtclock.set(2026, 6, 15, 11, 20, 0));
     TEST_ASSERT_TRUE(gState.rtc_valid);
 
@@ -696,6 +698,7 @@ static void test_terminal_sw_clock_status_pipelined_export_and_wipe_failure(void
 
 static void test_terminal_status_reports_and_clears_rtc_battery_warning(void) {
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     rtclock.set(2026, 6, 15, 12, 0, 0);
 
@@ -707,7 +710,7 @@ static void test_terminal_status_reports_and_clears_rtc_battery_warning(void) {
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_RTC_BAT) == std::string::npos);
 
     // 2. Mid-run battery failure restored from RAM still shows battery warning in status
-    rtclock._rtc.mockLostPower = true;
+    mockRtc.mockLostPower = true;
     advanceMockMillis(31000);
     rtclock.update();
     TEST_ASSERT_TRUE(rtclock.isBatteryLow());
@@ -897,6 +900,7 @@ static void test_terminal_expired_clear_history_appends_blank_line(void) {
 
 static void test_terminal_set_time_reports_effective_dst_gap_and_utc_range_rejection(void) {
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     gState.auto_dst = true;
 
@@ -940,6 +944,7 @@ static void test_terminal_set_time_reports_effective_dst_gap_and_utc_range_rejec
 
 static void test_terminal_import_config_clears_expired_suspension_immediately(void) {
     rtclock = RTClock();
+    mockRtc.resetMock();
     rtclock.begin();
     TEST_ASSERT_TRUE(rtclock.set(2026, 6, 15, 10, 0, 0));
     const uint32_t nowUnix = gState.now.unix;

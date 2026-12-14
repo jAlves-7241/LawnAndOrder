@@ -211,7 +211,7 @@ public:
     String(unsigned long val) : std::string(std::to_string(val)) {}
     String(float val, int precision = 2) {
         char buf[32];
-        snprintf(buf, sizeof(buf), "%.*f", precision, val);
+        snprintf(buf, sizeof(buf), "%.*f", precision, (double)val);
         assign(buf);
     }
     String(double val, int precision = 2) {

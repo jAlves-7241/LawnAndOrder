@@ -148,10 +148,11 @@ static void simulateReboot(uint32_t rtcUtcAtBoot, bool rtcPresent = true, bool r
     _log_suppressed_warn_err = 0;
 
     rtclock = RTClock();
-    rtclock._rtc.mockPresent = rtcPresent;
-    rtclock._rtc.mockLostPower = rtcLostPower;
-    rtclock._rtc.mockI2cReadFail = false;
-    rtclock._rtc.advanceHardwareClock(DateTime(rtcUtcAtBoot));
+    mockRtc.resetMock();
+    mockRtc.mockPresent = rtcPresent;
+    mockRtc.mockLostPower = rtcLostPower;
+    mockRtc.mockI2cReadFail = false;
+    mockRtc.advanceHardwareClock(DateTime(rtcUtcAtBoot));
 
     storage = Storage();
     history = History();
@@ -293,14 +294,14 @@ static void test_wraparound_49_day_millis_all_subsystems(void) {
     rtclock.begin();
     rtclock.set(2026, 6, 15, 10, 0, 0);
     uint32_t startUnix = gState.now.unix;
-    rtclock._rtc.adjust(DateTime(startUnix + 31));
+    mockRtc.adjust(DateTime(startUnix + 31));
     // Step across 0xFFFFFFFF -> 0x00000000+ in 1s increments for 35 seconds
     for (int s = 1; s <= 35; s++) {
         advanceMockMillis(1000);
         if (s == 31) {
-            rtclock._rtc.adjust(DateTime(startUnix + 31));
+            mockRtc.adjust(DateTime(startUnix + 31));
         } else {
-            rtclock._rtc.adjust(DateTime(startUnix + s));
+            mockRtc.adjust(DateTime(startUnix + s));
         }
         rtclock.update();
     }
@@ -310,7 +311,7 @@ static void test_wraparound_49_day_millis_all_subsystems(void) {
     setMockMillis(100);
     TEST_ASSERT_TRUE(rtclock.set(2026, 6, 15, 10, 5, 0));
     advanceMockMillis(500);
-    rtclock._rtc.adjust(DateTime(gState.now.unix + 1));
+    mockRtc.adjust(DateTime(gState.now.unix + 1));
     rtclock.update();
     TEST_ASSERT_EQUAL_UINT32(10, gState.now.hour);
 
@@ -503,7 +504,7 @@ static void test_soak_520_days_regular_usage_all_modes_dst_leap_and_rotations(vo
     // Start 2027-09-01 00:00:00 local (UTC+1 summer DST -> 2027-08-31 23:00:00 UTC)
     DateTime startUtc = RTClock::localToUtc(DateTime(2027, 9, 1, 0, 0, 0));
     uint32_t simUtc = startUtc.unixtime();
-    rtclock._rtc.adjust(DateTime(simUtc));
+    mockRtc.adjust(DateTime(simUtc));
     rtclock.begin();
     scheduler.begin();
     ui.goIdle();
@@ -571,7 +572,7 @@ static void test_soak_520_days_regular_usage_all_modes_dst_leap_and_rotations(vo
         }
         (void)newMs;
 
-        rtclock._rtc.adjust(DateTime(simUtc));
+        mockRtc.adjust(DateTime(simUtc));
         stepLoopOnce(stepMs);
 
         // Mode schedule transitions across the 520-day horizon:
@@ -645,7 +646,7 @@ static void test_soak_520_days_regular_usage_all_modes_dst_leap_and_rotations(vo
     while ((wateringCtrl.isActive() || history._rotState != History::RotState::IDLE) && drainGuard-- > 0) {
         uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME) ? 20UL : 1000UL;
         if (sMs == 1000UL) simUtc++;
-        rtclock._rtc.adjust(DateTime(simUtc));
+        mockRtc.adjust(DateTime(simUtc));
         stepLoopOnce(sMs);
         assertRelaySafetyInvariants(activeZoneTicksSec, 1UL, lastActiveZone);
     }
@@ -716,7 +717,7 @@ static void test_soak_dst_fallback_reboot_no_double_water(void) {
     uint32_t utc = DateTime(2026, 10, 25, 0, 29, 59).unixtime();
     simulateReboot(utc);
     utc++;
-    rtclock._rtc.adjust(DateTime(utc));
+    mockRtc.adjust(DateTime(utc));
     stepLoopOnce(1000); // 1st pass (DST) -> fires
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
@@ -761,7 +762,7 @@ static void test_soak_brownout_retry_limit_blocks_catchup(void) {
     uint32_t slotUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 7, 59, 59)).unixtime();
     simulateReboot(slotUtc);
     slotUtc++;
-    rtclock._rtc.adjust(DateTime(slotUtc));
+    mockRtc.adjust(DateTime(slotUtc));
     stepLoopOnce(1000); // 08:00:00 -> AUTO starts
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
 
@@ -786,13 +787,13 @@ static void test_soak_multizone_blackout_checkpoint_and_interzone_resume(void) {
     uint32_t utc = RTClock::localToUtc(DateTime(2026, 6, 15, 7, 59, 59)).unixtime();
     simulateReboot(utc);
     utc++;
-    rtclock._rtc.adjust(DateTime(utc));
+    mockRtc.adjust(DateTime(utc));
     stepLoopOnce(1000); // 08:00:00 -> AUTO starts
     stepLoopOnce(RELAY_DEADTIME_MS + 5);
     // Run Z1 for 3 minutes (triggers 2-min checkpoint: Z1 recorded=2, remaining=4m)
     for (int s = 0; s < 180; s++) {
         utc++;
-        rtclock._rtc.adjust(DateTime(utc));
+        mockRtc.adjust(DateTime(utc));
         stepLoopOnce(1000);
     }
 
@@ -805,7 +806,7 @@ static void test_soak_multizone_blackout_checkpoint_and_interzone_resume(void) {
     // Run remaining 4 minutes of Z1 until inter-zone wait starts
     for (int s = 0; s < 240; s++) {
         utc++;
-        rtclock._rtc.adjust(DateTime(utc));
+        mockRtc.adjust(DateTime(utc));
         stepLoopOnce(1000);
     }
     TEST_ASSERT_TRUE(gState.watering.is_waiting);
@@ -822,7 +823,7 @@ static void test_soak_multizone_blackout_checkpoint_and_interzone_resume(void) {
     while (wateringCtrl.isActive()) {
         uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME) ? 20UL : 1000UL;
         if (sMs == 1000UL) utc++;
-        rtclock._rtc.adjust(DateTime(utc));
+        mockRtc.adjust(DateTime(utc));
         stepLoopOnce(sMs);
     }
     HistoryEntry latest[1] = {};
@@ -873,7 +874,7 @@ static void test_soak_suspend_expiration_boundaries(void) {
 
     // Step second-by-second across suspension expiry at 08:00:30 -> triggers 08:00 once
     for (uint32_t u = slotUtc + 22; u <= slotUtc + 35; u++) {
-        rtclock._rtc.adjust(DateTime(u));
+        mockRtc.adjust(DateTime(u));
         stepLoopOnce(1000);
     }
     TEST_ASSERT_FALSE(gState.suspended);
@@ -881,7 +882,7 @@ static void test_soak_suspend_expiration_boundaries(void) {
     wateringCtrl.stop();
 
     // Next second at 08:00:36 -> must not re-trigger
-    rtclock._rtc.adjust(DateTime(slotUtc + 36));
+    mockRtc.adjust(DateTime(slotUtc + 36));
     stepLoopOnce(1000);
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
 
@@ -896,7 +897,7 @@ static void test_soak_suspend_expiration_boundaries(void) {
     stepLoopOnce(1000);
     TEST_ASSERT_TRUE(gState.suspended);
     for (uint32_t u = slotUtc + 897; u <= slotUtc + 905; u++) {
-        rtclock._rtc.adjust(DateTime(u));
+        mockRtc.adjust(DateTime(u));
         stepLoopOnce(1000);
     }
     TEST_ASSERT_FALSE(gState.suspended);
@@ -932,7 +933,7 @@ static void test_soak_every_x_days_midnight_wrap_preserves_cadence(void) {
     while (u < endDay6Utc) {
         uint32_t sMs = (u + 30 >= day6TriggerUtc) ? 1000UL : 10000UL;
         u += sMs / 1000UL;
-        rtclock._rtc.adjust(DateTime(u));
+        mockRtc.adjust(DateTime(u));
         stepLoopOnce(sMs);
         if (wateringCtrl.isActive()) {
             fireCount++;
@@ -991,32 +992,32 @@ static void test_soak_transient_rtc_disconnect_preserves_triggers(void) {
     uint32_t utc = RTClock::localToUtc(DateTime(2026, 6, 15, 7, 59, 59)).unixtime();
     simulateReboot(utc);
     utc++;
-    rtclock._rtc.adjust(DateTime(utc));
+    mockRtc.adjust(DateTime(utc));
     stepLoopOnce(1000); // 08:00:00 -> fires once
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
     wateringCtrl.stop();
 
     // Transient RTC disconnect (3 failed polls -> _found=false) + I2C hotplug reconnect
     // (zero-drift reconnect preserves revision(); >300 s drift bumps revision(), never manualRevision())
-    rtclock._rtc.mockPresent = false;
+    mockRtc.mockPresent = false;
     utc += 29;
-    rtclock._rtc.adjust(DateTime(utc));
+    mockRtc.adjust(DateTime(utc));
     stepLoopOnce(29000UL); // poll 1 fail (_consecErrors=1)
     for (int i = 0; i < 2; i++) {
         utc += 5;
-        rtclock._rtc.adjust(DateTime(utc));
+        mockRtc.adjust(DateTime(utc));
         stepLoopOnce(5000UL); // poll 2, poll 3 fail -> _found=false via RTClock::update()
     }
     TEST_ASSERT_FALSE(rtclock.isPresent());
     utc += 30;
-    rtclock._rtc.adjust(DateTime(utc));
+    mockRtc.adjust(DateTime(utc));
     stepLoopOnce(30000UL);
 
     uint32_t revBefore = rtclock.revision();
     uint32_t manBefore = rtclock.manualRevision();
-    rtclock._rtc.mockPresent = true;
+    mockRtc.mockPresent = true;
     utc += 30;
-    rtclock._rtc.adjust(DateTime(utc));
+    mockRtc.adjust(DateTime(utc));
     stepLoopOnce(30000UL);
     TEST_ASSERT_TRUE(rtclock.isPresent());
     // Zero-drift hotplug reconnect preserves revision() and triggers without spurious re-eval
@@ -1026,7 +1027,7 @@ static void test_soak_transient_rtc_disconnect_preserves_triggers(void) {
     // >300s hardware jump on reconnect bumps revision() without touching manualRevision() or triggers
     rtclock._found = false;
     utc += 360;
-    rtclock._rtc.adjust(DateTime(utc));
+    mockRtc.adjust(DateTime(utc));
     stepLoopOnce(30000UL);
     TEST_ASSERT_TRUE(rtclock.isPresent());
     TEST_ASSERT_EQUAL_UINT32(revBefore + 1, rtclock.revision());
@@ -1055,7 +1056,7 @@ static void test_soak_dst_fallback_mid_cycle_blackout_resumes_without_double_wat
     uint32_t utc = DateTime(2026, 10, 25, 0, 29, 59).unixtime();
     simulateReboot(utc);
     utc++;
-    rtclock._rtc.adjust(DateTime(utc));
+    mockRtc.adjust(DateTime(utc));
     stepLoopOnce(1000); // 1st occurrence fires -> persists sched_tr + RecoveryState
     TEST_ASSERT_TRUE(wateringCtrl.isActive());
     stepLoopOnce(RELAY_DEADTIME_MS + 5);
@@ -1070,7 +1071,7 @@ static void test_soak_dst_fallback_mid_cycle_blackout_resumes_without_double_wat
     while (wateringCtrl.isActive()) {
         uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME) ? 20UL : 1000UL;
         if (sMs == 1000UL) u++;
-        rtclock._rtc.adjust(DateTime(u));
+        mockRtc.adjust(DateTime(u));
         stepLoopOnce(sMs);
     }
 
@@ -1078,7 +1079,7 @@ static void test_soak_dst_fallback_mid_cycle_blackout_resumes_without_double_wat
     uint32_t secondSlotUtc = DateTime(2026, 10, 25, 1, 30, 0).unixtime();
     while (u <= secondSlotUtc + 60UL) {
         u++;
-        rtclock._rtc.adjust(DateTime(u));
+        mockRtc.adjust(DateTime(u));
         stepLoopOnce(1000UL);
         TEST_ASSERT_FALSE(wateringCtrl.isActive());
     }
@@ -1133,7 +1134,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
             }
         }
         // Advance simulated DS3231 oscillator WITHOUT wiping mockLostPower (OSF)!
-        rtclock._rtc.advanceHardwareClock(DateTime(simUtc));
+        mockRtc.advanceHardwareClock(DateTime(simUtc));
         stepLoopOnce(stepMs);
 
         bool isActive = wateringCtrl.isActive();
@@ -1170,7 +1171,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                 continue;
             } else if (kind == 1) {
                 // Transient RTC disconnect for 3 minutes, then hotplug reconnect
-                rtclock._rtc.mockPresent = false;
+                mockRtc.mockPresent = false;
                 uint32_t faultEndUtc = simUtc + 180UL;
                 while (simUtc < faultEndUtc) {
                     uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
@@ -1178,10 +1179,10 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                         : (wateringCtrl.isActive() ? 1000UL : 30000UL);
                     advanceAndCheck(sMs);
                 }
-                rtclock._rtc.mockPresent = true;
+                mockRtc.mockPresent = true;
             } else if (kind == 2) {
                 // Transient I2C read corruption burst, then clear
-                rtclock._rtc.mockI2cReadFail = true;
+                mockRtc.mockI2cReadFail = true;
                 uint32_t faultEndUtc = simUtc + 40UL;
                 while (simUtc < faultEndUtc) {
                     uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
@@ -1189,7 +1190,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                         : (wateringCtrl.isActive() ? 1000UL : 10000UL);
                     advanceAndCheck(sMs);
                 }
-                rtclock._rtc.mockI2cReadFail = false;
+                mockRtc.mockI2cReadFail = false;
             } else if (kind == 3) {
                 // LCD transient I2C fault under Always-On mode, followed by natural sync() recovery
                 display._lcd.mockI2cError = 1;
@@ -1205,7 +1206,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
             } else if (kind == 4) {
                 // Genuine mid-run DS3231 OSF (battery drop) — advanceHardwareClock preserves OSF
                 // so RTClock's 30s poll genuinely detects OSF and restores hardware time from RAM!
-                rtclock._rtc.mockLostPower = true;
+                mockRtc.mockLostPower = true;
                 osfInjectedCount++;
                 uint32_t faultEndUtc = simUtc + 60UL;
                 while (simUtc < faultEndUtc) {
@@ -1214,7 +1215,7 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                         : (wateringCtrl.isActive() ? 1000UL : 30000UL);
                     advanceAndCheck(sMs);
                 }
-                TEST_ASSERT_FALSE(rtclock._rtc.mockLostPower);
+                TEST_ASSERT_FALSE(mockRtc.mockLostPower);
                 TEST_ASSERT_TRUE(gState.rtc_valid);
             } else if (kind == 5) {
                 // Transient NVS write failure burst (90s), then clear and let deferred saves/triggers commit

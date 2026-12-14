@@ -20,6 +20,7 @@ int     _mock_isr_mode[64] = {};
 void (*_mock_isr_fn[64])() = {};
 MockSerial Serial;
 MockLittleFS LittleFS;
+RTC_DS3231 mockRtc;
 
 #ifndef HAS_TERMINAL_AWARE_LOG
 // Terminal-aware log stub for tests that do not include Terminal.cpp:
@@ -49,7 +50,7 @@ void resetAllTestMocks() {
     LittleFS.reset();
     Preferences::resetStorage();
     Wire.reset();
-    RTC_DS3231::reregisterActive();
+    mockRtc.resetMock();
     ESP.reset();
     _log_suspended = false;
     _log_suppressed_total = 0;

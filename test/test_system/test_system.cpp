@@ -89,7 +89,8 @@ static void resetRamForReboot(uint32_t bootUtc, bool resetWire = true) {
         Wire.enforceInitialized = true;
     }
     rtclock = RTClock();
-    rtclock._rtc.advanceHardwareClock(DateTime(bootUtc));
+    mockRtc.resetMock();
+    mockRtc.advanceHardwareClock(DateTime(bootUtc));
     storage = Storage();
     history = History();
     wateringCtrl = WateringController();

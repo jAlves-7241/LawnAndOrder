@@ -9,7 +9,7 @@ RTClock rtclock;
 
 
 #if LOG_LEVEL >= LVL_INFO
-static const char* DOW_NAMES[] = {
+static const char* kSerialDowNames[] = {
     TXT_SER_DOW_SUN_SHORT, TXT_SER_DOW_MON_SHORT, TXT_SER_DOW_TUE_SHORT, TXT_SER_DOW_WED_SHORT, TXT_SER_DOW_THU_SHORT, TXT_SER_DOW_FRI_SHORT, TXT_SER_DOW_SAT_SHORT
 };
 #endif
@@ -17,9 +17,6 @@ static const char* DOW_NAMES[] = {
 // ─────────────────────────────────────────────────────────
 RTClock::RTClock()
     : _found(false),
-#ifdef UNIT_TEST
-      _rtcDriverReady(false),
-#endif
       _lostPower(false), _batteryLow(false), _batRecoveryWarned(false), _lastReadMs(0),
       _consecErrors(0),
       _anchorMs(0), _anchorUnix(0), _lastKnownUnix(0),
@@ -32,18 +29,6 @@ bool RTClock::_probeRtcI2c() {
     Wire.beginTransmission(DS3231_ADDR);
     Wire.write(DS3231_STATUSREG);
     return Wire.endTransmission() == 0;
-}
-
-bool RTClock::_ensureRtcDriver() {
-    if (!_probeRtcI2c()) return false;
-#ifdef UNIT_TEST
-    if (!_rtcDriverReady) {
-        _rtcDriverReady = _rtc.begin();
-    }
-    return _rtcDriverReady;
-#else
-    return true;
-#endif
 }
 
 static bool _clearDs3231Bit(uint8_t addr, uint8_t reg, uint8_t mask) {
@@ -138,7 +123,7 @@ bool RTClock::begin() {
         return false;
     };
 
-    if (!_ensureRtcDriver()) {
+    if (!_probeRtcI2c()) {
         LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_NOT_FOUND);
         _found = false;
         if (!wasValid) {
@@ -175,7 +160,7 @@ bool RTClock::begin() {
         LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_OK,
               (int)gState.now.year,  (int)gState.now.month,  (int)gState.now.day,
               (int)gState.now.hour,  (int)gState.now.min,    (int)gState.now.sec,
-              DOW_NAMES[gState.now.dow % 7]);
+              kSerialDowNames[gState.now.dow % 7]);
         return true;
     };
 
@@ -266,7 +251,7 @@ void RTClock::_handleReadError(uint32_t nowMs, const DateTime& badDt) {
 void RTClock::_pollHotplug(uint32_t nowMs) {
     // Retry hotplug detection once per 30s update interval (already gated by _lastReadMs)
     LOG_D(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_DETECT);
-    if (_ensureRtcDriver()) {
+    if (_probeRtcI2c()) {
         const bool wasValid = gState.rtc_valid;
         bool readOk = false;
         bool hwLostPower = false;
@@ -336,6 +321,10 @@ void RTClock::_pollHotplug(uint32_t nowMs) {
             _errorDeferred = false;
             _errorCb();
             _inErrorCallback = false;
+            if (_errorDeferred) {
+                // Shared I2C throttle suppressed bus recovery; retry on the next 30 s hotplug poll
+                _hotplugMisses = 9;
+            }
         }
     }
 
@@ -477,13 +466,13 @@ bool RTClock::set(uint16_t year, uint8_t month,  uint8_t day,
 
     bool hwOk = false;
     if (_found) {
-        if (_ensureRtcDriver()) {
+        if (_probeRtcI2c()) {
             _adjustAndVerify(utcDt, hwOk);
         }
         if (!hwOk) _found = false;
     } else {
         LOG_D(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_SAVE_ATTEMPT);
-        if (_ensureRtcDriver()) {
+        if (_probeRtcI2c()) {
             _adjustAndVerify(utcDt, hwOk);
             if (hwOk) _found = true;
         }
