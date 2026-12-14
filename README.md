@@ -91,7 +91,7 @@ A simulação Wokwi usa o modelo RTC disponível no simulador e não reproduz to
 │   ├── README.md                      # Documentação detalhada do código fonte e da UI
 │   └── ui/                             # Ecrãs da interface (padrão polimórfico)
 │       ├── UIScreen.h                   # Classe base abstrata de ecrã
-│       ├── UITypes.h                     # MenuID, DurContext, TimeEditContext, SetupStep, ActionKind, MenuAction
+│       ├── UITypes.h                     # MenuID, DurContext, TimeEditContext, SetupStep, ActionKind, MenuAction, ConfirmKind, ConfirmAction
 │       ├── MenuBuilder.h / .cpp           # Construção dinâmica de itens de menu
 │       ├── ScreenIdle.h / .cpp             # Ecrã principal (idle)
 │       ├── ScreenMenu.h / .cpp              # Menus scrolláveis
@@ -137,7 +137,7 @@ pio device monitor
 Host-native unit test suite executed via PlatformIO and Unity:
 
 ```bash
-# Execute fast unit suites (330 tests across 11 suites)
+# Execute fast unit suites (334 tests across 11 suites)
 pio test -e native
 
 # Execute longevity soak & wraparound suite last, only if unit tests pass (compiled with -O2, 13 tests)

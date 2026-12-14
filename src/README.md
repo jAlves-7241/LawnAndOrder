@@ -14,7 +14,7 @@ Este diretório contém o firmware do controlador ESP32. A execução é coopera
 - `Display.h / .cpp`, `Encoder.h / .cpp`, `UI.h / .cpp`: LCD com shadow buffer, encoder via ISR/debounce e encaminhamento dos ecrãs.
 - `Terminal.h / .cpp`: CLI Serial a 115200 baud, com leitura incremental de comandos (incluindo `stop`, `reboot`, `i2c_scan`, gestão de configurações e histórico).
 - `log.h`, `i18n.h`, `i18n_ui.h`, `i18n_serial.h`, `i18n/`, `config.h`: logs, idiomas modularizados (LCD e Serial separados) e parâmetros/hardware.
-- `ui/`: ecrãs individuais e construção de menus (`UITypes.h`, `MenuBuilder`, `ScreenIdle` com `IdleSnapshot`). O `MenuBuilder` gera ações tipadas (`MenuAction` / `ActionKind`) que o gestor UI encaminha (incluindo a injeção do botão "Parar Rega" quando há rega em curso).
+- `ui/`: ecrãs individuais e construção de menus (`UITypes.h`, `MenuBuilder`, `ScreenIdle` com `IdleSnapshot`). O `MenuBuilder` gera ações tipadas (`MenuAction` / `ActionKind`) e o `ScreenConfirm` usa confirmações tipadas (`ConfirmAction` / `ConfirmKind`) que o gestor UI encaminha (incluindo a injeção do botão "Parar Rega" quando há rega em curso).
 
 A separação por módulos é acompanhada por singletons e estado global partilhado (`gState`), uma escolha simples para este firmware de uma só aplicação, suportada para testes unitários isolados através da suite nativa com mocks em `test/` (ver [test/README.md](../test/README.md)). O encoder é o único serviço com entrada assíncrona por interrupção; o delta é protegido por secção crítica.
 

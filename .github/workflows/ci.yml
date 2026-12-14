@@ -6,6 +6,8 @@ on:
       - main
       - master
       - test-suite
+      - refactor
+      - 'refactor/**'
       - 'migration/**'
       - 'hardening/**'
   pull_request:
