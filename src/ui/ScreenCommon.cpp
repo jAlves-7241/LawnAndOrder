@@ -1,5 +1,6 @@
 #include "ScreenCommon.h"
 #include "../UI.h"
+#include "../WateringController.h"
 #include "../i18n_ui.h"
 #include <string.h>
 
@@ -40,14 +41,12 @@ void ScreenInfo::render(UI& ui) {
 // ─────────────────────────────────────────────────────────
 // ScreenConfirm
 // ─────────────────────────────────────────────────────────
-void ScreenConfirm::setup(const char* l1, const char* l2, MenuID backMenu, const char* tag) {
+void ScreenConfirm::setup(const char* l1, const char* l2, MenuID backMenu, const ConfirmAction& action) {
     char buf[LCD_COLS + 1];
     snprintf(_rows[0], sizeof(_rows[0]), "%s", Display::cx(buf, TXT_CONFIRM_TITLE));
     snprintf(_rows[1], sizeof(_rows[1]), "%s", Display::fx(buf, l1));
     snprintf(_rows[2], sizeof(_rows[2]), "%s", Display::fx(buf, l2));
-    if (!tag) tag = "";
-    strncpy(_tag, tag, sizeof(_tag) - 1);
-    _tag[sizeof(_tag) - 1] = '\0';
+    _action = action;
     _backMenu = backMenu;
     _selectionOk = false;
 }
@@ -55,6 +54,19 @@ void ScreenConfirm::setup(const char* l1, const char* l2, MenuID backMenu, const
 void ScreenConfirm::onEnter(UI& ui) {
     _enterMs = millis();
     render(ui);
+}
+
+void ScreenConfirm::update(UI& ui) {
+    const bool isWateringStart = (_action.kind == ConfirmKind::GENERAL ||
+                                  _action.kind == ConfirmKind::CUSTOM ||
+                                  _action.kind == ConfirmKind::TEST_ALL ||
+                                  _action.kind == ConfirmKind::TEST_ZONE);
+    if (isWateringStart && (gState.watering.active || wateringCtrl.isActive())) {
+        const MenuID backMenu = (_action.kind == ConfirmKind::TEST_ALL ||
+                                 _action.kind == ConfirmKind::TEST_ZONE)
+            ? MenuID::DEF : MenuID::MAIN;
+        ui.showWateringActiveInfo(backMenu);
+    }
 }
 
 void ScreenConfirm::handleRotation(UI& ui, int8_t /*dir*/) {
@@ -65,10 +77,10 @@ void ScreenConfirm::handleRotation(UI& ui, int8_t /*dir*/) {
 
 void ScreenConfirm::handleClick(UI& ui) {
     if (_selectionOk) {
-        if (!ui.executeConfirmed(_tag)) {
-            if (!strcmp(_tag, "general") || !strcmp(_tag, "custom")) {
+        if (!ui.executeConfirmed(_action)) {
+            if (_action.kind == ConfirmKind::GENERAL || _action.kind == ConfirmKind::CUSTOM) {
                 ui.getScreenDone().setup(TXT_WATERING_STARTED, "", MenuID::MAIN);
-            } else if (!strncmp(_tag, "test_", 5)) {
+            } else if (_action.kind == ConfirmKind::TEST_ALL || _action.kind == ConfirmKind::TEST_ZONE) {
                 ui.getScreenDone().setup(TXT_TEST_STARTED, "", MenuID::MAIN);
             } else {
                 ui.getScreenDone().setup(_rows[1], _rows[2], _backMenu);
@@ -76,7 +88,7 @@ void ScreenConfirm::handleClick(UI& ui) {
             ui.changeScreen(&ui.getScreenDone());
         }
     } else {
-        if (!strcmp(_tag, "skip_clock") && ui.inSetup()) {
+        if (_action.kind == ConfirmKind::SKIP_CLOCK && ui.inSetup()) {
             ui.getScreenDateEdit().setup(MenuID::MAIN);
             ui.changeScreen(&ui.getScreenDateEdit());
             return;

@@ -179,7 +179,7 @@ static void test_menubuilder_history_localization_and_dynamic_test_duration(void
     testUi.dispatchAction(items[1].action);
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
     TEST_ASSERT_TRUE(strstr(testUi.getScreenConfirm()._rows[1], "A|Lawn") != nullptr);
-    TEST_ASSERT_EQUAL_STRING("test_0", testUi.getScreenConfirm()._tag);
+    TEST_ASSERT_TRUE(testUi.getScreenConfirm()._action == ConfirmAction::testZone(0));
 }
 
 static void test_ui_setup_wizard_skip_mode_advances_to_zones_not_complete(void) {
@@ -242,7 +242,7 @@ static void test_ui_setup_missing_rtc_skip_clock_back_and_ok_flow(void) {
     simulateClick(testUi); // Minute -> RTC missing -> Confirm(skip_clock)
 
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
-    TEST_ASSERT_EQUAL_STRING("skip_clock", testUi.getScreenConfirm()._tag);
+    TEST_ASSERT_TRUE(testUi.getScreenConfirm()._action == ConfirmAction::skipClock());
 
     // Default selection is >Back (_selectionOk == false): clicking must return to DateEdit!
     TEST_ASSERT_FALSE(testUi.getScreenConfirm()._selectionOk);
@@ -321,7 +321,7 @@ static void test_ui_actions_dst_refresh_custom_respace_zero_dur_and_reset_safety
         gState.zones[i].enabled = true;
         gState.zones[i].duration_min = 0;
     }
-    TEST_ASSERT_TRUE(testUi.executeConfirmed("general"));
+    TEST_ASSERT_TRUE(testUi.executeConfirmed(ConfirmAction::general()));
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
 
@@ -333,7 +333,7 @@ static void test_ui_actions_dst_refresh_custom_respace_zero_dur_and_reset_safety
     wateringCtrl.update();
     TEST_ASSERT_EQUAL_UINT8(RELAY_ON, digitalRead(PIN_RELAY_1));
 
-    testUi.executeConfirmed("reset");
+    testUi.executeConfirmed(ConfirmAction::reset());
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
     TEST_ASSERT_TRUE(ESP.rebooted);
@@ -593,14 +593,14 @@ static void test_ui_settings_logs_unknown_confirm_and_missing_rtc_warning(void) 
         gState.zones[i].duration_min = 0;
     }
     Serial.reset();
-    TEST_ASSERT_TRUE(testUi.executeConfirmed("general"));
+    TEST_ASSERT_TRUE(testUi.executeConfirmed(ConfirmAction::general()));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
 #if LOG_LEVEL >= LVL_WARN
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_START_NO_ZONES) != std::string::npos);
 #endif
 
-    // 4. Unknown confirm tag logs warning and shows error screen instead of "-- EXECUTED --"
-    testUi.getScreenConfirm().setup("Test?", "", MenuID::MAIN, "bogus_tag");
+    // 4. Unknown/NONE confirm action logs warning and shows error screen instead of "-- EXECUTED --"
+    testUi.getScreenConfirm().setup("Test?", "", MenuID::MAIN, ConfirmAction::none());
     testUi.changeScreen(&testUi.getScreenConfirm());
     testUi.getScreenConfirm()._selectionOk = true;
     Serial.reset();
@@ -609,7 +609,7 @@ static void test_ui_settings_logs_unknown_confirm_and_missing_rtc_warning(void) 
     TEST_ASSERT_NOT_NULL(strstr(testUi.getScreenInfo()._rows[0], TXT_ERR_TITLE));
 #if LOG_LEVEL >= LVL_WARN
     char expectedUnknown[96];
-    snprintf(expectedUnknown, sizeof(expectedUnknown), TXT_LOG_UI_UNKNOWN_ACTION, "bogus_tag");
+    snprintf(expectedUnknown, sizeof(expectedUnknown), TXT_LOG_UI_UNKNOWN_ACTION, "none");
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(expectedUnknown) != std::string::npos);
 #endif
 
@@ -1119,7 +1119,7 @@ static void test_ui_strict_action_parsing_rejects_invalid_inputs(void) {
     TEST_ASSERT_FALSE(gState.custom_sel[0]);
     testUi.dispatchAction(MenuAction::timeEditCycle(MAX_SLOTS_PER_MODE));
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenIdle(), testUi._currentScreen);
-    TEST_ASSERT_TRUE(testUi.executeConfirmed("test_abc"));
+    TEST_ASSERT_TRUE(testUi.executeConfirmed(ConfirmAction::testZone(NUM_ZONES)));
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
@@ -1132,7 +1132,7 @@ static void test_ui_factory_reset_repairs_unmounted_history_fs(void) {
     history.begin();
     TEST_ASSERT_FALSE(history.isReady());
     ESP.reset();
-    TEST_ASSERT_TRUE(testUi.executeConfirmed("reset"));
+    TEST_ASSERT_TRUE(testUi.executeConfirmed(ConfirmAction::reset()));
     TEST_ASSERT_TRUE(history.isReady());
     TEST_ASSERT_TRUE(ESP.rebooted);
 }
@@ -1245,7 +1245,7 @@ static void test_ui_time_edit_displays_normalized_spring_forward_dst_gap(void) {
 static void test_ui_confirm_post_enter_rotation_bounce_guard(void) {
     initUiIdleFixture();
     // ScreenConfirm 350ms post-enter rotation bounce guard protects destructive confirmation
-    testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, "reset");
+    testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, ConfirmAction::reset());
     testUi.changeScreen(&testUi.getScreenConfirm());
     TEST_ASSERT_FALSE(testUi.getScreenConfirm()._selectionOk);
     advanceMockMillis(200);
@@ -1537,10 +1537,10 @@ static void test_ui_cancel_suspend_preserves_persisted_triggers(void) {
     TEST_ASSERT_EQUAL_UINT32(savedTrigger, persistedTr[0]);
 }
 
-static void test_ui_confirm_setup_handles_nullptr_tag(void) {
-    // ScreenConfirm::setup() handles nullptr tag safely
-    testUi.getScreenConfirm().setup("Line1", "Line2", MenuID::MAIN, nullptr);
-    TEST_ASSERT_EQUAL_STRING("", testUi.getScreenConfirm()._tag);
+static void test_ui_confirm_setup_handles_none_action(void) {
+    // ScreenConfirm::setup() handles ConfirmAction::none() safely
+    testUi.getScreenConfirm().setup("Line1", "Line2", MenuID::MAIN, ConfirmAction::none());
+    TEST_ASSERT_TRUE(testUi.getScreenConfirm()._action == ConfirmAction::none());
 }
 
 static void test_ui_blocks_manual_and_test_while_watering_active(void) {
@@ -1569,10 +1569,13 @@ static void test_ui_blocks_manual_and_test_while_watering_active(void) {
     TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_WATERING_ACTIVE) != nullptr);
 
     // Late confirm gates (e.g. AUTO started while sitting on ScreenConfirm) also block and return true
-    const char* blockedTags[] = { "general", "custom", "test_all", "test_0" };
-    for (size_t i = 0; i < sizeof(blockedTags) / sizeof(blockedTags[0]); i++) {
+    const ConfirmAction blockedActions[] = {
+        ConfirmAction::general(), ConfirmAction::custom(),
+        ConfirmAction::testAll(), ConfirmAction::testZone(0)
+    };
+    for (size_t i = 0; i < sizeof(blockedActions) / sizeof(blockedActions[0]); i++) {
         testUi.goIdle();
-        TEST_ASSERT_TRUE(testUi.executeConfirmed(blockedTags[i]));
+        TEST_ASSERT_TRUE(testUi.executeConfirmed(blockedActions[i]));
         TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
         TEST_ASSERT_TRUE(strstr(testDisp._lcd.getRow(1), TXT_WATERING_ACTIVE) != nullptr);
     }
@@ -1681,7 +1684,7 @@ static void test_ui_confirm_done_back_menu_config_lost_no_flash_and_custom_setup
     gState.custom_dur_min = 3;
 
     // 1. Confirming custom run routes ScreenDone back to MAIN (not MANUAL while watering is active)
-    testUi.getScreenConfirm().setup("Zonas: Z1", "Dur: 3 min", MenuID::MANUAL, "custom");
+    testUi.getScreenConfirm().setup("Zonas: Z1", "Dur: 3 min", MenuID::MANUAL, ConfirmAction::custom());
     testUi.changeScreen(&testUi.getScreenConfirm());
     advanceMockMillis(400UL);
     simulateRotate(testUi, 1); // select OK
@@ -1692,13 +1695,13 @@ static void test_ui_confirm_done_back_menu_config_lost_no_flash_and_custom_setup
     wateringCtrl.stop();
 
     // Confirming test run also routes ScreenDone back to MAIN (while Cancel still returns to TESTES)
-    testUi.getScreenConfirm().setup("Test Z1", "5s?", MenuID::TESTES, "test_0");
+    testUi.getScreenConfirm().setup("Test Z1", "5s?", MenuID::TESTES, ConfirmAction::testZone(0));
     testUi.changeScreen(&testUi.getScreenConfirm());
     simulateClick(testUi); // Cancel (default selection is Back)
     TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
     TEST_ASSERT_EQUAL(MenuID::TESTES, testUi.getScreenMenu()._mid);
 
-    testUi.getScreenConfirm().setup("Test Z1", "5s?", MenuID::TESTES, "test_0");
+    testUi.getScreenConfirm().setup("Test Z1", "5s?", MenuID::TESTES, ConfirmAction::testZone(0));
     testUi.changeScreen(&testUi.getScreenConfirm());
     advanceMockMillis(400UL);
     simulateRotate(testUi, 1); // select OK
@@ -1936,7 +1939,7 @@ static void test_ui_custom_backlight_label_and_date_edit_zero_month_guard(void) 
 
 static void test_ui_confirm_same_tick_rotate_click_and_reset_nvs_fail(void) {
     initUiIdleFixture();
-    testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, "reset");
+    testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, ConfirmAction::reset());
     testUi.changeScreen(&testUi.getScreenConfirm());
     advanceMockMillis(400UL); // past 350 ms post-enter bounce guard
 
@@ -1971,7 +1974,7 @@ static void test_ui_confirm_same_tick_rotate_click_and_reset_nvs_fail(void) {
     Preferences::writeFail = false;
 
     // 3. Successful reset wipes history + NVS, skips redundant hblob write, and triggers restart
-    testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, "reset");
+    testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, ConfirmAction::reset());
     testUi.changeScreen(&testUi.getScreenConfirm());
     advanceMockMillis(400UL);
     simulateRotate(testUi, 1);
@@ -2591,7 +2594,7 @@ static void test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear
     LittleFS.removeFail = true;
     LittleFS.formatFail = true;
     ESP.reset();
-    TEST_ASSERT_TRUE(testUi.executeConfirmed("reset"));
+    TEST_ASSERT_TRUE(testUi.executeConfirmed(ConfirmAction::reset()));
     LittleFS.removeFail = false;
     LittleFS.formatFail = false;
 
@@ -2616,7 +2619,7 @@ static void test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear
     LittleFS.removeFail = true;
     LittleFS.postFormatMountFail = true;
     ESP.reset();
-    TEST_ASSERT_TRUE(testUi.executeConfirmed("reset"));
+    TEST_ASSERT_TRUE(testUi.executeConfirmed(ConfirmAction::reset()));
     LittleFS.removeFail = false;
     LittleFS.mountFail = false;
 
@@ -2636,7 +2639,7 @@ static void test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear
 
     Preferences::writeFailAfter = 1; // 1st NVS write (beginFactoryReset) succeeds; storage.clear() fails
     ESP.reset();
-    TEST_ASSERT_TRUE(testUi.executeConfirmed("reset"));
+    TEST_ASSERT_TRUE(testUi.executeConfirmed(ConfirmAction::reset()));
     Preferences::writeFailAfter = -1;
 
     TEST_ASSERT_TRUE(ESP.rebooted);
@@ -2759,6 +2762,91 @@ static void test_ui_show_history_key_resolution_and_cursor_anchoring(void) {
     TEST_ASSERT_EQUAL(MenuID::HISTORICO, testUi.getScreenMenu()._mid);
 }
 
+static void test_ui_confirm_evicts_on_watering_midnight_rollover_and_singular_labels(void) {
+    initUiIdleFixture();
+    gState.zones[0] = { "Z1", true, 5 };
+
+    // 1. F4: ScreenConfirm::update() proactively evicts watering-start confirmations when watering starts
+    const ConfirmAction evictActions[] = {
+        ConfirmAction::general(), ConfirmAction::custom(),
+        ConfirmAction::testAll(), ConfirmAction::testZone(0)
+    };
+    for (size_t i = 0; i < sizeof(evictActions) / sizeof(evictActions[0]); i++) {
+        gState.watering.active = false;
+        testUi.getScreenConfirm().setup("Run?", "", MenuID::MANUAL, evictActions[i]);
+        testUi.changeScreen(&testUi.getScreenConfirm());
+        gState.watering.active = true;
+        testUi.update();
+        TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+        TEST_ASSERT_NOT_NULL(strstr(testDisp._lcd.getRow(1), TXT_WATERING_ACTIVE));
+    }
+    // Non-watering confirmation (factory reset) is NOT evicted by watering
+    testUi.getScreenConfirm().setup("Erase ALL", "settings?", MenuID::DEF_AVANCADO, ConfirmAction::reset());
+    testUi.changeScreen(&testUi.getScreenConfirm());
+    testUi.update();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
+    gState.watering.active = false;
+
+    // 2. F3: Midnight rollover while on ScreenDateEdit (without touching date fields) syncs date cache
+    //        to live gState.now so ScreenTimeEdit does not pair yesterday's date with 00:xx.
+    rtclock.set(2026, 6, 15, 23, 59, 58);
+    testUi.getScreenDateEdit().setup(MenuID::DEF);
+    testUi.changeScreen(&testUi.getScreenDateEdit());
+    TEST_ASSERT_EQUAL_UINT8(15, testUi.getScreenDateEdit()._deDay);
+    // Advance clock past midnight into 2026-06-16 00:00:02
+    advanceMockMillis(4000UL);
+    rtclock.update();
+    TEST_ASSERT_EQUAL_UINT8(16, gState.now.day);
+    TEST_ASSERT_EQUAL_UINT8(0, gState.now.hour);
+    // Click through Year -> Month -> Day without rotating
+    simulateClick(testUi);
+    simulateClick(testUi);
+    simulateClick(testUi);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenTimeEdit(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL_UINT16(2026, testUi.getDateEditYear());
+    TEST_ASSERT_EQUAL_UINT8(6, testUi.getDateEditMonth());
+    TEST_ASSERT_EQUAL_UINT8(16, testUi.getDateEditDay());
+
+    // When user explicitly edits the date before midnight rollover, their chosen date is preserved
+    rtclock.set(2026, 6, 15, 23, 59, 58);
+    testUi.getScreenDateEdit().setup(MenuID::DEF);
+    testUi.changeScreen(&testUi.getScreenDateEdit());
+    simulateClick(testUi); // Year -> Month
+    simulateClick(testUi); // Month -> Day
+    simulateRotate(testUi, -1); // Day 15 -> 14 (explicit edit)
+    advanceMockMillis(4000UL);
+    rtclock.update();
+    simulateClick(testUi); // Day -> TimeEdit
+    TEST_ASSERT_EQUAL_UINT8(14, testUi.getDateEditDay());
+
+    // 3. A5: Singular/plural LCD labels for value == 1
+    MenuItem items[MenuBuilder::MAX_ITEMS];
+    uint8_t count = 0;
+    MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO].interval_days = 1;
+    MenuBuilder::build(MenuID::CFG_CUSTOM, items, count);
+    TEST_ASSERT_EQUAL_STRING(TXT_MB_FREQ_1_DAY, items[0].label);
+
+    testUi.getScreenDurPick().setup(1, DurContext::CFG_ZONE, 0, MenuID::CFG_ZONAS);
+    testUi.changeScreen(&testUi.getScreenDurPick());
+    char expectedUnit[24];
+    snprintf(expectedUnit, sizeof(expectedUnit), "1 %s", TXT_MINUTE);
+    TEST_ASSERT_NOT_NULL(strstr(testDisp._lcd.getRow(1), expectedUnit));
+
+    testUi.getScreenDurPick().setup(1, DurContext::NUM_CYCLES, 0, MenuID::CFG_CUSTOM);
+    testUi.changeScreen(&testUi.getScreenDurPick());
+    snprintf(expectedUnit, sizeof(expectedUnit), "1 %s", TXT_CYCLE);
+    TEST_ASSERT_NOT_NULL(strstr(testDisp._lcd.getRow(1), expectedUnit));
+
+    gState.mode = AppMode::MEDIO;
+    testUi.getScreenDurPick().setup(1, DurContext::SUSPEND, 0, MenuID::PROG);
+    testUi.changeScreen(&testUi.getScreenDurPick());
+    snprintf(expectedUnit, sizeof(expectedUnit), "1 %s", TXT_DAY);
+    TEST_ASSERT_NOT_NULL(strstr(testDisp._lcd.getRow(1), expectedUnit));
+    simulateClick(testUi);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenDone(), testUi._currentScreen);
+    TEST_ASSERT_NOT_NULL(strstr(testDisp._lcd.getRow(2), TXT_PAUSE_DAY_1));
+}
+
 };
 
 void setUp(void) {
@@ -2841,7 +2929,7 @@ int main(void) {
     RUN_UT(test_display_recover_while_sleeping_keeps_display_off);
     RUN_UT(test_display_failed_wake_arms_sync_retry);
     RUN_UT(test_ui_cancel_suspend_preserves_persisted_triggers);
-    RUN_UT(test_ui_confirm_setup_handles_nullptr_tag);
+    RUN_UT(test_ui_confirm_setup_handles_none_action);
     RUN_UT(test_ui_blocks_manual_and_test_while_watering_active);
     RUN_UT(test_ui_idle_displays_skipped_slot_notice);
     RUN_UT(test_ui_shows_config_lost_alert_only_on_load_failure);
@@ -2865,5 +2953,6 @@ int main(void) {
     RUN_UT(test_ui_factory_reset_history_fail_post_format_remount_and_nvs_clear_fail);
     RUN_UT(test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_watering);
     RUN_UT(test_ui_show_history_key_resolution_and_cursor_anchoring);
+    RUN_UT(test_ui_confirm_evicts_on_watering_midnight_rollover_and_singular_labels);
     return UNITY_END();
 }

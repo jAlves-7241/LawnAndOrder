@@ -119,3 +119,35 @@ struct MenuAction {
     static MenuAction setupAdvance() { return { ActionKind::SETUP_ADVANCE, MenuID::MAIN, 0, 0 }; }
     static MenuAction setupBack() { return { ActionKind::SETUP_BACK, MenuID::MAIN, 0, 0 }; }
 };
+
+// ─────────────────────────────────────────────────────────
+// Typed UI Confirmation Actions
+// ─────────────────────────────────────────────────────────
+enum class ConfirmKind : uint8_t {
+    NONE = 0,
+    RESET,
+    SKIP_CLOCK,
+    GENERAL,
+    CUSTOM,
+    TEST_ALL,
+    TEST_ZONE,
+};
+
+struct ConfirmAction {
+    ConfirmKind kind  = ConfirmKind::NONE;
+    uint8_t     param = 0;
+
+    bool operator==(const ConfirmAction& o) const {
+        return kind == o.kind && param == o.param;
+    }
+    bool operator!=(const ConfirmAction& o) const { return !(*this == o); }
+    explicit operator bool() const { return kind != ConfirmKind::NONE; }
+
+    static ConfirmAction none() { return {}; }
+    static ConfirmAction reset() { return { ConfirmKind::RESET, 0 }; }
+    static ConfirmAction skipClock() { return { ConfirmKind::SKIP_CLOCK, 0 }; }
+    static ConfirmAction general() { return { ConfirmKind::GENERAL, 0 }; }
+    static ConfirmAction custom() { return { ConfirmKind::CUSTOM, 0 }; }
+    static ConfirmAction testAll() { return { ConfirmKind::TEST_ALL, 0 }; }
+    static ConfirmAction testZone(uint8_t z) { return { ConfirmKind::TEST_ZONE, z }; }
+};

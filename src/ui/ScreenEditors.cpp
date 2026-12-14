@@ -160,7 +160,11 @@ void ScreenDurPick::_applySuspend(UI& ui) {
     LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_SET, (int)_durValue);
     ui.flagConfigChanged();
     char msg[21];
-    snprintf(msg, sizeof(msg), TXT_PAUSE_DAYS, _durValue);
+    if (_durValue == 1) {
+        snprintf(msg, sizeof(msg), "%s", TXT_PAUSE_DAY_1);
+    } else {
+        snprintf(msg, sizeof(msg), TXT_PAUSE_DAYS, _durValue);
+    }
     ui.getScreenDone().setup(TXT_SUSPENDED_TITLE, msg, MenuID::MAIN);
     ui.changeScreen(&ui.getScreenDone());
 }
@@ -191,7 +195,7 @@ void ScreenDurPick::_applyCustomRun(UI& ui) {
     }
     char dstr[LCD_COLS + 1];
     snprintf(dstr, sizeof(dstr), TXT_DUR_MIN_FMT, _durValue);
-    ui.getScreenConfirm().setup(zstr, dstr, MenuID::CUSTOM_ZONAS, "custom");
+    ui.getScreenConfirm().setup(zstr, dstr, MenuID::CUSTOM_ZONAS, ConfirmAction::custom());
     ui.changeScreen(&ui.getScreenConfirm());
 }
 
@@ -208,13 +212,13 @@ void ScreenDurPick::handleClick(UI& ui) {
 void ScreenDurPick::render(UI& ui) {
     char hbuf[LCD_COLS + 1], vbuf[LCD_COLS + 1], h1[LCD_COLS + 1], h2[LCD_COLS + 1];
     const char* title = TXT_SET_VALUE;
-    const char* unit  = TXT_MINUTES;
+    const char* unit  = (_durValue == 1) ? TXT_MINUTE : TXT_MINUTES;
 
     switch (_durContext) {
         case DurContext::CFG_ZONE: title = TXT_ZONE_DURATION; break;
-        case DurContext::SUSPEND: title = TXT_PAUSE_DAYS_TITLE; unit = TXT_DAYS; break;
-        case DurContext::FREQ_DAYS: title = TXT_INTERVAL; unit = TXT_DAYS; break;
-        case DurContext::NUM_CYCLES: title = TXT_DAILY_CYCLES; unit = TXT_CYCLES; break;
+        case DurContext::SUSPEND: title = TXT_PAUSE_DAYS_TITLE; unit = (_durValue == 1) ? TXT_DAY : TXT_DAYS; break;
+        case DurContext::FREQ_DAYS: title = TXT_INTERVAL; unit = (_durValue == 1) ? TXT_DAY : TXT_DAYS; break;
+        case DurContext::NUM_CYCLES: title = TXT_DAILY_CYCLES; unit = (_durValue == 1) ? TXT_CYCLE : TXT_CYCLES; break;
         default: title = TXT_MANUAL_WATERING; break;
     }
 
@@ -296,11 +300,17 @@ void ScreenDateEdit::handleClick(UI& ui) {
         _deField++;
         render(ui);
     } else {
-        // Transit to time editing using UI helper
+        // Transit to time editing using UI helper. When the user clicked through date
+        // without changing any field, re-sync the cached date from live gState.now so a
+        // midnight rollover while on ScreenDateEdit cannot pair yesterday's date with 00:xx.
         const bool dateChanged = _modified || _deYear != _origYear ||
                                  _deMonth != _origMonth || _deDay != _origDay;
+        if (!dateChanged && gState.rtc_valid) {
+            ui.setDateCache(gState.now.year, gState.now.month, gState.now.day);
+        } else {
+            ui.setDateCache(_deYear, _deMonth, _deDay);
+        }
         ui.getScreenTimeEdit().setup(TimeEditContext::RTC, 0, _backMenu, dateChanged);
-        ui.setDateCache(_deYear, _deMonth, _deDay); // Passing the date cache across
         ui.changeScreen(&ui.getScreenTimeEdit());
     }
 }
@@ -381,7 +391,7 @@ void ScreenTimeEdit::_applyRtcTime(UI& ui) {
         LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_NOT_FOUND);
         if (ui.inSetup()) {
             ui.getScreenConfirm().setup(TXT_SETUP_NO_RTC, TXT_SETUP_SKIP_TIME,
-                                        MenuID::SETUP_MODE, "skip_clock");
+                                        MenuID::SETUP_MODE, ConfirmAction::skipClock());
             ui.changeScreen(&ui.getScreenConfirm());
         } else {
             ui.getScreenInfo().setup(TXT_ERR_NO_RTC, TXT_MODULE_NOT,
@@ -417,7 +427,7 @@ void ScreenTimeEdit::_applyRtcTime(UI& ui) {
             ui.changeScreen(&ui.getScreenInfo());
         } else if (ui.inSetup()) {
             ui.getScreenConfirm().setup(TXT_SETUP_NO_RTC, TXT_SETUP_SKIP_TIME,
-                                        MenuID::SETUP_MODE, "skip_clock");
+                                        MenuID::SETUP_MODE, ConfirmAction::skipClock());
             ui.changeScreen(&ui.getScreenConfirm());
         } else {
             ui.getScreenInfo().setup(TXT_ERR_NO_RTC, TXT_MODULE_NOT,

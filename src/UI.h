@@ -39,7 +39,7 @@ public:
     void refreshClockEditors();
 
     bool flagConfigChanged();
-    bool executeConfirmed(const char* tag);
+    bool executeConfirmed(const ConfirmAction& action);
     void dispatchAction(const MenuAction& action);
 
     // Get screens

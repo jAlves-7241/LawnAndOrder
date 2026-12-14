@@ -7,23 +7,25 @@
 #include "History.h"
 #include <string.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <errno.h>
 #include "log.h"
 
 // Nota: extern wateringCtrl, rtclock, scheduler, storage, history
 // já declarados nos respectivos headers (.h) incluídos acima.
 
-static bool parseStrictIndex(const char* s, int minVal, int maxVal, int& out) {
-    if (!s || *s < '0' || *s > '9') return false;
-    char* endp = nullptr;
-    errno = 0;
-    long v = strtol(s, &endp, 10);
-    if (endp == s || *endp != '\0' || errno == ERANGE) return false;
-    if (v < minVal || v > maxVal) return false;
-    out = (int)v;
-    return true;
+#if LOG_LEVEL >= LVL_WARN
+static const char* confirmKindName(ConfirmKind kind) {
+    switch (kind) {
+        case ConfirmKind::RESET:      return "reset";
+        case ConfirmKind::SKIP_CLOCK: return "skip_clock";
+        case ConfirmKind::GENERAL:    return "general";
+        case ConfirmKind::CUSTOM:     return "custom";
+        case ConfirmKind::TEST_ALL:   return "test_all";
+        case ConfirmKind::TEST_ZONE:  return "test_zone";
+        case ConfirmKind::NONE:
+        default:                      return "none";
+    }
 }
+#endif
 
 // ─────────────────────────────────────────────────────────
 // Constructor / begin
@@ -306,25 +308,8 @@ bool UI::_confirmFactoryReset() {
     return true;
 }
 
-bool UI::executeConfirmed(const char* tag) {
-    if (!tag) {
-        LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "(null)");
-        _screenInfo.setup(TXT_ERR_TITLE, TXT_UNKNOWN, "", "", MenuID::MAIN);
-        changeScreen(&_screenInfo);
-        return true;
-    }
-    LOG_D(TXT_LOG_TAG_UI, TXT_LOG_UI_CONFIRM_TAG, tag);
-
-    if (!strcmp(tag, "reset")) {
-        return _confirmFactoryReset();
-    }
-
-    if (!strcmp(tag, "skip_clock")) {
-        LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_SKIP_CLOCK);
-        scheduler.refreshNext();
-        advanceSetup();
-        return true;
-    }
+bool UI::executeConfirmed(const ConfirmAction& action) {
+    LOG_D(TXT_LOG_TAG_UI, TXT_LOG_UI_CONFIRM_TAG, confirmKindName(action.kind));
 
     auto guardNotWatering = [&](MenuID backMenu) -> bool {
         if (gState.watering.active || wateringCtrl.isActive()) {
@@ -335,7 +320,17 @@ bool UI::executeConfirmed(const char* tag) {
         return true;
     };
 
-    if (!strcmp(tag, "general")) {
+    switch (action.kind) {
+    case ConfirmKind::RESET:
+        return _confirmFactoryReset();
+
+    case ConfirmKind::SKIP_CLOCK:
+        LOG_I(TXT_LOG_TAG_UI, TXT_LOG_UI_SKIP_CLOCK);
+        scheduler.refreshNext();
+        advanceSetup();
+        return true;
+
+    case ConfirmKind::GENERAL:
         if (!guardNotWatering(MenuID::MAIN)) return true;
         if (!Scheduler::hasEnabledZones()) {
             LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_NO_ZONES);
@@ -350,9 +345,8 @@ bool UI::executeConfirmed(const char* tag) {
             return true;
         }
         return false;
-    }
 
-    if (!strcmp(tag, "custom")) {
+    case ConfirmKind::CUSTOM:
         if (!guardNotWatering(MenuID::MAIN)) return true;
         if (!wateringCtrl.startCustom(gState.custom_sel, gState.custom_dur_min)) {
             _screenInfo.setup(TXT_ATTENTION, TXT_SELECT_AT_LEAST, TXT_ONE_ZONE, "", MenuID::CUSTOM_ZONAS);
@@ -360,30 +354,32 @@ bool UI::executeConfirmed(const char* tag) {
             return true;
         }
         return false;
-    }
 
-    if (!strcmp(tag, "test_all")) {
+    case ConfirmKind::TEST_ALL:
         if (!guardNotWatering(MenuID::DEF)) return true;
         if (!wateringCtrl.startTest(-1)) {
             showWateringActiveInfo(MenuID::DEF);
             return true;
         }
         return false;
-    }
 
-    if (strncmp(tag, "test_", 5) == 0) {
-        int z = 0;
-        if (parseStrictIndex(tag + 5, 0, NUM_ZONES - 1, z)) {
+    case ConfirmKind::TEST_ZONE:
+        if (action.param < NUM_ZONES) {
             if (!guardNotWatering(MenuID::DEF)) return true;
-            if (!wateringCtrl.startTest((int8_t)z)) {
+            if (!wateringCtrl.startTest((int8_t)action.param)) {
                 showWateringActiveInfo(MenuID::DEF);
                 return true;
             }
             return false;
         }
+        break;
+
+    case ConfirmKind::NONE:
+    default:
+        break;
     }
 
-    LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, tag);
+    LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, confirmKindName(action.kind));
     _screenInfo.setup(TXT_ERR_TITLE, TXT_UNKNOWN, "", "", MenuID::MAIN);
     changeScreen(&_screenInfo);
     return true;
@@ -609,11 +605,10 @@ void UI::_actConfirmTestZone(uint8_t zoneIdx) {
         LOG_W(TXT_LOG_TAG_UI, TXT_LOG_UI_UNKNOWN_ACTION, "test_zone");
         return;
     }
-    char l1[32], l2[32], tag[16];
+    char l1[32], l2[32];
     snprintf(l1, sizeof(l1), TXT_CONFIRM_TEST_ZONE_L1, (int)(zoneIdx + 1), gState.zones[zoneIdx].name);
     snprintf(l2, sizeof(l2), TXT_CONFIRM_TEST_ZONE_L2, (int)ZONE_TEST_DURATION_S);
-    snprintf(tag, sizeof(tag), "test_%u", (unsigned)zoneIdx);
-    _screenConfirm.setup(l1, l2, MenuID::TESTES, tag);
+    _screenConfirm.setup(l1, l2, MenuID::TESTES, ConfirmAction::testZone(zoneIdx));
     changeScreen(&_screenConfirm);
 }
 
@@ -721,17 +716,17 @@ void UI::dispatchAction(const MenuAction& action) {
         _actShowHistory(action.param, action.value);
         return;
     case ActionKind::CONFIRM_GENERAL:
-        _screenConfirm.setup(TXT_CONFIRM_GEN_L1, TXT_CONFIRM_GEN_L2, MenuID::MANUAL, "general");
+        _screenConfirm.setup(TXT_CONFIRM_GEN_L1, TXT_CONFIRM_GEN_L2, MenuID::MANUAL, ConfirmAction::general());
         changeScreen(&_screenConfirm);
         return;
     case ActionKind::CONFIRM_RESET:
-        _screenConfirm.setup(TXT_CONFIRM_RESET_L1, TXT_CONFIRM_RESET_L2, MenuID::DEF_AVANCADO, "reset");
+        _screenConfirm.setup(TXT_CONFIRM_RESET_L1, TXT_CONFIRM_RESET_L2, MenuID::DEF_AVANCADO, ConfirmAction::reset());
         changeScreen(&_screenConfirm);
         return;
     case ActionKind::CONFIRM_TEST_ALL: {
         char l2[32];
         snprintf(l2, sizeof(l2), TXT_CONFIRM_TEST_ALL_L2, (int)ZONE_TEST_DURATION_S);
-        _screenConfirm.setup(TXT_CONFIRM_TEST_ALL_L1, l2, MenuID::TESTES, "test_all");
+        _screenConfirm.setup(TXT_CONFIRM_TEST_ALL_L1, l2, MenuID::TESTES, ConfirmAction::testAll());
         changeScreen(&_screenConfirm);
         return;
     }
