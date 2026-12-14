@@ -833,40 +833,46 @@ uint32_t Scheduler::_advancePastSuspension(uint32_t slotUtc, uint32_t maxUtc,
 }
 
 // ─────────────────────────────────────────────────────────
-bool Scheduler::isCycleExpired(uint32_t start_unix, const SystemTime& current_time, uint32_t remaining_duration_sec) {
+bool Scheduler::isCycleExpired(uint32_t start_unix, const SystemTime& current_time,
+                               uint32_t remaining_duration_sec, bool quiet) {
+    (void)quiet;
     // 1. Limits
     const uint32_t max_cycle_sec = (uint32_t)NUM_ZONES * (uint32_t)ZONE_MAX_DUR_MIN * 60UL;
     if (remaining_duration_sec == 0 || remaining_duration_sec > max_cycle_sec) {
 #if LOG_LEVEL >= LVL_WARN
-        unsigned long rem_min = (remaining_duration_sec == 0)
-            ? 0UL
-            : (unsigned long)((remaining_duration_sec - 1UL) / 60UL + 1UL);
-        LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_DUR,
-              rem_min, (unsigned long)(max_cycle_sec / 60UL));
+        if (!quiet) {
+            unsigned long rem_min = (remaining_duration_sec == 0)
+                ? 0UL
+                : (unsigned long)((remaining_duration_sec - 1UL) / 60UL + 1UL);
+            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_DUR,
+                  rem_min, (unsigned long)(max_cycle_sec / 60UL));
+        }
 #endif
         return true;
     }
     uint32_t current_unix = current_time.unix;
     if (start_unix < UNIX_MIN_VALID || start_unix > UNIX_MAX_VALID) {
-        LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_BACKWARD);
+        if (!quiet) LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_BACKWARD);
         return true;
     }
     if ((uint8_t)gState.mode >= (uint8_t)AppMode::_COUNT) {
-        LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_MODE, (unsigned)gState.mode);
+        if (!quiet) LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_MODE, (unsigned)gState.mode);
         return true;
     }
     const uint32_t max_allowed_duration = RECOVERY_MAX_AGE_S;
     if (current_unix < start_unix) {
-        LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_BACKWARD);
+        if (!quiet) LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_BACKWARD);
         return true;
     }
     const uint32_t outage_sec = current_unix - start_unix;
     if (outage_sec > max_allowed_duration) {
 #if LOG_LEVEL >= LVL_WARN
-        const uint32_t outage_min = (outage_sec / 60UL) + ((outage_sec % 60UL) ? 1UL : 0UL);
-        LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_AGE,
-              (unsigned long)outage_min,
-              (unsigned long)(max_allowed_duration / 60UL));
+        if (!quiet) {
+            const uint32_t outage_min = (outage_sec / 60UL) + ((outage_sec % 60UL) ? 1UL : 0UL);
+            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_AGE,
+                  (unsigned long)outage_min,
+                  (unsigned long)(max_allowed_duration / 60UL));
+        }
 #endif
         return true;
     }
@@ -886,7 +892,7 @@ bool Scheduler::isCycleExpired(uint32_t start_unix, const SystemTime& current_ti
     if (next_from_start != 0xFFFFFFFFUL && next_from_start <= current_unix) {
         if (!(gState.suspended && gState.suspended_until > 0 &&
               (uint64_t)next_from_start + 59ULL < (uint64_t)gState.suspended_until)) {
-            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_MISSED);
+            if (!quiet) LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_MISSED);
             return true;
         }
     }
@@ -901,8 +907,10 @@ bool Scheduler::isCycleExpired(uint32_t start_unix, const SystemTime& current_ti
     const uint32_t next_cycle_unix = _advancePastSuspension(getNextCycleUnix(current_time), 0xFFFFFFFFUL, true);
     if (next_cycle_unix != 0xFFFFFFFFUL) {
         if (estimated_end + (uint64_t)SAFETY_GAP_SEC > (uint64_t)next_cycle_unix) {
-            LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_GAP,
-                  (unsigned long)(SAFETY_GAP_SEC / 60UL));
+            if (!quiet) {
+                LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_REC_GAP,
+                      (unsigned long)(SAFETY_GAP_SEC / 60UL));
+            }
             return true;
         }
     }

@@ -1682,6 +1682,46 @@ static void test_terminal_clear_history_retries_leftover_pending_and_clears_rese
     TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
 }
 
+static void test_terminal_reboot_omits_active_notice_when_safety_gap_blocks_resume(void) {
+    // F1: reboot must not promise automatic resume when SAFETY_GAP_SEC will abort recovery on boot
+    gState.setup_done = true;
+    gState.mode = AppMode::FRACO; // single daily slot at 08:00
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+    TEST_ASSERT_TRUE(storage.save());
+
+    // 1. Start MANUAL at 07:00 (only 1 h before 08:00 slot -> < SAFETY_GAP_SEC 2 h)
+    rtclock.set(2026, 6, 15, 7, 0, 0);
+    scheduler.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    TEST_ASSERT_FALSE(wateringCtrl.willResumeAfterReboot());
+
+    Serial.reset();
+    ESP.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) == std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_SCHED_REC_GAP) == std::string::npos);
+    wateringCtrl.stop();
+
+    // 2. Start MANUAL at 09:00 (23 h before next 08:00 slot -> > SAFETY_GAP_SEC 2 h)
+    rtclock.set(2026, 6, 15, 9, 0, 0);
+    scheduler.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    TEST_ASSERT_TRUE(wateringCtrl.willResumeAfterReboot());
+
+    Serial.reset();
+    ESP.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) != std::string::npos);
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -1732,5 +1772,6 @@ int main(void) {
     RUN_UT(test_terminal_import_config_setup_done_guard_and_preanchors_custom_ref_day);
     RUN_UT(test_terminal_p2_single_cmd_per_tick_and_tab_separator);
     RUN_UT(test_terminal_clear_history_retries_leftover_pending_and_clears_reset_marker);
+    RUN_UT(test_terminal_reboot_omits_active_notice_when_safety_gap_blocks_resume);
     return UNITY_END();
 }

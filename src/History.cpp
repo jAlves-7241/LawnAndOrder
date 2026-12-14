@@ -68,6 +68,17 @@ static bool _isValidCachedEntry(const HistoryEntry& e) {
     return true;
 }
 
+static char* _trimCsvLineBuffer(char* buf, size_t& pos) {
+    buf[pos] = '\0';
+    while (pos > 0 && (buf[pos - 1] == '\r' || buf[pos - 1] == ' ' || buf[pos - 1] == '\n')) {
+        buf[--pos] = '\0';
+    }
+    char* p = buf;
+    while (*p == ' ') p++;
+    pos = 0;
+    return p;
+}
+
 template <typename Fn>
 static void _forEachTrimmedLine(File& f, Fn&& fn, bool* outReadErr = nullptr) {
     if (outReadErr) *outReadErr = false;
@@ -77,19 +88,13 @@ static void _forEachTrimmedLine(File& f, Fn&& fn, bool* outReadErr = nullptr) {
     bool overflow = false;
     auto flushLine = [&]() {
         if (!overflow && linePos > 0) {
-            lineBuf[linePos] = '\0';
-            while (linePos > 0 && (lineBuf[linePos - 1] == '\r' ||
-                                   lineBuf[linePos - 1] == ' ' ||
-                                   lineBuf[linePos - 1] == '\n')) {
-                lineBuf[--linePos] = '\0';
-            }
-            char* p = lineBuf;
-            while (*p == ' ') p++;
+            char* p = _trimCsvLineBuffer(lineBuf, linePos);
             if (p[0] != '\0') {
                 fn(p);
             }
+        } else {
+            linePos = 0;
         }
-        linePos = 0;
         overflow = false;
     };
     while (f.available()) {
@@ -1082,17 +1087,7 @@ bool History::_lineToEntry(const char* line, HistoryEntry& out) {
 }
 
 char* History::_trimLineBuffer(char* buf, size_t& pos) {
-    buf[pos] = '\0';
-    // Trim right
-    while (pos > 0 && (buf[pos - 1] == '\r' || buf[pos - 1] == ' ' || buf[pos - 1] == '\n')) {
-        buf[--pos] = '\0';
-    }
-    // Trim left
-    char* p = buf;
-    while (*p == ' ') p++;
-    
-    pos = 0; // Reset pos for next line
-    return p;
+    return _trimCsvLineBuffer(buf, pos);
 }
 
 bool History::_rebuildIndexFromDisk(bool persistNvs) {
@@ -1305,12 +1300,8 @@ void History::flushDeferredBeforeReboot() {
         _entryToLine(e, line, sizeof(line));
         _appendPendingLine(line);
     }
-    if (_exportFile) _exportFile.close();
-    if (_exportState != ExportState::IDLE) {
-        _exportState = ExportState::IDLE;
-        _exportChunkLen = 0;
-        _exportChunkPos = 0;
-        _log_suspended = false;
+    if (_exportState != ExportState::IDLE || _exportFile) {
+        _resetExportState();
     }
 }
 

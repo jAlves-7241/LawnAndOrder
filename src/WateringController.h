@@ -35,6 +35,7 @@ public:
     WaterTrigger activeTrigger()                   const { return _runTrigger; }
     bool         hasPendingRecoveryClear()         const { return _recoveryClearPending; }
     bool         hasPersistentRecoveryClearError() const { return _recoveryClearPending && _recoveryClearRetries > 0; }
+    bool         willResumeAfterReboot();
 
 private:
     UNIT_TEST_FRIEND
