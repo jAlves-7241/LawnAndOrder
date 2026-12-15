@@ -429,14 +429,14 @@ void WateringController::flushPendingRecoveryClear() {
 
 bool WateringController::willResumeAfterReboot() {
     if (!isActive() || _runTrigger == WaterTrigger::TEST) return false;
-    if (!gState.rtc_valid || !gState.setup_done || storage.configLoadFailed()) return false;
-    if (_runTrigger == WaterTrigger::AUTO &&
-        (gState.mode == AppMode::DESATIVADO || gState.suspended)) {
-        return false;
-    }
+    if (!gState.rtc_valid || !rtclock.isPresent() || !gState.setup_done || storage.configLoadFailed()) return false;
     RecoveryState rs = {};
     if (!storage.loadRecoveryState(rs) || !rs.active) return false;
     if (!_validateRecoveryState(rs, true)) return false;
+    if (rs.trigger == WaterTrigger::AUTO &&
+        (gState.mode == AppMode::DESATIVADO || gState.suspended)) {
+        return false;
+    }
     if ((rs.trigger == WaterTrigger::AUTO || _hasRecordedZoneDur(rs)) &&
         _isSubsumedByLatestHistory(rs)) {
         return false;

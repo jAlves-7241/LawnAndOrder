@@ -1409,7 +1409,8 @@ static void test_terminal_export_drain_resets_last_cr_and_set_time_setup_guard(v
 }
 
 static void test_terminal_reboot_active_notice_and_log_clears_tail_dirty(void) {
-    // 1. reboot while a recoverable MANUAL cycle is active prints TXT_TERM_REBOOT_ACTIVE
+    // 1. reboot while a recoverable MANUAL cycle is active with hardware RTC prints TXT_TERM_REBOOT_ACTIVE
+    TEST_ASSERT_TRUE(rtclock.begin());
     wateringCtrl.begin();
     gState.setup_done = true;
     gState.rtc_valid = true;
@@ -1719,6 +1720,26 @@ static void test_terminal_reboot_omits_active_notice_when_safety_gap_blocks_resu
     terminal.update();
     TEST_ASSERT_TRUE(ESP.rebooted);
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) != std::string::npos);
+    wateringCtrl.stop();
+
+    // 3. Software-only clock (no hardware RTC present) loses time on ESP.restart(), so
+    //    willResumeAfterReboot() must be false and reboot must omit TXT_TERM_REBOOT_ACTIVE.
+    mockRtc.mockPresent = false;
+    rtclock = RTClock();
+    TEST_ASSERT_FALSE(rtclock.begin());
+    TEST_ASSERT_FALSE(rtclock.set(2026, 6, 15, 9, 0, 0)); // RAM fallback succeeds, hwOk == false
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+    TEST_ASSERT_FALSE(rtclock.isPresent());
+    scheduler.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    TEST_ASSERT_FALSE(wateringCtrl.willResumeAfterReboot());
+
+    Serial.reset();
+    ESP.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) == std::string::npos);
     wateringCtrl.stop();
 }
 
