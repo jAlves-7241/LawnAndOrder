@@ -15,6 +15,7 @@ public:
     bool partialWriteFail = false;
     bool readFail = false;
     int  readFailAfter = -1;
+    int  seekFailAfter = -1;
     bool formatFail = false;
     bool postFormatMountFail = false;
     bool removeFail = false;
@@ -33,6 +34,7 @@ public:
         partialWriteFail = false;
         readFail = false;
         readFailAfter = -1;
+        seekFailAfter = -1;
         formatFail = false;
         postFormatMountFail = false;
         removeFail = false;
@@ -58,6 +60,7 @@ public:
                 partialWriteFail = false;
                 readFail = false;
                 readFailAfter = -1;
+                seekFailAfter = -1;
                 postFormatMountFail = false;
                 removeFail = false;
                 removeFailPath.clear();
@@ -86,6 +89,7 @@ public:
         partialWriteFail = false;
         readFail = false;
         readFailAfter = -1;
+        seekFailAfter = -1;
         removeFail = false;
         removeFailPath.clear();
         openFailPath.clear();
@@ -121,7 +125,7 @@ public:
             auto it = files.find(p);
             if (it == files.end()) return File();
             openFileCount++;
-            return File(p, m, &files, &generation, generation, nullptr, &readFail, &bufferedSize, nullptr, &readFailAfter, nullptr, &openFileCount);
+            return File(p, m, &files, &generation, generation, nullptr, &readFail, &bufferedSize, nullptr, &readFailAfter, nullptr, &openFileCount, &seekFailAfter);
         }
     }
 

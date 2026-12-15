@@ -26,6 +26,7 @@ public:
     bool* partialWritePtr = nullptr;
     bool* readFailPtr = nullptr;
     int*  readFailAfterPtr = nullptr;
+    int*  seekFailAfterPtr = nullptr;
     bool* bufferedSizePtr = nullptr;
     size_t* maxTotalBytesPtr = nullptr;
 
@@ -56,6 +57,7 @@ public:
              readPos(0), committedSize(0), isOpen(false),
              writeFailPtr(nullptr), partialWritePtr(nullptr),
              readFailPtr(nullptr), readFailAfterPtr(nullptr),
+             seekFailAfterPtr(nullptr),
              bufferedSizePtr(nullptr), maxTotalBytesPtr(nullptr) {}
     File(const std::string& p, const std::string& m,
          std::map<std::string, std::string>* mapPtr,
@@ -63,11 +65,12 @@ public:
          bool* wfPtr = nullptr, bool* rfPtr = nullptr,
          bool* bufSizePtr = nullptr, bool* pwPtr = nullptr,
          int* rfAfterPtr = nullptr, size_t* maxBytesPtr = nullptr,
-         size_t* openCountPtr = nullptr)
+         size_t* openCountPtr = nullptr, int* sfAfterPtr = nullptr)
         : path(p), mode(m), filesMapPtr(mapPtr), fsGenPtr(genPtr), openGen(gen),
           readPos(0), committedSize(0), isOpen(true),
           writeFailPtr(wfPtr), partialWritePtr(pwPtr),
           readFailPtr(rfPtr), readFailAfterPtr(rfAfterPtr),
+          seekFailAfterPtr(sfAfterPtr),
           bufferedSizePtr(bufSizePtr), maxTotalBytesPtr(maxBytesPtr) {
         if (openCountPtr) {
             _handleGuard = std::make_shared<OpenHandleGuard>(openCountPtr, genPtr, gen);
@@ -97,6 +100,10 @@ public:
     bool seek(size_t pos, int seekMode = SeekSet) {
         std::string* c = _content();
         if (!c) return false;
+        if (seekFailAfterPtr && *seekFailAfterPtr >= 0) {
+            if (*seekFailAfterPtr == 0) return false;
+            (*seekFailAfterPtr)--;
+        }
         if (seekMode == SeekSet) {
             readPos = pos;
         } else if (seekMode == SeekCur) {

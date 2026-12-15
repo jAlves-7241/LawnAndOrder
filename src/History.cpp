@@ -1158,7 +1158,7 @@ void History::_populateCache(bool* outReadErr) {
         for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = HistoryEntry{};
 
         if (tailOnly && fsize > tailSize) {
-            f.seek(fsize - tailSize, SeekSet);
+            if (!f.seek(fsize - tailSize, SeekSet)) return false;
             // Descartar a primeira linha que possivelmente está cortada a meio
             while (f.available()) {
                 int c = f.read();
@@ -1166,7 +1166,7 @@ void History::_populateCache(bool* outReadErr) {
                 if (c == '\n') break;
             }
         } else {
-            f.seek(0, SeekSet);
+            if (!f.seek(0, SeekSet)) return false;
         }
 
         bool readErr = false;

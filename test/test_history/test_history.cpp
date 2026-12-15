@@ -2165,6 +2165,41 @@ static void test_history_flush_deferred_before_reboot_resets_export_suppression_
     TEST_ASSERT_FALSE(history._exportLineOverflow);
 }
 
+static void test_history_populate_cache_reports_seek_failure(void) {
+    // When _populateCache() encounters a seek() failure on either the initial tail seek
+    // or the full-file fallback seek(0), it must set *outReadErr = true so callers do not
+    // persist an empty RAM cache into NVS hblob.
+    history.clear();
+    std::string content = "2026-06-15T08:00,A,5,0,0,0\r\n";
+    // Append > tailSize bytes of corrupt lines so tail scan finds 0 valid entries and triggers fallback seek(0)
+    for (int i = 0; i < 40; i++) {
+        content += "CORRUPT_LINE_PADDING_DATA_0123456789\r\n";
+    }
+    LittleFS.files[HISTORY_FILE] = content;
+    history._lineCount = 1;
+
+    // 1. Fail on 1st seek (initial tail seek)
+    bool readErr = false;
+    LittleFS.seekFailAfter = 0;
+    history._populateCache(&readErr);
+    LittleFS.seekFailAfter = -1;
+    TEST_ASSERT_TRUE(readErr);
+
+    // 2. Allow tail seek (1st seek), fail full-file fallback seek(0) (2nd seek)
+    readErr = false;
+    LittleFS.seekFailAfter = 1;
+    history._populateCache(&readErr);
+    LittleFS.seekFailAfter = -1;
+    TEST_ASSERT_TRUE(readErr);
+
+    // 3. Healthy seek succeeds and recovers the early valid entry via full-file fallback
+    readErr = false;
+    history._populateCache(&readErr);
+    TEST_ASSERT_FALSE(readErr);
+    TEST_ASSERT_EQUAL_UINT8(1, history._cacheCount);
+    TEST_ASSERT_EQUAL_UINT8(15, history._cache[0].day);
+}
+
 };
 
 int main(void) {
@@ -2210,5 +2245,6 @@ int main(void) {
     RUN_UT(test_history_p2_pending_truncate_fallback_and_large_partial_replay_dedup);
     RUN_UT(test_history_clear_out_wiped_backoff_and_pending_reset_enforcement);
     RUN_UT(test_history_flush_deferred_before_reboot_resets_export_suppression_counters);
+    RUN_UT(test_history_populate_cache_reports_seek_failure);
     return UNITY_END();
 }
