@@ -35,7 +35,9 @@ bool ScreenIdle::IdleSnapshot::operator==(const IdleSnapshot& o) const {
            skippedSlot     == o.skippedSlot &&
            skippedHour     == o.skippedHour &&
            skippedMin      == o.skippedMin &&
-           nvsSaveErr      == o.nvsSaveErr;
+           nvsSaveErr      == o.nvsSaveErr &&
+           clockRev        == o.clockRev &&
+           customRefDay    == o.customRefDay;
 }
 
 ScreenIdle::IdleSnapshot ScreenIdle::_captureSnapshot() {
@@ -64,6 +66,8 @@ ScreenIdle::IdleSnapshot ScreenIdle::_captureSnapshot() {
     s.skippedHour     = s.skippedSlot ? scheduler.skippedHour() : 0;
     s.skippedMin      = s.skippedSlot ? scheduler.skippedMin() : 0;
     s.nvsSaveErr      = storage.hasPersistentSaveError() || wateringCtrl.hasPersistentRecoveryClearError();
+    s.clockRev        = rtclock.revision();
+    s.customRefDay    = gState.custom_ref_day;
     return s;
 }
 

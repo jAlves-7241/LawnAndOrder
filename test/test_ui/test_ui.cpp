@@ -2847,6 +2847,82 @@ static void test_ui_confirm_evicts_on_watering_midnight_rollover_and_singular_la
     TEST_ASSERT_NOT_NULL(strstr(testDisp._lcd.getRow(2), TXT_PAUSE_DAY_1));
 }
 
+static void test_ui_time_edit_midnight_rollover_and_idle_snapshot_clock_rev(void) {
+    // 1. Midnight rollover while on ScreenTimeEdit (after clicking through ScreenDateEdit
+    //    without changing the date) must use the live post-midnight date on save.
+    gState.setup_done = true;
+    rtclock.set(2026, 6, 15, 23, 59, 55);
+    testUi.begin();
+    testUi.getScreenDateEdit().setup(MenuID::DEF);
+    testUi.changeScreen(&testUi.getScreenDateEdit());
+    simulateClick(testUi); // Year -> Month
+    simulateClick(testUi); // Month -> Day
+    simulateClick(testUi); // Day -> TimeEdit (date unchanged at 23:59:55 -> cached 2026-06-15)
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenTimeEdit(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL_UINT8(15, testUi.getDateEditDay());
+
+    // Advance clock past midnight while user is on ScreenTimeEdit, then edit hour 23 -> 00 and save
+    advanceMockMillis(7000UL);
+    rtclock.update();
+    TEST_ASSERT_EQUAL_UINT8(16, gState.now.day);
+    simulateRotate(testUi, +1); // Hour 23 -> 00
+    simulateClick(testUi);      // Hour -> Minute
+    simulateClick(testUi);      // Save
+    TEST_ASSERT_EQUAL_UINT16(2026, gState.now.year);
+    TEST_ASSERT_EQUAL_UINT8(6, gState.now.month);
+    TEST_ASSERT_EQUAL_UINT8(16, gState.now.day);
+    TEST_ASSERT_EQUAL_UINT8(0, gState.now.hour);
+
+    // Explicitly editing the date before midnight rollover still honors the chosen date on TimeEdit save
+    rtclock.set(2026, 6, 15, 23, 59, 55);
+    testUi.getScreenDateEdit().setup(MenuID::DEF);
+    testUi.changeScreen(&testUi.getScreenDateEdit());
+    simulateClick(testUi);      // Year -> Month
+    simulateClick(testUi);      // Month -> Day
+    simulateRotate(testUi, -1); // Day 15 -> 14 (explicit)
+    simulateClick(testUi);      // Day -> TimeEdit
+    advanceMockMillis(7000UL);
+    rtclock.update();
+    simulateRotate(testUi, +1); // Hour 23 -> 00
+    simulateClick(testUi);      // Hour -> Minute
+    simulateClick(testUi);      // Save
+    TEST_ASSERT_EQUAL_UINT8(14, gState.now.day);
+
+    // 2. IdleSnapshot tracks clockRev and customRefDay so same-minute set_time clearing DST
+    //    Pass-1 trigger guards immediately refreshes the displayed next-run day on ScreenIdle.
+    gState.auto_dst = true;
+    gState.mode = AppMode::PERSONALIZADO;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+    const DateTime pass1_02Utc(2026, 10, 25, 0, 2, 0);
+    const DateTime pass1_05Utc(2026, 10, 25, 0, 5, 30);
+    const DateTime pass1_02Loc = RTClock::utcToLocal(pass1_02Utc);
+    const DateTime pass1_05Loc = RTClock::utcToLocal(pass1_05Utc);
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::EVERY_X_DAYS;
+    cs.interval_days = 1;
+    cs.slot_count = 1;
+    cs.slots[0] = { pass1_02Loc.hour(), pass1_02Loc.minute() };
+    gState.custom_ref_day = RTClock::localDay1970(pass1_05Loc);
+
+    // Start on Pass 1 at 01:05:30 with 01:02 already triggered in Pass 1 -> next is Tomorrow
+    uint32_t tr[MAX_SLOTS_PER_MODE] = { pass1_02Utc.unixtime(), 0, 0, 0 };
+    storage.saveLastTriggers(tr, MAX_SLOTS_PER_MODE);
+    mockRtc.adjust(pass1_05Utc);
+    TEST_ASSERT_TRUE(rtclock.begin());
+    scheduler = Scheduler();
+    scheduler.begin();
+    testUi.goIdle();
+    TEST_ASSERT_NOT_NULL(strstr(testDisp._lcd.getRow(3), TXT_TOMORROW));
+
+    // Same-minute set_time resets seconds (01:05:30 -> 01:05:00) and clears triggers -> Pass 2 (Today) is now next
+    TEST_ASSERT_TRUE(rtclock.set(pass1_05Loc.year(), pass1_05Loc.month(), pass1_05Loc.day(),
+                                 pass1_05Loc.hour(), pass1_05Loc.minute(), 0));
+    scheduler.onModeChanged(false);
+    testUi.update();
+    TEST_ASSERT_NOT_NULL(strstr(testDisp._lcd.getRow(3), TXT_TODAY));
+}
+
 };
 
 void setUp(void) {
@@ -2954,5 +3030,6 @@ int main(void) {
     RUN_UT(test_ui_battery_low_allows_noop_clock_save_and_dur_pick_evicts_on_watering);
     RUN_UT(test_ui_show_history_key_resolution_and_cursor_anchoring);
     RUN_UT(test_ui_confirm_evicts_on_watering_midnight_rollover_and_singular_labels);
+    RUN_UT(test_ui_time_edit_midnight_rollover_and_idle_snapshot_clock_rev);
     return UNITY_END();
 }

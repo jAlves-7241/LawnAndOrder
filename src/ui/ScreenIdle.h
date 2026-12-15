@@ -40,6 +40,8 @@ private:
         uint8_t  skippedHour     = 0;
         uint8_t  skippedMin      = 0;
         bool     nvsSaveErr      = false;
+        uint32_t clockRev        = 0;
+        uint32_t customRefDay    = 0;
 
         bool operator==(const IdleSnapshot& o) const;
     };

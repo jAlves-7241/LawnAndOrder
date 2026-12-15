@@ -78,6 +78,10 @@ private:
     uint8_t _origHour = 0;
     uint8_t _origMin = 0;
     bool    _modified = false;
+    bool    _dateModified = false;
+    uint16_t _enterYear = 0;
+    uint8_t  _enterMonth = 0;
+    uint8_t  _enterDay = 0;
     uint8_t _teField = 0;  // 0 = hour, 1 = minute
     TimeEditContext _teContext = TimeEditContext::RTC;
     uint8_t _teCycleIdx = 0;

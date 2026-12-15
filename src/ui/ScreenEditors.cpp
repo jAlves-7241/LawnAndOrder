@@ -355,6 +355,10 @@ void ScreenTimeEdit::setup(TimeEditContext ctx, uint8_t cycleIdx, MenuID backMen
     _origHour = _teHour;
     _origMin  = _teMin;
     _modified = dateModified;
+    _dateModified = dateModified;
+    _enterYear  = gState.rtc_valid ? gState.now.year  : 0;
+    _enterMonth = gState.rtc_valid ? gState.now.month : 0;
+    _enterDay   = gState.rtc_valid ? gState.now.day   : 0;
     _teField = 0;  // start on hour
     _backMenu = backMenu;
 }
@@ -410,8 +414,20 @@ void ScreenTimeEdit::_applyRtcTime(UI& ui) {
         return;
     }
 
-    bool hwOk = rtclock.set(ui.getDateEditYear(), ui.getDateEditMonth(),
-                            ui.getDateEditDay(), _teHour, _teMin, 0, false);
+    uint16_t setYear  = ui.getDateEditYear();
+    uint8_t  setMonth = ui.getDateEditMonth();
+    uint8_t  setDay   = ui.getDateEditDay();
+    if (!_dateModified && gState.rtc_valid &&
+        _enterYear != 0 &&
+        setYear == _enterYear && setMonth == _enterMonth && setDay == _enterDay &&
+        (gState.now.year != _enterYear || gState.now.month != _enterMonth || gState.now.day != _enterDay)) {
+        setYear  = gState.now.year;
+        setMonth = gState.now.month;
+        setDay   = gState.now.day;
+        ui.setDateCache(setYear, setMonth, setDay);
+    }
+
+    bool hwOk = rtclock.set(setYear, setMonth, setDay, _teHour, _teMin, 0, false);
     if (!hwOk) {
         if (rtclock.isPresent()) {
             // Hardware RTC is present; failure was UTC date/time range validation
