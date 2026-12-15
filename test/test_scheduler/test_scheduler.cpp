@@ -2404,6 +2404,84 @@ static void test_scheduler_dst_fallback_long_custom_collision_preserves_pass2_an
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
+static void test_scheduler_dst_fallback_manual_collision_blocks_pass2(void) {
+    // Full MANUAL watering overlapping an EU DST fall-back Pass-1 slot (directly or by
+    // superseding a deferred TEST/CUSTOM collision) must stamp _lastTriggerUnix and block
+    // Pass 2 one hour later so all zones are not double-watered.
+    initCatchUpFixture();
+    gState.auto_dst = true;
+    gState.mode = AppMode::PERSONALIZADO;
+
+    auto setUtcNow = [](uint32_t utc) {
+        gState.rtc_valid = true;
+        DateTime loc = RTClock::utcToLocal(DateTime(utc));
+        gState.now = { loc.year(), loc.month(), loc.day(), loc.hour(), loc.minute(), loc.second(),
+                       loc.dayOfTheWeek(), utc };
+    };
+
+    const DateTime pass1Utc(2026, 10, 25, 0, 5, 0);
+    const DateTime pass2Utc(2026, 10, 25, 1, 5, 0);
+    const DateTime pass1Loc = RTClock::utcToLocal(pass1Utc);
+
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { pass1Loc.hour(), pass1Loc.minute() };
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    // 1. Direct MANUAL collision on Pass 1 -> must stamp _lastTriggerUnix[0] and block Pass 2
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    setUtcNow(pass1Utc.unixtime() - 59UL);
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+
+    setUtcNow(pass1Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_FALSE(scheduler._collisionCatchUpPending);
+    TEST_ASSERT_TRUE(scheduler.hasSkippedSlot());
+    TEST_ASSERT_NOT_EQUAL(0UL, scheduler._lastTriggerUnix[0]);
+    wateringCtrl.stop();
+
+    setUtcNow(pass2Utc.unixtime() - 1UL);
+    scheduler.update();
+    setUtcNow(pass2Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // 2. MANUAL starting while a CUSTOM Pass-1 collision is deferred -> must also block Pass 2
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    setUtcNow(pass1Utc.unixtime() - 59UL);
+    scheduler.begin();
+    scheduler.update();
+    bool sel[NUM_ZONES] = { true, false, false, false };
+    TEST_ASSERT_TRUE(wateringCtrl.startCustom(sel, 5));
+
+    setUtcNow(pass1Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
+
+    // CUSTOM finishes naturally and MANUAL starts before deferred catch-up runs
+    wateringCtrl._phase = WateringController::Phase::IDLE;
+    gState.watering.active = false;
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    setUtcNow(pass1Utc.unixtime() + 10UL);
+    scheduler.update();
+    TEST_ASSERT_FALSE(scheduler._collisionCatchUpPending);
+    TEST_ASSERT_TRUE(scheduler.hasSkippedSlot());
+    TEST_ASSERT_NOT_EQUAL(0UL, scheduler._lastTriggerUnix[0]);
+    wateringCtrl.stop();
+
+    setUtcNow(pass2Utc.unixtime() - 1UL);
+    scheduler.update();
+    setUtcNow(pass2Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+}
+
 };
 
 int main(void) {
@@ -2464,5 +2542,6 @@ int main(void) {
     RUN_UT(test_scheduler_p2_dst_suppressed_persists_reboot_and_is_cycle_expired);
     RUN_UT(test_scheduler_p2_direct_fire_stamps_catchup_post_susp_hotplug_midnight_and_collision);
     RUN_UT(test_scheduler_dst_fallback_long_custom_collision_preserves_pass2_and_catchup_stamps_older_slots);
+    RUN_UT(test_scheduler_dst_fallback_manual_collision_blocks_pass2);
     return UNITY_END();
 }

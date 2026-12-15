@@ -64,7 +64,7 @@ public:
     // Call when the user explicitly stops an active watering cycle so any
     // deferred slot collision is cancelled and marked skipped rather than
     // immediately re-energizing relays on the next tick.
-    void onWateringStopped();
+    void onWateringStopped(bool preserveDstPass2 = true);
 
     // Returns true if an interrupted cycle shouldn't be resumed because
     // too much time has passed, or it overlaps with the next cycle.
@@ -107,7 +107,7 @@ private:
     void _handleCollisionCatchUp(const SystemTime& t);
     void _ensureTriggersLoaded();
     void _stampElapsedWindowSlots(uint32_t nowUnix, uint8_t excludeSlotIdx);
-    void _stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix);
+    void _stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix, bool preserveDstPass2 = true);
     bool _isSlotDup(uint8_t slotIdx, uint32_t ts) const;
     uint32_t _advancePastSuspension(uint32_t slotUtc, uint32_t maxUtc, bool clearIfStillSuppressed);
     static bool _isDstFallbackPass1(uint32_t effSlotUtc, const DateTime& candDate,

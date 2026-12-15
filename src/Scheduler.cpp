@@ -248,13 +248,15 @@ void Scheduler::_stampElapsedWindowSlots(uint32_t nowUnix, uint8_t excludeSlotId
     }
 }
 
-void Scheduler::_stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint8_t min, uint32_t nowUnix) {
+void Scheduler::_stampAbandonedCollisionSlot(uint8_t slotIdx, uint8_t hour, uint8_t min,
+                                             uint32_t nowUnix, bool preserveDstPass2) {
     if (slotIdx >= MAX_SLOTS_PER_MODE) return;
     if (!gState.rtc_valid || nowUnix < UNIX_MIN_VALID || nowUnix > UNIX_MAX_VALID) return;
 
-    // Preserve EU DST fall-back Pass 2 if abandoning a Pass-1 deferred collision
-    // (including CUSTOM runs that finish 31..59 min after Pass 1, before Pass 2 arrives).
-    if (gState.auto_dst) {
+    // Preserve EU DST fall-back Pass 2 when abandoning a Pass-1 TEST/CUSTOM deferred
+    // collision (including CUSTOM runs that finish 31..59 min after Pass 1, before Pass 2
+    // arrives). Full MANUAL/AUTO collisions pass preserveDstPass2=false so Pass 2 is blocked.
+    if (preserveDstPass2 && gState.auto_dst) {
         const uint32_t currentDay1970 = RTClock::localDay1970(RTClock::utcToLocal(DateTime(nowUnix)));
         const uint32_t afterUtc = (nowUnix > 3601UL) ? (nowUnix - 3601UL) : 0UL;
         for (int dayOff = 0; dayOff >= -1; dayOff--) {
@@ -417,7 +419,7 @@ void Scheduler::_handleCollisionCatchUp(const SystemTime& t) {
     } else {
         WaterTrigger activeTrig = wateringCtrl.activeTrigger();
         if (activeTrig != WaterTrigger::TEST && activeTrig != WaterTrigger::CUSTOM) {
-            onWateringStopped();
+            onWateringStopped(false);
         }
     }
 }
@@ -532,7 +534,7 @@ void Scheduler::_handleSlotCollision(uint8_t slotIdx, uint8_t hour, uint8_t min,
         _skippedHour = hour;
         _skippedMin  = min;
         if (slotIdx < MAX_SLOTS_PER_MODE) {
-            _stampAbandonedCollisionSlot(slotIdx, hour, min, nowUnix);
+            _stampAbandonedCollisionSlot(slotIdx, hour, min, nowUnix, false);
         }
         LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
               (int)_skippedHour, (int)_skippedMin);
@@ -766,14 +768,14 @@ void Scheduler::onModeChanged(bool announceMode) {
     }
 }
 
-void Scheduler::onWateringStopped() {
+void Scheduler::onWateringStopped(bool preserveDstPass2) {
     if (!_collisionCatchUpPending) return;
     _collisionCatchUpPending = false;
     _hasSkippedSlot = true;
     _skippedHour = _collisionHour;
     _skippedMin  = _collisionMin;
     if (gState.rtc_valid && _collisionSlotIdx < MAX_SLOTS_PER_MODE) {
-        _stampAbandonedCollisionSlot(_collisionSlotIdx, _collisionHour, _collisionMin, gState.now.unix);
+        _stampAbandonedCollisionSlot(_collisionSlotIdx, _collisionHour, _collisionMin, gState.now.unix, preserveDstPass2);
     }
     _collisionSlotIdx = 0xFF;
     LOG_W(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_COLLISION_SKIP,
