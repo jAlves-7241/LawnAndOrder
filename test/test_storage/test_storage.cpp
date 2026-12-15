@@ -1299,6 +1299,53 @@ static void test_storage_factory_reset_pending_states_and_guards(void) {
     TEST_ASSERT_EQUAL_UINT32(0UL, storage._pendingSuppressed[0]);
 }
 
+static void test_storage_import_reopens_nvs_and_load_heals_single_slot(void) {
+    // 1. Export a valid config, then simulate boot with transient NVS failure (_ready == false).
+    //    importConfigHex() must attempt tryReopen() before save() so recovery works even in setup.
+    initAppState();
+    gState.mode = AppMode::INTENSO;
+    gState.setup_done = true;
+    char hex[sizeof(AppConfigBlob) * 2 + 1];
+    storage.exportConfigHex(hex, sizeof(hex));
+
+    Preferences::resetStorage();
+    Storage unready;
+    Preferences::beginFail = true;
+    TEST_ASSERT_FALSE(unready.begin());
+    TEST_ASSERT_FALSE(unready.load());
+    TEST_ASSERT_EQUAL(ConfigLoadResult::NOT_READY, unready.lastLoadResult());
+
+    // NVS recovers: importConfigHex() must reopen and persist without requiring Storage::update()
+    Preferences::beginFail = false;
+    initAppState();
+    TEST_ASSERT_TRUE(unready.importConfigHex(hex));
+    TEST_ASSERT_TRUE(unready.isReady());
+    TEST_ASSERT_EQUAL(AppMode::INTENSO, gState.mode);
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_FALSE(unready.configLoadFailed());
+
+    // 2. Single-slot valid config (missing KEY_CFG_B after power loss before mirror write)
+    //    must arm _savePending and self-heal to dual-slot redundancy via Storage::update().
+    prefs.remove(KEY_CFG_B);
+    Storage singleSlot;
+    TEST_ASSERT_TRUE(singleSlot.begin());
+    initAppState();
+    Serial.reset();
+    TEST_ASSERT_TRUE(singleSlot.load());
+    TEST_ASSERT_EQUAL(AppMode::INTENSO, gState.mode);
+    TEST_ASSERT_FALSE(singleSlot._backupSeeded);
+    TEST_ASSERT_TRUE(singleSlot.hasPendingSave());
+    // Missing mirror slot is not a corrupt-slot failover -> no BACKUP_USED warning
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_NVS_BACKUP_USED) == std::string::npos);
+
+    advanceMockMillis(5000UL);
+    singleSlot.update();
+    TEST_ASSERT_FALSE(singleSlot.hasPendingSave());
+    TEST_ASSERT_TRUE(singleSlot._backupSeeded);
+    TEST_ASSERT_EQUAL_UINT32(sizeof(AppConfigSlot), prefs.getBytesLength(KEY_CFG));
+    TEST_ASSERT_EQUAL_UINT32(sizeof(AppConfigSlot), prefs.getBytesLength(KEY_CFG_B));
+}
+
 };
 
 void setUp(void) {
@@ -1341,5 +1388,6 @@ int main(void) {
     RUN_UT(test_storage_defers_triggers_behind_pending_cfg_and_try_reopen);
     RUN_UT(test_storage_p2_has_history_fail_closed_is_key_and_suppressed_triggers_roundtrip);
     RUN_UT(test_storage_factory_reset_pending_states_and_guards);
+    RUN_UT(test_storage_import_reopens_nvs_and_load_heals_single_slot);
     return UNITY_END();
 }

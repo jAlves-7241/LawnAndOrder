@@ -446,11 +446,12 @@ bool Storage::load() {
     _backupSeeded = (okA && okB && envA && envB && !usedBackup && !slotMigrated);
     _lastLoadResult = ConfigLoadResult::OK;
 
-    _savePending = (usedBackup || slotMigrated);
+    const bool needsHeal = (usedBackup || slotMigrated || !_backupSeeded);
+    _savePending = needsHeal;
     _saveErrorLogged = false;
     _saveRetryAttempts = 0;
-    if (usedBackup || slotMigrated) {
-        // Schedule delayed self-healing of the damaged slot or N-1 schema upgrade via Storage::update()
+    if (needsHeal) {
+        // Schedule delayed self-healing of damaged/missing backup slot or N-1 schema upgrade via Storage::update()
         _lastSaveRetryMs = millis();
         if (usedBackup) {
             LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_BACKUP_USED);
@@ -1150,6 +1151,9 @@ bool Storage::importConfigHex(const char* hexIn, uint32_t (*resolveLocalDayFn)()
     const bool prevSaveErrLogged = _saveErrorLogged;
     const uint8_t prevSaveRetries = _saveRetryAttempts;
     const uint32_t prevLastSaveRetryMs = _lastSaveRetryMs;
+    if (!_ready) {
+        tryReopen();
+    }
     if (!save()) {
         gState = previousState;
         MODE_SCHEDULES[customMode] = previousCustomSchedule;
