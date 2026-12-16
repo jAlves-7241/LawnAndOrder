@@ -1588,6 +1588,82 @@ static void test_watering_p1_reboot_clear_during_test_retry_fail_suppresses_catc
     TEST_ASSERT_FALSE(wateringCtrl.hasPendingRecoveryClear());
 }
 
+static void test_watering_auto_recovery_skips_user_disabled_zones(void) {
+    // 1. Seed an interrupted AUTO cycle with Z0 (5m), Z1 (6m), Z2 (7m)
+    gState.mode = AppMode::FRACO; // 08:00 daily
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    DateTime nowLocal(2026, 6, 15, 8, 5, 0);
+    uint32_t nowUtc = RTClock::localToUtc(nowLocal).unixtime();
+    gState.now = RTClock::toSystemTime(nowLocal, nowUtc);
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1] = { "Z2", false, 0 }; // User disabled Z1 before reboot
+    gState.zones[2] = { "Z3", true, 7 };
+    gState.zones[3] = { "Z4", false, 0 };
+
+    RecoveryState rs = {};
+    rs.active = true;
+    rs.start_unix_time = nowUtc - 300UL;
+    rs.queuePos = 0;
+    rs.queueLen = 3;
+    rs.queue[0] = { 0, 5UL * 60000UL };
+    rs.queue[1] = { 1, 6UL * 60000UL };
+    rs.queue[2] = { 2, 7UL * 60000UL };
+    rs.trigger = WaterTrigger::AUTO;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
+
+    // Reboot: Z1 must be filtered out, resuming only [Z0, Z2]
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(2, wateringCtrl._queueLen);
+    TEST_ASSERT_EQUAL_UINT8(0, wateringCtrl._queue[0].zone_idx);
+    TEST_ASSERT_EQUAL_UINT8(2, wateringCtrl._queue[1].zone_idx);
+    wateringCtrl.stop();
+
+    // 2. If user disabled ALL zones before reboot, AUTO recovery must abort (and record partial minutes)
+    for (int z = 0; z < NUM_ZONES; z++) {
+        gState.zones[z].enabled = false;
+        gState.zones[z].duration_min = 0;
+    }
+    rs = {};
+    rs.active = true;
+    rs.start_unix_time = nowUtc - 300UL;
+    rs.queuePos = 1;
+    rs.queueLen = 2;
+    rs.queue[0] = { 0, 5UL * 60000UL };
+    rs.queue[1] = { 1, 6UL * 60000UL };
+    rs.zone_dur_min[0] = 5;
+    rs.trigger = WaterTrigger::AUTO;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
+    history.clear();
+
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+    TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_2));
+    // Partial Z0 minutes preserved in history and KEY_RECV cleared
+    HistoryEntry h = {};
+    TEST_ASSERT_EQUAL_UINT8(1, history.readLast(1, &h));
+    TEST_ASSERT_EQUAL_UINT8(5, h.zone_dur[0]);
+    RecoveryState cleared = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(cleared));
+    TEST_ASSERT_FALSE(cleared.active);
+
+    // 3. CUSTOM recovery must still resume its explicitly selected zones even when gState.zones are disabled
+    rs.trigger = WaterTrigger::CUSTOM;
+    rs.queuePos = 0;
+    rs.queueLen = 1;
+    rs.queue[0] = { 1, 6UL * 60000UL };
+    memset(rs.zone_dur_min, 0, sizeof(rs.zone_dur_min));
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(1, wateringCtrl.currentZone());
+}
+
 };
 
 int main(void) {
@@ -1622,5 +1698,6 @@ int main(void) {
     RUN_UT(test_watering_completed_cycle_with_failed_nvs_clear_does_not_rewater_on_reboot);
     RUN_UT(test_watering_stop_respects_effective_zone_cap);
     RUN_UT(test_watering_p1_reboot_clear_during_test_retry_fail_suppresses_catchup_and_nvs_reopen);
+    RUN_UT(test_watering_auto_recovery_skips_user_disabled_zones);
     return UNITY_END();
 }

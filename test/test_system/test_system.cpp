@@ -698,6 +698,105 @@ static void test_factory_reset_power_loss_and_flash_failure_never_resurrect_hist
     TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
 }
 
+static void test_wire_begin_failure_avoids_core3_mutex_deadlock_and_recovers(void) {
+    const uint32_t bootUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime();
+    resetRamForReboot(bootUtc, true);
+    Wire.simulateCore3MutexLeak = true;
+    Wire.beginFail = true;
+    _sysI2cState = {};
+
+    // 1. Boot while Wire.begin() fails: Display, RTClock, and i2c_scan must NOT touch
+    //    uninitialized TwoWire (which would leak TwoWire::lock in Core 3.x and deadlock Wire.end()).
+    bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
+    TEST_ASSERT_FALSE(isI2cBusReady());
+    TEST_ASSERT_FALSE(Wire.mutexLeaked);
+    TEST_ASSERT_FALSE(Wire.deadlockDetected);
+    TEST_ASSERT_TRUE(sysDisp.hasBusFault());
+    TEST_ASSERT_FALSE(rtclock.isPresent());
+
+    // 2. Drive i2c_scan and multiple Display::sync() / tickSystem() error cycles while Wire stays failed
+    Serial.feedInput("i2c_scan\r\n");
+    for (int i = 0; i < 4; i++) {
+        advanceMockMillis(1500UL);
+        tickSystem(ui);
+    }
+    TEST_ASSERT_FALSE(Wire.mutexLeaked);
+    TEST_ASSERT_FALSE(Wire.deadlockDetected);
+    // Recovery was triggered via Display::sync() without ever calling Wire.end() while !wireReady
+    TEST_ASSERT_EQUAL_UINT32(0, Wire.endCalls);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(2, Wire.beginCalls);
+
+    // 3. Once Wire.begin() can succeed again, throttled recovery re-initializes I2C, RTC, and LCD cleanly
+    Wire.beginFail = false;
+    advanceMockMillis(10000UL);
+    for (int i = 0; i < 4; i++) {
+        advanceMockMillis(1500UL);
+        tickSystem(ui);
+    }
+    TEST_ASSERT_TRUE(isI2cBusReady());
+    TEST_ASSERT_TRUE(Wire.initialized);
+    TEST_ASSERT_FALSE(Wire.mutexLeaked);
+    TEST_ASSERT_FALSE(Wire.deadlockDetected);
+    TEST_ASSERT_FALSE(sysDisp.hasBusFault());
+    TEST_ASSERT_TRUE(rtclock.isPresent());
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+}
+
+static void test_single_zone_custom_min_spacing_prevents_daily_slot_collision(void) {
+    // Configure 1 enabled zone (5 min) and PERSONALIZADO with 2 slots spaced by computeMinCustomSpacing() (6 min)
+    gState.setup_done = true;
+    gState.mode = AppMode::PERSONALIZADO;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int z = 1; z < NUM_ZONES; z++) {
+        gState.zones[z].enabled = false;
+        gState.zones[z].duration_min = 0;
+    }
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::EVERY_X_DAYS;
+    cs.interval_days = 1;
+    cs.slot_count = 2;
+
+    // 5 min spacing (diff == zone_dur) must be rejected as overlapping
+    cs.slots[0] = { 8, 0 };
+    cs.slots[1] = { 8, 5 };
+    TEST_ASSERT_TRUE(hasCustomSlotOverlap(cs, computeMinCustomSpacing()));
+
+    // 6 min spacing (zone_dur + 1 min margin) is accepted and both slots fire cleanly via tickSystem()
+    cs.slots[1] = { 8, 6 };
+    TEST_ASSERT_FALSE(hasCustomSlotOverlap(cs, computeMinCustomSpacing()));
+    TEST_ASSERT_TRUE(storage.save());
+
+    const uint32_t startUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 7, 59, 59)).unixtime();
+    resetRamForReboot(startUtc);
+    _sysI2cState = {};
+    bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
+
+    // 08:00:00 -> Slot 0 fires
+    advanceMockMillis(1000UL);
+    mockRtc.advanceHardwareClock(DateTime(startUtc + 1UL));
+    tickSystem(ui);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+
+    // Advance past relay dead-time (20 ms) + 5 min watering -> Slot 0 finishes around 08:05:00.020
+    advanceMockMillis(50UL);
+    tickSystem(ui);
+    TEST_ASSERT_EQUAL(WateringController::Phase::WATERING, wateringCtrl.phase());
+    advanceMockMillis(5UL * 60000UL);
+    mockRtc.advanceHardwareClock(DateTime(startUtc + 1UL + 300UL));
+    tickSystem(ui);
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // 08:05:59 -> 08:06:00 -> Slot 1 fires cleanly with zero collision
+    advanceMockMillis(59000UL);
+    mockRtc.advanceHardwareClock(DateTime(startUtc + 1UL + 359UL));
+    tickSystem(ui);
+    advanceMockMillis(1000UL);
+    mockRtc.advanceHardwareClock(DateTime(startUtc + 1UL + 360UL));
+    tickSystem(ui);
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_FALSE(scheduler.hasSkippedSlot());
+}
+
 };
 
 void setUp(void) {
@@ -740,5 +839,7 @@ int main(void) {
     RUN_UT(test_boot_power_outage_across_suspension_expiry_suppresses_slot_and_allows_manual_resume);
     RUN_UT(test_terminal_real_ui_integration_set_time_import_and_clear_history);
     RUN_UT(test_factory_reset_power_loss_and_flash_failure_never_resurrect_history);
+    RUN_UT(test_wire_begin_failure_avoids_core3_mutex_deadlock_and_recovers);
+    RUN_UT(test_single_zone_custom_min_spacing_prevents_daily_slot_collision);
     return UNITY_END();
 }

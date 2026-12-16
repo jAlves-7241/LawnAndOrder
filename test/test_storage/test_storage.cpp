@@ -1346,6 +1346,45 @@ static void test_storage_import_reopens_nvs_and_load_heals_single_slot(void) {
     TEST_ASSERT_EQUAL_UINT32(sizeof(AppConfigSlot), prefs.getBytesLength(KEY_CFG_B));
 }
 
+static void test_storage_boot_mirror_heal_does_not_block_sched_tr_persistence(void) {
+    // Seed valid dual-slot config, then remove KEY_CFG_B so boot load() arms delayed mirror heal
+    Preferences::resetStorage();
+    storage = Storage();
+    TEST_ASSERT_TRUE(storage.begin());
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO;
+    TEST_ASSERT_TRUE(storage.save());
+    prefs.remove(KEY_CFG_B);
+
+    Storage bootSt;
+    TEST_ASSERT_TRUE(bootSt.begin());
+    initAppState();
+    TEST_ASSERT_TRUE(bootSt.load());
+    TEST_ASSERT_EQUAL(AppMode::MEDIO, gState.mode);
+    TEST_ASSERT_TRUE(bootSt.hasPendingSave());   // mirror heal is scheduled for +5 s
+    TEST_ASSERT_FALSE(bootSt._savePending);      // RAM config is NOT dirty vs flash
+    TEST_ASSERT_TRUE(bootSt._healPending);
+
+    // Boot catch-up watering saves KEY_SCHED_TR BEFORE the 5 s mirror heal runs:
+    // must persist immediately to flash instead of deferring behind mirror heal.
+    uint32_t trig[MAX_SLOTS_PER_MODE] = { 1781510400UL, 0, 0, 0 };
+    bootSt.saveLastTriggers(trig, MAX_SLOTS_PER_MODE);
+    TEST_ASSERT_FALSE(bootSt.hasPendingTriggersSave());
+
+    // Verify KEY_SCHED_TR actually landed in NVS flash before the 5 s mirror heal
+    uint32_t loaded[MAX_SLOTS_PER_MODE] = {};
+    Storage verifySt;
+    TEST_ASSERT_TRUE(verifySt.begin());
+    TEST_ASSERT_TRUE(verifySt.loadLastTriggers(loaded, MAX_SLOTS_PER_MODE));
+    TEST_ASSERT_EQUAL_UINT32(1781510400UL, loaded[0]);
+
+    // After 5 s, mirror heal still completes and clears hasPendingSave()
+    advanceMockMillis(5000UL);
+    bootSt.update();
+    TEST_ASSERT_FALSE(bootSt.hasPendingSave());
+    TEST_ASSERT_TRUE(bootSt._backupSeeded);
+}
+
 };
 
 void setUp(void) {
@@ -1389,5 +1428,6 @@ int main(void) {
     RUN_UT(test_storage_p2_has_history_fail_closed_is_key_and_suppressed_triggers_roundtrip);
     RUN_UT(test_storage_factory_reset_pending_states_and_guards);
     RUN_UT(test_storage_import_reopens_nvs_and_load_heals_single_slot);
+    RUN_UT(test_storage_boot_mirror_heal_does_not_block_sched_tr_persistence);
     return UNITY_END();
 }

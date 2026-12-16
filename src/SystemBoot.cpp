@@ -103,11 +103,15 @@ void recoverI2CWith(Display& disp, RTClock& clk, I2CRecoveryState& state) {
     recordI2cRecovery();
     esp_task_wdt_reset();
     LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_REC_START);
-    Wire.end();
+    if (isI2cBusReady()) {
+        Wire.end();
+        setI2cBusReady(false);
+    }
 
     bool busOk = clearI2CBus();
 
     bool wireOk = Wire.begin(PIN_SDA, PIN_SCL);
+    setI2cBusReady(wireOk);
     busOk = busOk && wireOk;
     if (wireOk) {
         configureI2CTimeout();
@@ -165,10 +169,13 @@ void bootSystem(const SystemBootContext& ctx) {
     esp_task_wdt_reset();
 
     clearI2CBus();
-    if (!Wire.begin(PIN_SDA, PIN_SCL)) {
+    const bool wireOk = Wire.begin(PIN_SDA, PIN_SCL);
+    setI2cBusReady(wireOk);
+    if (!wireOk) {
         LOG_E(TXT_LOG_TAG_I2C, TXT_LOG_I2C_REC_FAIL);
+    } else {
+        configureI2CTimeout();
     }
-    configureI2CTimeout();
     delay(200);           // Allow LCD to boot fully
 
     if (ctx.afterI2cInit) {

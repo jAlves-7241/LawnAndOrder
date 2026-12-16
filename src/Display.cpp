@@ -1,4 +1,5 @@
 #include "Display.h"
+#include "AppState.h"
 #include <string.h>
 #include <stdio.h>
 #include "log.h"
@@ -18,8 +19,12 @@ Display::Display()
 
 void Display::begin() {
     _lcd.clearError();
-    _lcd.init(false, true); // clears DDRAM and sets display ON without re-initing Wire
-    _lcd.backlight();
+    bool err = !isI2cBusReady();
+    if (!err) {
+        _lcd.init(false, true); // clears DDRAM and sets display ON without re-initing Wire
+        _lcd.backlight();
+        err = (_lcd.lastError() != 0);
+    }
     _backlightOn = true;
     _displayOn = true;
     memset(_shadow, ' ', sizeof(_shadow));
@@ -28,7 +33,7 @@ void Display::begin() {
     _lastFullRefresh = millis();
     _lastAttemptMs = _lastFullRefresh;
     _lastPeriodicRecoverMs = _lastFullRefresh;
-    _busFault = (_lcd.lastError() != 0);
+    _busFault = err;
     _initNeeded = _busFault;
     _consecErrors = _busFault ? 1 : 0;
     _recoverAttempts = 0;
@@ -57,8 +62,12 @@ uint32_t Display::_cooldownForAttempts(uint8_t attempts) {
 void Display::recover(bool quiet, bool flushShadow) {
     _recoverExecSeq++;
     _lcd.clearError();
-    _lcd.init(false, _displayOn, _backlightOn ? 1 : 0); // clears DDRAM and applies _displayOn/_backlightOn without flashing
-    _initNeeded = (_lcd.lastError() != 0);
+    if (isI2cBusReady()) {
+        _lcd.init(false, _displayOn, _backlightOn ? 1 : 0); // clears DDRAM and applies _displayOn/_backlightOn without flashing
+        _initNeeded = (_lcd.lastError() != 0);
+    } else {
+        _initNeeded = true;
+    }
     _invalidateShadow();
     _busFault = _initNeeded;
     _consecErrors = 0;
@@ -110,9 +119,12 @@ bool Display::needsPeriodicRecover(uint32_t intervalMs) const {
 void Display::backlightOn() {
     if (_backlightOn && !_backlightSyncNeeded) return;
     _backlightOffFailed = false;
-    _lcd.clearError();
-    _lcd.backlight();
-    const bool err = (_lcd.lastError() != 0);
+    bool err = !isI2cBusReady();
+    if (!err) {
+        _lcd.clearError();
+        _lcd.backlight();
+        err = (_lcd.lastError() != 0);
+    }
     _backlightSyncNeeded = err;
     _busFault = err || _initNeeded || _displaySyncNeeded;
     _backlightOn = true;
@@ -122,9 +134,12 @@ void Display::backlightOn() {
 void Display::backlightOff() {
     if (!_backlightOn) return;
     if (_backlightOffFailed && _busFault) return;
-    _lcd.clearError();
-    _lcd.noBacklight();
-    const bool err = (_lcd.lastError() != 0);
+    bool err = !isI2cBusReady();
+    if (!err) {
+        _lcd.clearError();
+        _lcd.noBacklight();
+        err = (_lcd.lastError() != 0);
+    }
     if (err) {
         _busFault = true;
         _backlightOffFailed = true;
@@ -140,7 +155,7 @@ void Display::backlightOff() {
 void Display::displayOn() {
     if (_displayOn && !_displaySyncNeeded) return;
     _displayOffFailed = false;
-    if (_initNeeded) {
+    if (_initNeeded || !isI2cBusReady()) {
         // Controller is not cleanly initialized in 4-bit mode; defer display-on to full
         // 4-bit re-init in setRows()/sync() rather than sending a raw 4-bit command now.
         _displaySyncNeeded = true;
@@ -165,7 +180,7 @@ void Display::displayOn() {
 void Display::displayOff() {
     if (!_displayOn) return;
     if (_displayOffFailed && _busFault) return;
-    if (_initNeeded) {
+    if (_initNeeded || !isI2cBusReady()) {
         // Controller is not cleanly initialized in 4-bit mode; avoid sending 4-bit noDisplay()
         // and keep _displayOn=true so sync() continues throttled recovery until re-init succeeds.
         _displayOffFailed = true;
@@ -216,6 +231,7 @@ void Display::_invalidateShadow() {
 
 bool Display::_flushRow(uint8_t row) {
     if (row >= LCD_ROWS) return true;
+    if (!isI2cBusReady()) return false;
     _lcd.setCursor(0, row);
     _lcd.print(_shadow[row]);
     if (_lcd.lastError() != 0) {
@@ -249,6 +265,10 @@ void Display::_resetFaultState() {
 }
 
 bool Display::_ensureInitAndBacklight(bool& wroteAny) {
+    if (!isI2cBusReady()) {
+        wroteAny = true;
+        return false;
+    }
     if (_initNeeded) {
         wroteAny = true;
         _lcd.init(false, _displayOn, _backlightOn ? 1 : 0);

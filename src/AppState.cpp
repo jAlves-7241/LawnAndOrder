@@ -130,7 +130,11 @@ uint16_t computeMinCustomSpacing(const uint8_t durs[NUM_ZONES], const bool enabl
             enCount++;
         }
     }
-    if (enCount > 1) total += (uint16_t)(enCount - 1U);
+    if (enCount > 0) {
+        // Reserve at least 1 minute for single-zone relay dead-time + RTC/millis phase drift,
+        // and 1 minute per inter-zone transition for multi-zone queues.
+        total += (enCount > 1) ? (uint16_t)(enCount - 1U) : 1U;
+    }
     return (total > 0) ? total : 1U;
 }
 
@@ -261,7 +265,11 @@ uint64_t getUptimeSeconds() {
 }
 
 static uint32_t sTotalI2cRecoveries = 0;
+static bool     sI2cBusReady = true;
 
 uint32_t getI2cRecoveryCount() { return sTotalI2cRecoveries; }
 void     recordI2cRecovery()   { if (sTotalI2cRecoveries < 0xFFFFFFFFUL) sTotalI2cRecoveries++; }
 void     resetI2cRecoveryCount() { sTotalI2cRecoveries = 0; }
+
+bool     isI2cBusReady()           { return sI2cBusReady; }
+void     setI2cBusReady(bool ready) { sI2cBusReady = ready; }

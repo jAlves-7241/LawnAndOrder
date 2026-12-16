@@ -135,6 +135,7 @@ public:
     bool mockI2cReadFail = false;
     bool mockAdjustFail = false;
     bool mockRawOverride = false;
+    bool mockRawOverrideOnce = false;
     uint8_t mockRawStatus = 0x00;
     uint8_t mockControlReg = 0x1C;
     uint8_t mockRawTime[7] = {};
@@ -148,6 +149,7 @@ public:
           mockI2cReadFail(other.mockI2cReadFail),
           mockAdjustFail(other.mockAdjustFail),
           mockRawOverride(other.mockRawOverride),
+          mockRawOverrideOnce(other.mockRawOverrideOnce),
           mockRawStatus(other.mockRawStatus),
           mockControlReg(other.mockControlReg),
           _current(other._current),
@@ -162,6 +164,7 @@ public:
             mockI2cReadFail = other.mockI2cReadFail;
             mockAdjustFail = other.mockAdjustFail;
             mockRawOverride = other.mockRawOverride;
+            mockRawOverrideOnce = other.mockRawOverrideOnce;
             mockRawStatus = other.mockRawStatus;
             mockControlReg = other.mockControlReg;
             memcpy(mockRawTime, other.mockRawTime, sizeof(mockRawTime));
@@ -207,6 +210,7 @@ public:
         mockI2cReadFail = false;
         mockAdjustFail = false;
         mockRawOverride = false;
+        mockRawOverrideOnce = false;
         mockRawStatus = 0x00;
         mockControlReg = 0x1C;
         memset(mockRawTime, 0, sizeof(mockRawTime));
@@ -271,6 +275,10 @@ private:
         if (inst->_regPtr == 0x00 && qty == 7) {
             if (inst->mockRawOverride) {
                 memcpy(rxBuf, inst->mockRawTime, 7);
+                if (inst->mockRawOverrideOnce) {
+                    inst->mockRawOverride = false;
+                    inst->mockRawOverrideOnce = false;
+                }
             } else {
                 const DateTime& dt = inst->_current;
                 rxBuf[0] = _bin2bcd(dt.second());

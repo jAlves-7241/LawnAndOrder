@@ -1057,6 +1057,10 @@ void Terminal::_cmdI2cScan(char* /*args*/) {
         Serial.println(TXT_TERM_ERR_I2C_ACTIVE);
         return;
     }
+    if (!isI2cBusReady()) {
+        Serial.println(TXT_TERM_I2C_NONE);
+        return;
+    }
     byte i2cCount = 0;
     for (byte i = 8; i < 120; i++) {
         esp_task_wdt_reset();

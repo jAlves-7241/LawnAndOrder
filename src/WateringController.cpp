@@ -117,6 +117,22 @@ static void _recordPartialRecovery(const RecoveryState& rec) {
     history.record(entry, false);
 }
 
+// Filter remaining AUTO recovery queue entries against current gState.zones so
+// zones disabled by the user before reboot are never energized on recovery.
+// Returns false when no remaining enabled zones survive.
+static bool _filterAutoRecoveryQueue(RecoveryState& rs) {
+    if (rs.trigger != WaterTrigger::AUTO) return true;
+    uint8_t outLen = rs.queuePos;
+    for (uint8_t i = rs.queuePos; i < rs.queueLen; i++) {
+        const uint8_t z = rs.queue[i].zone_idx;
+        if (z < NUM_ZONES && gState.zones[z].enabled && gState.zones[z].duration_min > 0) {
+            rs.queue[outLen++] = rs.queue[i];
+        }
+    }
+    rs.queueLen = outLen;
+    return rs.queuePos < rs.queueLen;
+}
+
 static uint32_t _computeRemainingRecoverySec(const RecoveryState& rs) {
     uint64_t remaining_ms = 0;
     const uint8_t remainingZones = (uint8_t)(rs.queueLen - rs.queuePos);
@@ -205,6 +221,8 @@ void WateringController::_tryRecoverInterruptedCycle() {
         LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_SUSP);
     } else if (gState.mode == AppMode::DESATIVADO && rs.trigger == WaterTrigger::AUTO) {
         LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_DISABLED);
+    } else if (!_filterAutoRecoveryQueue(rs)) {
+        LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_NO_ZONES);
     } else if (rs.start_unix_time >= UNIX_MIN_VALID && rs.start_unix_time <= UNIX_MAX_VALID) {
         const uint32_t remaining_sec = _computeRemainingRecoverySec(rs);
         if (!scheduler.isCycleExpired(rs.start_unix_time, gState.now, remaining_sec)) {
@@ -437,6 +455,7 @@ bool WateringController::willResumeAfterReboot() {
         (gState.mode == AppMode::DESATIVADO || gState.suspended)) {
         return false;
     }
+    if (!_filterAutoRecoveryQueue(rs)) return false;
     if ((rs.trigger == WaterTrigger::AUTO || _hasRecordedZoneDur(rs)) &&
         _isSubsumedByLatestHistory(rs)) {
         return false;

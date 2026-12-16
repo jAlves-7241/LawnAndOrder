@@ -166,3 +166,9 @@ uint64_t getUptimeSeconds();
 uint32_t getI2cRecoveryCount();
 void     recordI2cRecovery();
 void     resetI2cRecoveryCount();
+
+// Tracks whether Wire.begin() succeeded so I2C clients never call Wire.beginTransmission()
+// on an uninitialized TwoWire (which leaks TwoWire::lock in Arduino-ESP32 Core 3.x and
+// deadlocks a subsequent Wire.end()).
+bool     isI2cBusReady();
+void     setI2cBusReady(bool ready);

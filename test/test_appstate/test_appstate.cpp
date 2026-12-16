@@ -105,11 +105,12 @@ void test_calendar_and_custom_schedule_helpers(void) {
     TEST_ASSERT_EQUAL_UINT8(30, daysInMonth(2026, 4));
     TEST_ASSERT_EQUAL_UINT8(31, daysInMonth(2026, 12));
 
-    // computeMinCustomSpacing: enabled durations + inter-zone pauses, min 1 when all off
+    // computeMinCustomSpacing: enabled durations + overhead (>=1 min for single-zone dead-time/phase,
+    // or 1 min per inter-zone transition for multi-zone queues), min 1 when all off
     for (int i = 0; i < NUM_ZONES; i++) { gState.zones[i].enabled = false; gState.zones[i].duration_min = 0; }
     TEST_ASSERT_EQUAL_UINT16(1, computeMinCustomSpacing());
     gState.zones[0] = { "Z1", true, 5 };
-    TEST_ASSERT_EQUAL_UINT16(5, computeMinCustomSpacing());
+    TEST_ASSERT_EQUAL_UINT16(6, computeMinCustomSpacing()); // 5 + 1 min single-zone safety margin
     gState.zones[2] = { "Z3", true, 10 };
     TEST_ASSERT_EQUAL_UINT16(16, computeMinCustomSpacing()); // 5 + 10 + 1 transition
 

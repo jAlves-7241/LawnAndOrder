@@ -2200,6 +2200,74 @@ static void test_history_populate_cache_reports_seek_failure(void) {
     TEST_ASSERT_EQUAL_UINT8(15, history._cache[0].day);
 }
 
+static void test_history_rotation_backoff_preserves_pending_fifo_order(void) {
+    // Seed HISTORY_FILE at capacity so rotation triggers
+    history.clear();
+    std::string content;
+    content.reserve((size_t)HISTORY_MAX_ENTRIES * 32U);
+    for (int i = 0; i < HISTORY_MAX_ENTRIES; i++) {
+        char buf[40];
+        snprintf(buf, sizeof(buf), "2026-05-%02dT%02d:%02d,A,5,0,0,0\r\n",
+                 1 + (i / 1440), (i / 60) % 24, i % 60);
+        content += buf;
+    }
+    LittleFS.files[HISTORY_FILE] = content;
+    // Simulate earlier failed rotation that left E1 in HIST_PENDING_FILE and armed backoff
+    LittleFS.files[HIST_PENDING_FILE] = "2026-06-01T08:00,A,8,0,0,0\r\n";
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    history._rotFailAttempts = 2;
+    history._lastRotFailMs = millis();
+
+    // Record newer E2 during backoff: E1 must be replayed BEFORE E2 so E2 remains newest
+    HistoryEntry e2 = { 2026, 6, 2, 9, 0, { 9, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e2);
+
+    TEST_ASSERT_FALSE(LittleFS.exists(HIST_PENDING_FILE));
+    HistoryEntry last2[2] = {};
+    TEST_ASSERT_EQUAL_UINT8(2, history.readLast(2, last2));
+    TEST_ASSERT_EQUAL_UINT8(1, last2[0].day);
+    TEST_ASSERT_EQUAL_UINT8(8, last2[0].hour);
+    TEST_ASSERT_EQUAL_UINT8(2, last2[1].day);
+    TEST_ASSERT_EQUAL_UINT8(9, last2[1].hour);
+}
+
+static void test_history_read_tail_lines_fails_closed_on_seek_and_read_error(void) {
+    history.clear();
+    // Create a file larger than tailWindow (8 * 128 + 128 = 1152 B) so _readTailLines() calls seek()
+    std::string content;
+    for (int i = 0; i < 60; i++) {
+        char buf[40];
+        snprintf(buf, sizeof(buf), "2026-05-01T%02d:%02d,A,5,0,0,0\r\n", i / 60, i % 60);
+        content += buf;
+    }
+    LittleFS.files[HISTORY_FILE] = content;
+    // Pending file holds the exact last line already in HISTORY_FILE
+    LittleFS.files[HIST_PENDING_FILE] = "2026-05-01T00:59,A,5,0,0,0\r\n";
+    const size_t sizeBefore = LittleFS.files[HISTORY_FILE].size();
+
+    // 1. Fail seek() inside _readTailLines() -> _replayPendingToHistory() must fail closed (no duplicate!)
+    LittleFS.seekFailAfter = 0;
+    File pf = LittleFS.open(HIST_PENDING_FILE, "r");
+    TEST_ASSERT_TRUE((bool)pf);
+    int replayed = -1;
+    bool ok = history._replayPendingToHistory(pf, &replayed);
+    pf.close();
+    LittleFS.seekFailAfter = -1;
+    TEST_ASSERT_FALSE(ok);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)sizeBefore, (uint32_t)LittleFS.files[HISTORY_FILE].size());
+
+    // 2. Healthy seek succeeds and deduplicates the already-present entry
+    pf = LittleFS.open(HIST_PENDING_FILE, "r");
+    TEST_ASSERT_TRUE((bool)pf);
+    bool alreadyPresent = false;
+    ok = history._replayPendingToHistory(pf, &replayed, &alreadyPresent);
+    pf.close();
+    TEST_ASSERT_TRUE(ok);
+    TEST_ASSERT_TRUE(alreadyPresent);
+    TEST_ASSERT_EQUAL_INT(0, replayed);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)sizeBefore, (uint32_t)LittleFS.files[HISTORY_FILE].size());
+}
+
 };
 
 int main(void) {
@@ -2246,5 +2314,7 @@ int main(void) {
     RUN_UT(test_history_clear_out_wiped_backoff_and_pending_reset_enforcement);
     RUN_UT(test_history_flush_deferred_before_reboot_resets_export_suppression_counters);
     RUN_UT(test_history_populate_cache_reports_seek_failure);
+    RUN_UT(test_history_rotation_backoff_preserves_pending_fifo_order);
+    RUN_UT(test_history_read_tail_lines_fails_closed_on_seek_and_read_error);
     return UNITY_END();
 }

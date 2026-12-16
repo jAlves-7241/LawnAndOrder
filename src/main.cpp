@@ -75,6 +75,10 @@ static void recoverI2C() {
 
 #if LOG_LEVEL >= LVL_DEBUG
 static void debugI2cScan() {
+    if (!isI2cBusReady()) {
+        LOG_E(TXT_LOG_TAG_I2C, TXT_LOG_I2C_SCAN_NONE);
+        return;
+    }
     // Full I2C bus diagnostic scan (debug builds only; LCD/RTC probe their own addresses below)
     byte i2cCount = 0;
     char i2cList[192] = "";

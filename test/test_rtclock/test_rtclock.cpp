@@ -1086,6 +1086,60 @@ static void test_rtclock_hotplug_throttled_recovery_retries_on_next_poll(void) {
     TEST_ASSERT_EQUAL_UINT8(0, rtclock._hotplugMisses);
 }
 
+static void test_rtclock_single_read_emi_jump_rejected_and_confirmed_jump_accepted(void) {
+    // 1. Sync healthy hardware clock to 2026-06-15 07:00:00 UTC
+    DateTime realUtc(2026, 6, 15, 7, 0, 0);
+    mockRtc.adjust(realUtc);
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+    const uint32_t revBefore = rtclock.revision();
+
+    // 2. Inject a single-read EMI bit-flip returning a valid BCD date +10 years in the future
+    //    (2036-06-15 07:00:30 UTC), while the immediate confirmation re-read returns real time.
+    advanceMockMillis(30000UL);
+    mockRtc.advanceHardwareClock(DateTime(2026, 6, 15, 7, 0, 30));
+    mockRtc.mockRawStatus = 0x00;
+    mockRtc.mockRawTime[0] = 0x30; // 30 s
+    mockRtc.mockRawTime[1] = 0x00; // 00 m
+    mockRtc.mockRawTime[2] = 0x07; // 07 h
+    mockRtc.mockRawTime[3] = 0x01; // dow
+    mockRtc.mockRawTime[4] = 0x15; // 15 day
+    mockRtc.mockRawTime[5] = 0x06; // 06 month
+    mockRtc.mockRawTime[6] = 0x36; // 2036 (valid BCD, +10 yr glitch!)
+    mockRtc.mockRawOverride = true;
+    mockRtc.mockRawOverrideOnce = true;
+
+    rtclock.update();
+    // Single-read glitch must be rejected: gState.now stays at 2026 and _revision unchanged
+    TEST_ASSERT_EQUAL_UINT16(2026, gState.now.year);
+    TEST_ASSERT_EQUAL_UINT32(revBefore, rtclock.revision());
+    TEST_ASSERT_EQUAL_UINT8(1, rtclock._consecErrors);
+
+    // 3. Same protection during hotplug and begin() when clock is already valid
+    rtclock._found = false;
+    advanceMockMillis(30000UL);
+    mockRtc.advanceHardwareClock(DateTime(2026, 6, 15, 7, 1, 0));
+    mockRtc.mockRawOverride = true;
+    mockRtc.mockRawOverrideOnce = true;
+    rtclock.update();
+    TEST_ASSERT_EQUAL_UINT16(2026, gState.now.year);
+    TEST_ASSERT_EQUAL_UINT32(revBefore, rtclock.revision());
+    TEST_ASSERT_FALSE(rtclock.isPresent());
+
+    mockRtc.mockRawOverride = true;
+    mockRtc.mockRawOverrideOnce = true;
+    TEST_ASSERT_FALSE(rtclock.begin());
+    TEST_ASSERT_EQUAL_UINT16(2026, gState.now.year);
+    TEST_ASSERT_EQUAL_UINT32(revBefore, rtclock.revision());
+
+    // 4. Genuine sustained hardware jump (+10 min) passes confirmation re-read and syncs
+    DateTime genuineJump(2026, 6, 15, 7, 11, 0);
+    mockRtc.advanceHardwareClock(genuineJump);
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_EQUAL_UINT32(genuineJump.unixtime(), gState.now.unix);
+    TEST_ASSERT_EQUAL_UINT32(revBefore + 1UL, rtclock.revision());
+}
+
 };
 
 int main(void) {
@@ -1117,5 +1171,6 @@ int main(void) {
     RUN_UT(test_rtclock_osf_out_of_range_bcd_begin_fallthrough_and_local_to_utc_clamp);
     RUN_UT(test_rtclock_p2_recovery_throttle_eosc_clear_and_dst_pass2_disambiguation);
     RUN_UT(test_rtclock_hotplug_throttled_recovery_retries_on_next_poll);
+    RUN_UT(test_rtclock_single_read_emi_jump_rejected_and_confirmed_jump_accepted);
     return UNITY_END();
 }

@@ -467,8 +467,7 @@ void History::_recordNow(const HistoryEntry& entry) {
     if (_lineCount >= HISTORY_MAX_ENTRIES) {
         uint16_t prevCount = _lineCount;
         // Caminho assincrono: guardar entrada pendente, NVS sera salvo no FINISHING
-        _rotateAndAppend(line);
-        if (_rotState != RotState::IDLE || _lineCount > prevCount) {
+        if (_rotateAndAppend(line)) {
             // Atualizar cache em RAM ja (para UI imediata), mas NVS so no FINISHING
             _pushCache(entry);
             LOG_I(TXT_LOG_TAG_HIST, TXT_LOG_HIST_LOGGED,
@@ -768,7 +767,12 @@ uint16_t History::_resolvePendingSkip(File& pf, char pendLines[][HIST_CANON_BUF]
     // Keep tailLines[8][40] (320 B) confined to this call frame so its stack space is
     // reclaimed before the caller streams entries via _forEachTrimmedLine() / LittleFS I/O.
     char tailLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
-    const uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX);
+    bool tailReadErr = false;
+    const uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX, &tailReadErr);
+    if (tailReadErr) {
+        outReadErr = true;
+        return 0;
+    }
     if (tailCount == 0) return 0;
 
     if (totalValidPend <= PEND_DEDUP_MAX) {
@@ -943,10 +947,15 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
     }
 }
 
-uint8_t History::_readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines) const {
+uint8_t History::_readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines, bool* outReadErr) const {
+    if (outReadErr) *outReadErr = false;
     if (!_ready || !out || maxLines == 0) return 0;
+    if (!LittleFS.exists(HISTORY_FILE)) return 0;
     File f = LittleFS.open(HISTORY_FILE, "r");
-    if (!f) return 0;
+    if (!f) {
+        if (outReadErr) *outReadErr = true;
+        return 0;
+    }
 
     const uint32_t fsize = (uint32_t)f.size();
     if (fsize == 0) {
@@ -956,14 +965,24 @@ uint8_t History::_readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines) co
 
     const uint32_t tailWindow = (uint32_t)maxLines * LINE_BUF + 128U;
     if (fsize > tailWindow) {
-        f.seek(fsize - tailWindow, SeekSet);
+        if (!f.seek(fsize - tailWindow, SeekSet)) {
+            f.close();
+            if (outReadErr) *outReadErr = true;
+            return 0;
+        }
         while (f.available()) {
             int c = f.read();
-            if (c < 0 || c == '\n') break;
+            if (c < 0) {
+                f.close();
+                if (outReadErr) *outReadErr = true;
+                return 0;
+            }
+            if (c == '\n') break;
         }
     }
 
     uint8_t count = 0;
+    bool readErr = false;
     _forEachTrimmedLine(f, [&](char* p) {
         HistoryEntry tmp = {};
         if (!_lineToEntry(p, tmp)) return;
@@ -977,8 +996,12 @@ uint8_t History::_readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines) co
             }
             strlcpy(out[maxLines - 1], canon, HIST_CANON_BUF);
         }
-    });
+    }, &readErr);
     f.close();
+    if (readErr) {
+        if (outReadErr) *outReadErr = true;
+        return 0;
+    }
     return count;
 }
 
@@ -1190,36 +1213,57 @@ void History::_populateCache(bool* outReadErr) {
     if (!ok && outReadErr) *outReadErr = true;
 }
 
-void History::_rotateAndAppend(const char* newLine) {
+bool History::_rotateAndAppend(const char* newLine) {
     // Bloqueio forçado síncrono removido (código morto) - _rotState é garantido ser IDLE aqui.
 
     uint16_t step = HISTORY_MAX_ENTRIES / 10;
     if (step == 0) step = 1;
     uint16_t rotKeep = (HISTORY_MAX_ENTRIES > step) ? (HISTORY_MAX_ENTRIES - step) : 1;
 
-    auto fallbackAppend = [&](bool recordRotFail) {
+    auto fallbackAppend = [&](bool recordRotFail) -> bool {
         if (recordRotFail) {
             _lastRotFailMs = millis();
             if (_rotFailAttempts < 255) _rotFailAttempts++;
         }
+        // Preserve FIFO chronological order when an earlier failed rotation left
+        // unmerged entries in HIST_PENDING_FILE: replay them first before appending
+        // newLine, or queue newLine behind them in HIST_PENDING_FILE if replay fails.
+        if (_fileSize(HIST_PENDING_FILE) > 0) {
+            bool replayedOk = false;
+            File pf = LittleFS.open(HIST_PENDING_FILE, "r");
+            if (pf) {
+                replayedOk = _replayPendingToHistory(pf);
+                pf.close();
+            }
+            if (replayedOk) {
+                _removeOrTruncatePendingFile();
+                _rebuildIndexFromDisk(false);
+            } else {
+                if (_appendPendingLine(newLine)) {
+                    LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_OPEN_FAIL);
+                } else {
+                    LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+                }
+                return false;
+            }
+        }
         if (_appendCsvLine(newLine)) {
             if (_lineCount < 0xFFFFU) _lineCount++;
             LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_OPEN_FAIL);
-        } else {
-            LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+            return true;
         }
+        LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+        return false;
     };
 
     if (_rotFailAttempts > 0 &&
         (uint32_t)(millis() - _lastRotFailMs) < _remountBackoffMs((uint8_t)(_rotFailAttempts - 1U))) {
-        fallbackAppend(false);
-        return;
+        return fallbackAppend(false);
     }
 
     _rotSrc = LittleFS.open(HISTORY_FILE, "r");
     if (!_rotSrc) {
-        fallbackAppend(true);
-        return;
+        return fallbackAppend(true);
     }
 
     // Count actual valid CSV entries so corrupt/blank lines are scrubbed without
@@ -1234,16 +1278,14 @@ void History::_rotateAndAppend(const char* newLine) {
     }, &scanReadErr);
     if (scanReadErr || !_rotSrc.seek(0, SeekSet)) {
         _rotSrc.close();
-        fallbackAppend(true);
-        return;
+        return fallbackAppend(true);
     }
     _rotDiscard = (validLines > rotKeep) ? (uint16_t)(validLines - rotKeep) : 0U;
 
     _rotDst = LittleFS.open(HIST_TMP_FILE, "w");
     if (!_rotDst) {
         _rotSrc.close();
-        fallbackAppend(true);
-        return;
+        return fallbackAppend(true);
     }
 
     // Append pending line before starting async copy so power loss (or an earlier
@@ -1260,6 +1302,7 @@ void History::_rotateAndAppend(const char* newLine) {
     _rotWriteErr = false;
     _rotLineOverflow = false;
     _rotState = RotState::COPYING;
+    return true;
 }
 
 void History::flushDeferredBeforeReboot() {

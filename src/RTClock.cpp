@@ -24,11 +24,33 @@ RTClock::RTClock()
 {}
 
 bool RTClock::_probeRtcI2c() {
+    if (!isI2cBusReady()) return false;
     static const uint8_t DS3231_ADDR = 0x68;
     static const uint8_t DS3231_STATUSREG = 0x0F;
     Wire.beginTransmission(DS3231_ADDR);
     Wire.write(DS3231_STATUSREG);
     return Wire.endTransmission() == 0;
+}
+
+bool RTClock::_confirmTimeJump(const DateTime& candidateUtc, uint32_t refUnix) {
+    if (!gState.rtc_valid || refUnix < UNIX_MIN_VALID || refUnix > UNIX_MAX_VALID) {
+        return true;
+    }
+    const uint32_t candUnix = candidateUtc.unixtime();
+    const int64_t drift = (int64_t)candUnix - (int64_t)refUnix;
+    if (drift >= -60 && drift <= 60) {
+        return true;
+    }
+    // DS3231 has no I2C CRC; require a confirmation re-read before accepting a >60 s jump
+    // so a single EMI-corrupted BCD read cannot clear suspensions or fire false schedules.
+    bool ok2 = false;
+    bool lost2 = false;
+    DateTime confirmUtc = _readRtc(ok2, lost2);
+    if (!ok2 || lost2 || !_isValidDateTime(confirmUtc)) {
+        return false;
+    }
+    const int64_t delta = (int64_t)confirmUtc.unixtime() - (int64_t)candUnix;
+    return (delta >= -2 && delta <= 2);
 }
 
 static bool _clearDs3231Bit(uint8_t addr, uint8_t reg, uint8_t mask) {
@@ -153,6 +175,12 @@ bool RTClock::begin() {
                   (int)dt.hour(), (int)dt.minute(), (int)dt.second());
             return failKeepingPrevOrFallback();
         }
+        if (clearBatteryLow && wasValid && !_confirmTimeJump(dt, prevTime.unix)) {
+            LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
+                  (int)dt.year(), (int)dt.month(), (int)dt.day(),
+                  (int)dt.hour(), (int)dt.minute(), (int)dt.second());
+            return failKeepingPrevOrFallback();
+        }
 
         _lastReadMs = millis();
         _commitUtcTime(dt, _lastReadMs, clearBatteryLow, true, prevTime.unix);
@@ -271,10 +299,17 @@ void RTClock::_pollHotplug(uint32_t nowMs) {
             if (!_lostPower && _isValidDateTime(utcDt)) {
                 const uint32_t expectedUnix = (_anchorUnix >= UNIX_MIN_VALID)
                     ? (_anchorUnix + (nowMs - _anchorMs) / 1000UL) : 0UL;
-                _commitUtcTime(utcDt, nowMs, true, true, expectedUnix);
-                LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_SYNC,
-                      (int)gState.now.year, (int)gState.now.month, (int)gState.now.day,
-                      (int)gState.now.hour, (int)gState.now.min, (int)gState.now.sec);
+                if (!_confirmTimeJump(utcDt, expectedUnix)) {
+                    LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
+                          (int)utcDt.year(), (int)utcDt.month(), (int)utcDt.day(),
+                          (int)utcDt.hour(), (int)utcDt.minute(), (int)utcDt.second());
+                    _found = false;
+                } else {
+                    _commitUtcTime(utcDt, nowMs, true, true, expectedUnix);
+                    LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_SYNC,
+                          (int)gState.now.year, (int)gState.now.month, (int)gState.now.day,
+                          (int)gState.now.hour, (int)gState.now.min, (int)gState.now.sec);
+                }
 
             } else if (_lostPower && wasValid) {
                 // Restore RAM time only when hardware oscillator genuinely stopped
@@ -353,10 +388,14 @@ void RTClock::_pollActiveRtc(uint32_t nowMs) {
             _handleReadError(nowMs, utcDt);
             return; // Aborta o update para proteger o gState contra dados corrompidos
         }
-        _consecErrors = 0;
-        _lostPower = false;
         const uint32_t expectedUnix = (_anchorUnix >= UNIX_MIN_VALID)
             ? (_anchorUnix + (nowMs - _anchorMs) / 1000UL) : 0UL;
+        if (!recoveredPowerLoss && !_confirmTimeJump(utcDt, expectedUnix)) {
+            _handleReadError(nowMs, utcDt);
+            return;
+        }
+        _consecErrors = 0;
+        _lostPower = false;
         _commitUtcTime(utcDt, nowMs, !recoveredPowerLoss, !recoveredPowerLoss, expectedUnix);
     };
 
@@ -587,6 +626,7 @@ void RTClock::_incrementSoftwareClock() {
 
 DateTime RTClock::_readRtc(bool& ok, bool& lostPower) {
     ok = false;
+    if (!isI2cBusReady()) return DateTime(2000, 1, 1, 0, 0, 0);
     static const uint8_t DS3231_ADDR = 0x68;
     static const uint8_t DS3231_STATUSREG = 0x0F;
 
@@ -665,6 +705,10 @@ DateTime RTClock::_readRtc(bool& ok, bool& lostPower) {
 }
 
 DateTime RTClock::_adjustAndVerify(const DateTime& utcDt, bool& ok) {
+    if (!isI2cBusReady()) {
+        ok = false;
+        return DateTime(2000, 1, 1, 0, 0, 0);
+    }
     static const uint8_t DS3231_ADDR = 0x68;
     static const uint8_t DS3231_TIME_REG = 0x00;
     static const uint8_t DS3231_CTRL_REG = 0x0E;

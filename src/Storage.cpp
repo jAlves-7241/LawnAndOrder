@@ -43,6 +43,7 @@ Storage storage;
 bool Storage::begin() {
     if (_ready) return true;
     _savePending = false;
+    _healPending = false;
     _saveErrorLogged = false;
     _saveRetryAttempts = 0;
     _lastSaveRetryMs = 0;
@@ -447,7 +448,8 @@ bool Storage::load() {
     _lastLoadResult = ConfigLoadResult::OK;
 
     const bool needsHeal = (usedBackup || slotMigrated || !_backupSeeded);
-    _savePending = needsHeal;
+    _savePending = false;
+    _healPending = needsHeal;
     _saveErrorLogged = false;
     _saveRetryAttempts = 0;
     if (needsHeal) {
@@ -476,22 +478,24 @@ bool Storage::save() {
 }
 
 bool Storage::_saveInternal(bool isRetry) {
-    if (!_ready) {
-        _savePending = true;
+    auto markSaveFailed = [&]() {
+        if (!isRetry || _savePending || !_healPending) {
+            _savePending = true;
+        } else {
+            _healPending = true;
+        }
         _lastSaveRetryMs = millis();
         if (!_saveErrorLogged) {
             LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
             _saveErrorLogged = true;
         }
+    };
+    if (!_ready) {
+        markSaveFailed();
         return false;
     }
     if (isFactoryResetPending() && !clearDataKeysKeepHistoryWipe(false)) {
-        _savePending = true;
-        _lastSaveRetryMs = millis();
-        if (!_saveErrorLogged) {
-            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
-            _saveErrorLogged = true;
-        }
+        markSaveFailed();
         return false;
     }
 
@@ -515,6 +519,7 @@ bool Storage::_saveInternal(bool isRetry) {
                 LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_RECOVERED);
             }
             _savePending = false;
+            _healPending = false;
             _saveErrorLogged = false;
             _saveRetryAttempts = 0;
             _lastLoadResult = ConfigLoadResult::OK;
@@ -544,12 +549,7 @@ bool Storage::_saveInternal(bool isRetry) {
     }
 
     if (prefs.putBytes(slotKeys[target], &slot, sizeof(slot)) != sizeof(slot)) {
-        _savePending = true;
-        _lastSaveRetryMs = millis();
-        if (!_saveErrorLogged) {
-            LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
-            _saveErrorLogged = true;
-        }
+        markSaveFailed();
         return false;
     }
 
@@ -557,6 +557,7 @@ bool Storage::_saveInternal(bool isRetry) {
     _configSeq = nextSeq;
     _activeSlot = target;
     _savePending = false;
+    _healPending = false;
     _saveErrorLogged = false;
     _saveRetryAttempts = 0;
     _lastLoadResult = ConfigLoadResult::OK;
@@ -611,7 +612,8 @@ void Storage::update() {
     // Retry pending config saves and deferred trigger writes with exponential backoff.
     // Never persist sched_tr while a config save is still pending (_savePending).
     auto tryPendingSave = [&](uint32_t nowMs) -> bool {
-        if (!_savePending || (nowMs - _lastSaveRetryMs) < _retryBackoffMs(_saveRetryAttempts)) {
+        if ((!_savePending && !_healPending) ||
+            (nowMs - _lastSaveRetryMs) < _retryBackoffMs(_saveRetryAttempts)) {
             return false;
         }
         _lastSaveRetryMs = nowMs;
@@ -642,7 +644,7 @@ void Storage::update() {
         }
     };
 
-    if (!_savePending && !_triggersSavePending) return;
+    if (!_savePending && !_healPending && !_triggersSavePending) return;
 
     const uint32_t nowMs = millis();
     const bool saveJustSucceeded = tryPendingSave(nowMs);
@@ -658,6 +660,7 @@ void Storage::flushPendingTriggers() {
 
 void Storage::_resetRamMetadata() {
     _savePending = false;
+    _healPending = false;
     _saveErrorLogged = false;
     _saveRetryAttempts = 0;
     _triggersSavePending = false;
@@ -1148,6 +1151,7 @@ bool Storage::importConfigHex(const char* hexIn, uint32_t (*resolveLocalDayFn)()
     }
 
     const bool prevSavePending = _savePending;
+    const bool prevHealPending = _healPending;
     const bool prevSaveErrLogged = _saveErrorLogged;
     const uint8_t prevSaveRetries = _saveRetryAttempts;
     const uint32_t prevLastSaveRetryMs = _lastSaveRetryMs;
@@ -1158,6 +1162,7 @@ bool Storage::importConfigHex(const char* hexIn, uint32_t (*resolveLocalDayFn)()
         gState = previousState;
         MODE_SCHEDULES[customMode] = previousCustomSchedule;
         _savePending = prevSavePending;
+        _healPending = prevHealPending;
         _saveErrorLogged = prevSaveErrLogged;
         _saveRetryAttempts = prevSaveRetries;
         _lastSaveRetryMs = prevLastSaveRetryMs;

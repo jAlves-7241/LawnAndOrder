@@ -16,20 +16,39 @@ public:
     bool beginFail = false;
     bool initialized = false;
     bool enforceInitialized = false;
+    bool simulateCore3MutexLeak = false;
+    bool mutexLeaked = false;
+    bool deadlockDetected = false;
+    uint32_t endCalls = 0;
     uint16_t lastTimeoutMs = 0;
 
     bool begin() {
         beginCalls++;
+        if (simulateCore3MutexLeak && mutexLeaked) {
+            deadlockDetected = true;
+            return false;
+        }
         initialized = !beginFail;
         return initialized;
     }
     bool begin(int sda, int scl) {
         (void)sda; (void)scl;
         beginCalls++;
+        if (simulateCore3MutexLeak && mutexLeaked) {
+            deadlockDetected = true;
+            return false;
+        }
         initialized = !beginFail;
         return initialized;
     }
-    void end() { initialized = false; }
+    void end() {
+        endCalls++;
+        if (simulateCore3MutexLeak && mutexLeaked) {
+            deadlockDetected = true;
+            return;
+        }
+        initialized = false;
+    }
     void setTimeOut(uint16_t ms) { lastTimeoutMs = ms; }
 
     void setSlaveHandlers(uint8_t addr, TxHandler tx, RxHandler rx) {
@@ -58,7 +77,12 @@ public:
 
     uint8_t endTransmission(bool sendStop = true) {
         (void)sendStop;
-        if (enforceInitialized && !initialized) return 4;
+        if ((enforceInitialized || simulateCore3MutexLeak) && !initialized) {
+            // Mirrors Arduino-ESP32 Core 3.x TwoWire::endTransmission() returning 4 on
+            // txBuffer == NULL without releasing TwoWire::lock acquired in beginTransmission().
+            if (simulateCore3MutexLeak) mutexLeaked = true;
+            return 4;
+        }
         auto it = _slaves.find(_lastAddr);
         if (it != _slaves.end() && it->second.first) {
             return it->second.first(_lastAddr, _txBuf.empty() ? nullptr : _txBuf.data(), _txBuf.size());
@@ -97,6 +121,10 @@ public:
         beginFail = false;
         initialized = false;
         enforceInitialized = false;
+        simulateCore3MutexLeak = false;
+        mutexLeaked = false;
+        deadlockDetected = false;
+        endCalls = 0;
         lastTimeoutMs = 0;
         _txBuf.clear();
         _rxBuf.clear();

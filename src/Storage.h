@@ -122,11 +122,11 @@ public:
 
     // Retry previously failed NVS config/trigger writes with exponential backoff (5s -> 30s -> 5m -> 30m). Call from loop().
     void update();
-    bool hasPendingSave() const { return _savePending; }
+    bool hasPendingSave() const { return _savePending || _healPending; }
     bool hasPendingTriggersSave() const { return _triggersSavePending; }
     bool hasPersistentSaveError() const {
-        if (!_ready && (_savePending || _triggersSavePending)) return true;
-        return (_savePending && _saveRetryAttempts > 0) ||
+        if (!_ready && (_savePending || _healPending || _triggersSavePending)) return true;
+        return ((_savePending || _healPending) && _saveRetryAttempts > 0) ||
                (_triggersSavePending && _triggersRetryAttempts > 0);
     }
     void flushPendingTriggers();
@@ -169,6 +169,7 @@ private:
     UNIT_TEST_FRIEND
     bool _ready = false;  // true after begin() succeeds
     bool _savePending = false;
+    bool _healPending = false;
     bool _saveErrorLogged = false;
     uint8_t _saveRetryAttempts = 0;
     uint32_t _lastSaveRetryMs = 0;

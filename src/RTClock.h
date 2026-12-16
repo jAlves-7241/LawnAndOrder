@@ -89,6 +89,7 @@ private:
     void _incrementSoftwareClock();
     bool _probeRtcI2c();
     DateTime _readRtc(bool& ok, bool& lostPower);
+    bool _confirmTimeJump(const DateTime& candidateUtc, uint32_t refUnix);
     DateTime _adjustAndVerify(const DateTime& utcDt, bool& ok);
     void _commitUtcTime(const DateTime& utcDt, uint32_t nowMs,
                         bool clearBatteryLow, bool checkDrift, uint32_t driftRefUnix);

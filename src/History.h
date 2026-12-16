@@ -128,14 +128,14 @@ private:
     void        _stepExportFooter();
     bool        _processRotLine();
     bool        _emitExportLine();
-    uint8_t     _readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines) const;
+    uint8_t     _readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines, bool* outReadErr = nullptr) const;
     bool        _rebuildIndexFromDisk(bool persistNvs);
     uint32_t    _fileSize(const char* path) const;
     uint32_t    _currentFileSize() const;
     void        _pushCache(const HistoryEntry& entry);
     void        _recordNow(const HistoryEntry& entry);
     void        _drainOneDeferred();
-    void        _rotateAndAppend(const char* newLine);
+    bool        _rotateAndAppend(const char* newLine);
     void        _populateCache(bool* outReadErr = nullptr);
 };
 
