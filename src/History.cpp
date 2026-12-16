@@ -465,7 +465,9 @@ void History::_recordNow(const HistoryEntry& entry) {
 #endif
 
     if (_lineCount >= HISTORY_MAX_ENTRIES) {
+#if LOG_LEVEL >= LVL_INFO
         uint16_t prevCount = _lineCount;
+#endif
         // Caminho assincrono: guardar entrada pendente, NVS sera salvo no FINISHING
         if (_rotateAndAppend(line)) {
             // Atualizar cache em RAM ja (para UI imediata), mas NVS so no FINISHING
