@@ -96,6 +96,16 @@ void RTClock::_commitUtcTime(const DateTime& utcDt, uint32_t nowMs,
     _anchorMs = nowMs;
     _anchorUnix = newUnix;
     _lastKnownUnix = newUnix;
+    _lastHwSyncUptimeMs = getUptimeMs();
+    _lastSwFallbackWarnMs = _lastHwSyncUptimeMs;
+    _hasSwFallbackStart = true;
+}
+
+uint32_t RTClock::swFallbackMinutes() const {
+    if (_found || !gState.rtc_valid || !_hasSwFallbackStart) return 0UL;
+    const uint64_t nowMs = getUptimeMs();
+    return (nowMs > _lastHwSyncUptimeMs)
+        ? (uint32_t)((nowMs - _lastHwSyncUptimeMs) / 60000ULL) : 0UL;
 }
 
 DateTime RTClock::_resolveRamUtc(const SystemTime& st) {
@@ -363,6 +373,15 @@ void RTClock::_pollHotplug(uint32_t nowMs) {
         }
     }
 
+    if (!_found && _hadHardwareRtc && gState.rtc_valid && _hasSwFallbackStart) {
+        const uint64_t upMs = getUptimeMs();
+        if (upMs >= _lastSwFallbackWarnMs && (upMs - _lastSwFallbackWarnMs) >= 86400000ULL) {
+            _lastSwFallbackWarnMs = upMs;
+            LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_SW_FALLBACK_AGE,
+                  (unsigned long)(swFallbackMinutes() / 60UL));
+        }
+    }
+
     // Se continua nao encontrado, mantem relogio por software
     if (!gState.rtc_valid) {
         // Garantir que temos uma data de arranque coerente em RAM
@@ -541,6 +560,9 @@ bool RTClock::set(uint16_t year, uint8_t month,  uint8_t day,
     _anchorMs = millis();
     _anchorUnix = gState.now.unix;
     _lastKnownUnix = gState.now.unix;
+    _lastHwSyncUptimeMs = getUptimeMs();
+    _lastSwFallbackWarnMs = _lastHwSyncUptimeMs;
+    _hasSwFallbackStart = true;
 
     // Reajustar o `suspended_until`
     if (gState.suspended && gState.suspended_until > 0) {
@@ -558,13 +580,13 @@ bool RTClock::set(uint16_t year, uint8_t month,  uint8_t day,
             } else {
                 gState.suspended_until = (uint32_t)newUntil;
             }
-            storage.save();
+            if (gState.setup_done) storage.save();
         } else {
             // Se o relogio anterior era invalido (placeholder de boot), avaliar o prazo contra a nova hora real
             if (gState.now.unix >= gState.suspended_until) {
                 gState.suspended = false;
                 gState.suspended_until = 0;
-                storage.save();
+                if (gState.setup_done) storage.save();
                 LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SUSP_EXP_CLR);
             }
         }
@@ -682,7 +704,13 @@ DateTime RTClock::_readRtc(bool& ok, bool& lostPower) {
         }
     }
 
-    const bool bcdOk = hrOk && validBcd(buf[0] & 0x7FU) && validBcd(buf[1]) &&
+    // Reject DS1307 Clock Halt / DS3231 reserved bit 7 in seconds (0x00),
+    // DS3231 Century bit 7 in month (0x05), and out-of-range day-of-week (0x03) when !lostPower.
+    const bool secBit7Ok = ((buf[0] & 0x80U) == 0);
+    const bool dowOk     = (buf[3] >= 1U && buf[3] <= 7U);
+    const bool centBitOk = ((buf[5] & 0x80U) == 0);
+    const bool bcdOk = hrOk && secBit7Ok && dowOk && centBitOk &&
+                       validBcd(buf[0] & 0x7FU) && validBcd(buf[1]) &&
                        validBcd(buf[4]) && validBcd(buf[5] & 0x7FU) && validBcd(buf[6]);
     if (!bcdOk) {
         if (!lostPower) return DateTime(2000, 1, 1, 0, 0, 0);

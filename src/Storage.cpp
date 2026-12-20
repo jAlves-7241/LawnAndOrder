@@ -554,6 +554,7 @@ bool Storage::_saveInternal(bool isRetry) {
     }
 
     const bool wasErrorLogged = _saveErrorLogged;
+    const uint8_t prevRetryAttempts = _saveRetryAttempts;
     _configSeq = nextSeq;
     _activeSlot = target;
     _savePending = false;
@@ -568,6 +569,16 @@ bool Storage::_saveInternal(bool isRetry) {
         uint8_t mirror = (uint8_t)(1U - target);
         if (prefs.putBytes(slotKeys[mirror], &slot, sizeof(slot)) == sizeof(slot)) {
             _backupSeeded = true;
+        } else {
+            // Primary write succeeded, so keep _savePending=false (do not block sched_tr),
+            // but re-arm _healPending so Storage::update() retries seeding the mirror slot
+            // with exponential backoff instead of leaving a single copy indefinitely.
+            _healPending = true;
+            _lastSaveRetryMs = millis();
+            if (isRetry) {
+                _saveRetryAttempts = (prevRetryAttempts < 255)
+                    ? (uint8_t)(prevRetryAttempts + 1U) : 255;
+            }
         }
     }
 

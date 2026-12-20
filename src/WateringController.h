@@ -26,6 +26,7 @@ public:
     bool startTest(int8_t zone_idx);
     void stop();
     void deenergizeRelays();
+    void checkpointBeforeReboot();
     void flushPendingRecoveryClear();
     void update();
 

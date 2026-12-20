@@ -2,6 +2,10 @@
 #include "AppState.h"
 #include <Arduino.h>
 #include <esp_timer.h>
+#if !defined(UNIT_TEST) && __has_include(<esp_system.h>)
+  #include <esp_system.h>
+#endif
+#include <stdio.h>
 #include <string.h>
 #include "log.h"
 
@@ -110,6 +114,29 @@ const char* i2cDeviceName(uint8_t addr) {
     if (addr == 0x68)                 return TXT_I2C_DEV_RTC;
     if (addr >= 0x50 && addr <= 0x57) return TXT_I2C_DEV_EEPROM;
     return TXT_I2C_DEV_UNKNOWN;
+}
+
+const char* systemResetReasonStr() {
+#if !defined(UNIT_TEST) && __has_include(<esp_system.h>)
+    static char otherBuf[40];
+    esp_reset_reason_t r = esp_reset_reason();
+    switch (r) {
+        case ESP_RST_POWERON:   return TXT_RST_POWERON;
+        case ESP_RST_EXT:       return TXT_RST_EXT;
+        case ESP_RST_SW:        return TXT_RST_SW;
+        case ESP_RST_PANIC:     return TXT_RST_PANIC;
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:       return TXT_RST_WDT;
+        case ESP_RST_DEEPSLEEP: return TXT_RST_DEEPSLEEP;
+        case ESP_RST_BROWNOUT:  return TXT_RST_BROWNOUT;
+        default:
+            snprintf(otherBuf, sizeof(otherBuf), TXT_RST_OTHER, (int)r);
+            return otherBuf;
+    }
+#else
+    return TXT_RST_POWERON;
+#endif
 }
 
 uint8_t daysInMonth(uint16_t year, uint8_t month) {

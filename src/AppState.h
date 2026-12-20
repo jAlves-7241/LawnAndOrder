@@ -149,6 +149,7 @@ void     respaceCustomSlots(ModeSchedule& sched);
 const char* serialModeName(AppMode m);
 const char* serialTriggerName(WaterTrigger t);
 const char* i2cDeviceName(uint8_t addr);
+const char* systemResetReasonStr();
 
 // Exponential backoff (5 s -> 30 s -> 5 min -> 30 min) for NVS write/clear retries.
 inline uint32_t nvsRetryBackoffMs(uint8_t attempts) {

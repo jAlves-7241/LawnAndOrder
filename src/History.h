@@ -48,15 +48,16 @@ private:
     uint16_t _lineCount = 0;   // cached line count - avoids re-reading file on every record()
     uint32_t _lastMountRetryMs = 0;
     uint8_t  _mountRetryAttempts = 0;
-    uint32_t _lastRotFailMs = 0;
+    uint64_t _lastRotFailMs = 0;
     uint8_t  _rotFailAttempts = 0;
     uint32_t _revision = 0;
 
-    enum class RotState { IDLE, COPYING, FINISHING };
+    enum class RotState { IDLE, SCANNING, COPYING, FINISHING };
     RotState _rotState = RotState::IDLE;
 
     File _rotSrc;
     File _rotDst;
+    uint16_t _rotValidScanCount = 0;
     uint16_t _rotDiscard = 0;
     uint16_t _rotSkipped = 0;
     uint16_t _rotCopied = 0;
@@ -103,11 +104,8 @@ private:
     bool        _appendCsvLine(const char* line, uint32_t* outNewSize = nullptr) const;
     bool        _appendPendingLine(const char* line) const;
     static void _scanPendingFile(File& pf, char pendLines[][HIST_CANON_BUF], uint8_t& pendCount,
-                                 char prevValidPend[HIST_CANON_BUF], char lastValidPend[HIST_CANON_BUF],
                                  uint16_t& totalValidPend, bool& outReadErr);
     uint16_t    _resolvePendingSkip(File& pf, char pendLines[][HIST_CANON_BUF], uint8_t pendCount,
-                                    const char prevValidPend[HIST_CANON_BUF],
-                                    const char lastValidPend[HIST_CANON_BUF],
                                     uint16_t totalValidPend, uint8_t keepLastCount,
                                     uint16_t maxSkipCap, bool& outAllPresent,
                                     bool& outReadErr) const;
@@ -122,10 +120,12 @@ private:
     bool        _handlePendingWipeOnBoot();
     bool        _mountLittleFs(bool formatOnFail);
     void        _loadOrRebuildIndex();
+    void        _stepRotationScan();
     void        _stepRotationCopy();
     void        _stepRotationFinish();
     void        _stepExportSend();
     void        _stepExportFooter();
+    void        _processScanLine();
     bool        _processRotLine();
     bool        _emitExportLine();
     uint8_t     _readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines, bool* outReadErr = nullptr) const;

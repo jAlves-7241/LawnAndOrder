@@ -30,31 +30,6 @@ static Display display;
 static Encoder encoder(PIN_CLK, PIN_DT, PIN_SW);
 UI             ui(display, encoder);
 
-#if LOG_LEVEL >= LVL_INFO
-static const char* resetReasonStr() {
-#if __has_include(<esp_system.h>)
-    static char otherBuf[40];
-    esp_reset_reason_t r = esp_reset_reason();
-    switch (r) {
-        case ESP_RST_POWERON:   return TXT_RST_POWERON;
-        case ESP_RST_EXT:       return TXT_RST_EXT;
-        case ESP_RST_SW:        return TXT_RST_SW;
-        case ESP_RST_PANIC:     return TXT_RST_PANIC;
-        case ESP_RST_INT_WDT:
-        case ESP_RST_TASK_WDT:
-        case ESP_RST_WDT:       return TXT_RST_WDT;
-        case ESP_RST_DEEPSLEEP: return TXT_RST_DEEPSLEEP;
-        case ESP_RST_BROWNOUT:  return TXT_RST_BROWNOUT;
-        default:
-            snprintf(otherBuf, sizeof(otherBuf), TXT_RST_OTHER, (int)r);
-            return otherBuf;
-    }
-#else
-    return TXT_RST_POWERON;
-#endif
-}
-#endif
-
 #if LOG_LEVEL >= LVL_ERROR
 static void espErrDesc(esp_err_t err, char* buf, size_t len) {
     switch (err) {
@@ -123,7 +98,7 @@ void setup() {
     Serial.begin(115200);
     Serial.println();
     LOG_I(TXT_LOG_TAG_SYS, TXT_LOG_SYS_BOOT,
-          FW_VERSION, FW_BUILD_DATE, resetReasonStr());
+          FW_VERSION, FW_BUILD_DATE, systemResetReasonStr());
 
     // Inicializar o Watchdog com timeout parametrizado e reset automatico (ESP-IDF 5 / Arduino Core 3.x)
     esp_task_wdt_config_t wdt_config = {

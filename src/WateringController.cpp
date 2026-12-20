@@ -439,6 +439,23 @@ void WateringController::deenergizeRelays() {
     _deactivateAll();
 }
 
+void WateringController::checkpointBeforeReboot() {
+    if (_phase != Phase::WATERING || _runTrigger == WaterTrigger::TEST || !_cycleStartValid) {
+        return;
+    }
+    const uint32_t effectiveDurationMs = _effectiveZoneDurationMs();
+    const uint32_t elapsed = millis() - _zoneStartMs;
+    const uint32_t totalZoneMin = effectiveDurationMs / 60000UL;
+    const uint32_t elapsedMin = elapsed / 60000UL;
+    if (elapsed < effectiveDurationMs && totalZoneMin > elapsedMin && elapsedMin > _checkpointedMin) {
+        _checkpointedMin = (uint8_t)elapsedMin;
+        if (_queuePos < _queueLen) {
+            _queue[_queuePos].duration_ms = (totalZoneMin - elapsedMin) * 60000UL;
+        }
+        _saveRecoveryState(true);
+    }
+}
+
 void WateringController::flushPendingRecoveryClear() {
     if (_recoveryClearPending && !_activeOwnsRecovery()) {
         _clearRecoveryState(true);

@@ -61,6 +61,8 @@ public:
     bool isPresent() const { return _found; }
     // True if RTC power loss (OSF) was detected; clears on set() or clean recovery/boot.
     bool isBatteryLow() const { return _batteryLow; }
+    // Minutes elapsed in software-clock fallback while hardware RTC is absent (0 when synced/invalid).
+    uint32_t swFallbackMinutes() const;
     uint32_t revision() const { return _revision; }
     uint32_t manualRevision() const { return _manualRevision; }
 
@@ -76,12 +78,15 @@ private:
     bool     _batRecoveryWarned = false;
     bool     _inErrorCallback = false;
     bool     _errorDeferred = false;
+    bool     _hasSwFallbackStart = false;
     uint32_t _lastReadMs;
     uint8_t  _consecErrors;
     uint8_t  _hotplugMisses = 0;
     uint32_t _anchorMs;
     uint32_t _anchorUnix;
     uint32_t _lastKnownUnix;
+    uint64_t _lastHwSyncUptimeMs = 0;
+    uint64_t _lastSwFallbackWarnMs = 0;
     uint32_t _revision = 0;
     uint32_t _manualRevision = 0;
     ErrorCallback _errorCb;

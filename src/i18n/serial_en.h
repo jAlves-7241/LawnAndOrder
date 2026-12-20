@@ -60,6 +60,8 @@
 #define TXT_TERM_STAT_WATER_PROG "Watering Zone %d - Progress: %d%%\r\n"
 #define TXT_TERM_STAT_FW "  Firmware:    %s (built %s)\r\n"
 #define TXT_TERM_STAT_UPTIME "  Uptime:      %lud %02lu:%02lu:%02lu\r\n"
+#define TXT_TERM_STAT_RESET "  Last Reset:  %s\r\n"
+#define TXT_TERM_STAT_MEM "  Memory:      Heap %lu B (min %lu B), Stack min %lu B\r\n"
 #define TXT_TERM_STAT_DST "  Auto DST:    %s\r\n"
 #define TXT_TERM_STAT_SCHED_DAILY "  Schedule:    %s (Daily)\r\n"
 #define TXT_TERM_STAT_SCHED_EVERY "  Schedule:    %s (every %u days)\r\n"
@@ -133,6 +135,7 @@
   "  Local Time:  %04d-%02d-%02d %02d:%02d:%02d (controller memory only)\r\n"
 #define TXT_TERM_STAT_RTC_OK "  Hardware Clock: Connected & Valid"
 #define TXT_TERM_STAT_RTC_SW "  Hardware Clock: Disconnected (using controller memory)"
+#define TXT_TERM_STAT_RTC_SW_AGE "  Clock Fallback: Running on internal crystal (%luh %lum)\r\n"
 #define TXT_TERM_STAT_RTC_ERR "  Hardware Clock: Disconnected or needs setting"
 #define TXT_TERM_STAT_RTC_BAT "  RTC Battery:    WARNING - Power loss detected (check/replace battery)"
 #define TXT_TERM_STAT_MODE "  Active Mode: %s\r\n"
@@ -202,6 +205,8 @@
 #define TXT_TERM_I2C_DONE "Scan complete: %d device(s) found\r\n"
 #define TXT_TERM_ERR_I2C_ACTIVE                                                \
   "Error: Cannot run i2c_scan while watering is active. Stop watering first."
+#define TXT_TERM_ERR_TIME_ACTIVE                                               \
+  "Error: Cannot change time while watering is active. Stop watering first."
 
 // Modes for Terminal Status & Logs
 #define TXT_TERM_MODE_INTENSE "Intense"
@@ -310,6 +315,8 @@
 #define TXT_LOG_RTC_TIME_SET "Clock set to %04d-%02d-%02d %02d:%02d:%02d (saved to clock)"
 #define TXT_LOG_RTC_TIME_SET_SW "Clock set to %04d-%02d-%02d %02d:%02d:%02d (memory only, clock unavailable)"
 #define TXT_LOG_RTC_INVALID_SET "Invalid clock time rejected (%04u-%02u-%02u %02u:%02u:%02u)"
+#define TXT_LOG_RTC_SET_ACTIVE "Clock change rejected while watering is active"
+#define TXT_LOG_RTC_SW_FALLBACK_AGE "Hardware clock still missing - running on internal clock for %lu h"
 #define TXT_LOG_SUSP_CLR_TIME_SET "Pause cleared because new time is past pause end date"
 #define TXT_LOG_SCHED_SUSP_EXP "Pause ended - automatic watering resumed"
 #define TXT_LOG_SCHED_DUP_BLOCK "Skipped already-completed %02d:%02d run"

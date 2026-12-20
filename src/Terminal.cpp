@@ -690,6 +690,11 @@ void Terminal::_printStatusClock() const {
                       gState.now.year, gState.now.month, gState.now.day,
                       gState.now.hour, gState.now.min, gState.now.sec);
         Serial.println(TXT_TERM_STAT_RTC_SW);
+        uint32_t swMin = rtclock.swFallbackMinutes();
+        if (swMin > 0) {
+            Serial.printf(TXT_TERM_STAT_RTC_SW_AGE,
+                          (unsigned long)(swMin / 60UL), (unsigned long)(swMin % 60UL));
+        }
     } else {
         Serial.printf(TXT_TERM_STAT_LOCAL_SW,
                       gState.now.year, gState.now.month, gState.now.day,
@@ -844,7 +849,7 @@ void Terminal::_printStatusWatering() const {
 void Terminal::_cmdStatus(char* /*args*/) {
     Serial.println(TXT_SYS_STATUS_HDR);
 
-    // 0. Firmware & Uptime
+    // 0. Firmware, Uptime, Reset Reason & Memory Telemetry
     Serial.printf(TXT_TERM_STAT_FW, FW_VERSION, FW_BUILD_DATE);
     uint64_t upSec = getUptimeSeconds();
     unsigned long upDays = (unsigned long)(upSec / 86400ULL);
@@ -852,6 +857,13 @@ void Terminal::_cmdStatus(char* /*args*/) {
     unsigned long upMins = (unsigned long)((upSec % 3600ULL) / 60ULL);
     unsigned long upSecs = (unsigned long)(upSec % 60ULL);
     Serial.printf(TXT_TERM_STAT_UPTIME, upDays, upHrs, upMins, upSecs);
+    Serial.printf(TXT_TERM_STAT_RESET, systemResetReasonStr());
+#if !defined(UNIT_TEST)
+    Serial.printf(TXT_TERM_STAT_MEM,
+                  (unsigned long)ESP.getFreeHeap(),
+                  (unsigned long)ESP.getMinFreeHeap(),
+                  (unsigned long)(uxTaskGetStackHighWaterMark(NULL) * sizeof(StackType_t)));
+#endif
 
     _printStatusClock();
     _printStatusSchedule();
@@ -865,6 +877,12 @@ void Terminal::_cmdStatus(char* /*args*/) {
 void Terminal::_cmdSetTime(char *args) {
     if (!args || *args == '\0') {
         Serial.println(TXT_TERM_ERR_SET_TIME_ARGS);
+        return;
+    }
+
+    if (gState.watering.active || wateringCtrl.isActive()) {
+        LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_SET_ACTIVE);
+        Serial.println(TXT_TERM_ERR_TIME_ACTIVE);
         return;
     }
 
@@ -1028,13 +1046,13 @@ void Terminal::_cmdClearHistory(char* args) {
 }
 
 void Terminal::_cmdReboot(char* /*args*/) {
-    const bool willResume = wateringCtrl.willResumeAfterReboot();
     LOG_I(TXT_LOG_TAG_TERM, TXT_LOG_TERM_REBOOT);
     wateringCtrl.deenergizeRelays();
+    wateringCtrl.checkpointBeforeReboot();
+    const bool willResume = wateringCtrl.willResumeAfterReboot();
     wateringCtrl.flushPendingRecoveryClear();
     history.flushDeferredBeforeReboot();
     if (!ui.inSetup()) {
-        ui.goIdle();
         if (storage.hasPendingSave()) {
             if (!storage.isReady()) storage.tryReopen();
             storage.save();

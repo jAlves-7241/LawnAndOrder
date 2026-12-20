@@ -64,6 +64,8 @@
 #define TXT_TERM_STAT_WATER_PROG "A regar Zona %d - Progresso: %d%%\r\n"
 #define TXT_TERM_STAT_FW "  Firmware:    %s (compilado %s)\r\n"
 #define TXT_TERM_STAT_UPTIME "  Ligado ha:   %lud %02lu:%02lu:%02lu\r\n"
+#define TXT_TERM_STAT_RESET "  Ultimo Arranque: %s\r\n"
+#define TXT_TERM_STAT_MEM "  Memoria:     Heap %lu B (min %lu B), Stack min %lu B\r\n"
 #define TXT_TERM_STAT_DST "  Hora Verao:  %s\r\n"
 #define TXT_TERM_STAT_SCHED_DAILY "  Horarios:    %s (Diaria)\r\n"
 #define TXT_TERM_STAT_SCHED_EVERY "  Horarios:    %s (a cada %u dias)\r\n"
@@ -142,6 +144,7 @@
   "  Hora Local:  %04d-%02d-%02d %02d:%02d:%02d (apenas na memoria do controlador)\r\n"
 #define TXT_TERM_STAT_RTC_OK "  Relogio de Hardware: Ligado e Valido"
 #define TXT_TERM_STAT_RTC_SW "  Relogio de Hardware: Desligado (a usar memoria do controlador)"
+#define TXT_TERM_STAT_RTC_SW_AGE "  Relogio Interno:     Em uso continuo ha %luh %lum\r\n"
 #define TXT_TERM_STAT_RTC_ERR "  Relogio de Hardware: Desligado ou por acertar"
 #define TXT_TERM_STAT_RTC_BAT "  Pilha do RTC:        AVISO - Falha detetada (verifique ou substitua a pilha)"
 #define TXT_TERM_STAT_MODE "  Modo Ativo:  %s\r\n"
@@ -213,6 +216,8 @@
 #define TXT_TERM_I2C_DONE "Analise concluida: %d dispositivo(s) encontrado(s)\r\n"
 #define TXT_TERM_ERR_I2C_ACTIVE                                                \
   "Erro: Nao e possivel executar i2c_scan enquanto a rega esta ativa. Pare a rega primeiro."
+#define TXT_TERM_ERR_TIME_ACTIVE                                               \
+  "Erro: Nao e possivel alterar a hora enquanto a rega esta ativa. Pare a rega primeiro."
 
 // Modos para o Status do Terminal e Logs
 #define TXT_TERM_MODE_INTENSE "Intenso"
@@ -359,6 +364,8 @@
   "Hora definida para %04d-%02d-%02d %02d:%02d:%02d (apenas memoria, relogio indisponivel)"
 #define TXT_LOG_RTC_INVALID_SET                                                \
   "Hora invalida rejeitada (%04u-%02u-%02u %02u:%02u:%02u)"
+#define TXT_LOG_RTC_SET_ACTIVE "Acerto de hora rejeitado com rega ativa"
+#define TXT_LOG_RTC_SW_FALLBACK_AGE "Relogio externo continua ausente - a usar relogio interno ha %lu h"
 #define TXT_LOG_SUSP_CLR_TIME_SET                                              \
   "Pausa limpa porque a nova hora ultrapassa a data de fim"
 #define TXT_LOG_SCHED_SUSP_EXP "Pausa terminou - rega automatica reativada"

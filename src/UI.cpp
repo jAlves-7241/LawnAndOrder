@@ -167,8 +167,8 @@ void UI::update() {
         if (_postWaterRecoverPending &&
             (millis() - _wateringEndedMs) >= POST_WATERING_LCD_RECOVER_MS) {
             _postWaterRecoverPending = false;
-            if (_d.isDisplayOn() && !_d.hasBusFault()) {
-                _d.recover(true);
+            if (!_d.hasBusFault()) {
+                _d.recover(true, _d.isDisplayOn());
                 if (!_d.hasBusFault()) {
                     LOG_D(TXT_LOG_TAG_LCD, TXT_LOG_LCD_EMI_RECOVER);
                 }
@@ -665,6 +665,10 @@ void UI::dispatchAction(const MenuAction& action) {
         _actDurPick((DurContext)action.param);
         return;
     case ActionKind::DATE_EDIT_RTC:
+        if (!_inSetup && (gState.watering.active || wateringCtrl.isActive())) {
+            showWateringActiveInfo(MenuID::DEF);
+            return;
+        }
         if (!_inSetup && !rtclock.isPresent() && !rtclock.probe()) {
             LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_NOT_FOUND);
             _screenInfo.setup(TXT_ERR_NO_RTC, TXT_MODULE_NOT, TXT_FOUND, "", MenuID::DEF);
@@ -684,6 +688,10 @@ void UI::dispatchAction(const MenuAction& action) {
         }
         return;
     case ActionKind::TOGGLE_DST:
+        if (gState.watering.active || wateringCtrl.isActive()) {
+            showWateringActiveInfo(MenuID::DEF_AVANCADO);
+            return;
+        }
         gState.auto_dst = !gState.auto_dst;
         LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_DST_TOGGLED,
               gState.auto_dst ? TXT_SER_ENABLED : TXT_SER_DISABLED);

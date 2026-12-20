@@ -391,6 +391,10 @@ void ScreenTimeEdit::handleRotation(UI& ui, int8_t dir) {
 }
 
 void ScreenTimeEdit::_applyRtcTime(UI& ui) {
+    if (!ui.inSetup() && (gState.watering.active || wateringCtrl.isActive())) {
+        ui.showWateringActiveInfo(MenuID::DEF);
+        return;
+    }
     if (!rtclock.isPresent() && !rtclock.probe()) {
         LOG_W(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_NOT_FOUND);
         if (ui.inSetup()) {
