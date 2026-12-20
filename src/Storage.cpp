@@ -1052,6 +1052,11 @@ bool Storage::saveRecoveryState(const RecoveryState& rs, bool quietError) {
     if (prefs.getBytes(KEY_RECV, &current, sizeof(current)) != sizeof(current) ||
         memcmp(&copy, &current, sizeof(copy)) != 0) {
         if (prefs.putBytes(KEY_RECV, &copy, sizeof(copy)) != sizeof(copy)) {
+            // On full/fragmented NVS, overwriting KEY_RECV can fail while in-place key
+            // erasure still succeeds and prevents stale active recovery across reboot.
+            if (!copy.active && prefs.isKey(KEY_RECV) && prefs.remove(KEY_RECV)) {
+                return true;
+            }
             if (!quietError) {
                 LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_RECV);
             }
@@ -1227,7 +1232,14 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
     bool zoneEn[NUM_ZONES];
     for (int i = 0; i < NUM_ZONES; i++) {
         zoneEn[i] = !!blob.zones[i].enabled;
-        zoneDur[i] = (blob.zones[i].duration_min <= ZONE_MAX_DUR_MIN) ? blob.zones[i].duration_min : 8;
+        if (blob.zones[i].duration_min <= ZONE_MAX_DUR_MIN) {
+            zoneDur[i] = blob.zones[i].duration_min;
+        } else {
+            LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_ZONE_DUR_INV,
+                  i + 1, (unsigned)blob.zones[i].duration_min, (unsigned)ZONE_MAX_DUR_MIN);
+            zoneDur[i] = 0;
+            zoneEn[i] = false;
+        }
         if (zoneDur[i] == 0) zoneEn[i] = false;
     }
     const uint16_t minSpacing = computeMinCustomSpacing(zoneDur, zoneEn);

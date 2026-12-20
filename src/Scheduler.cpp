@@ -165,7 +165,8 @@ void Scheduler::_forEachRecentSlot(const ModeSchedule& sched, uint32_t currentDa
     }
 }
 
-void Scheduler::markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUntil) {
+void Scheduler::markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUntil,
+                                         bool blockDstPass2) {
     if (!gState.rtc_valid || suspendedUntil == 0 ||
         nowUnix < UNIX_MIN_VALID || nowUnix > UNIX_MAX_VALID) {
         return;
@@ -193,13 +194,21 @@ void Scheduler::markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUnt
             uint32_t pass2Utc = 0;
             if (_isDstFallbackPass1(effSlotUtc, candDate, sl.hour, sl.minute, &pass2Utc)) {
                 if ((uint64_t)pass2Utc + 59ULL >= (uint64_t)suspendedUntil) {
-                    if (_suppressedCatchUpUtc[i] != effSlotUtc) {
-                        _suppressedCatchUpUtc[i] = effSlotUtc;
-                        changed = true;
+                    if (blockDstPass2) {
+                        // Stamp Pass 1 into _lastTriggerUnix[i] so the 2 h _isSlotDup window
+                        // also blocks DST Pass 2 after an exhausted/failed recovery abort.
+                        if (_suppressedCatchUpUtc[i] != 0) {
+                            _suppressedCatchUpUtc[i] = 0;
+                            changed = true;
+                        }
+                    } else {
+                        if (_suppressedCatchUpUtc[i] != effSlotUtc) {
+                            _suppressedCatchUpUtc[i] = effSlotUtc;
+                            changed = true;
+                        }
+                        return;
                     }
-                    return;
-                }
-                if (nowUnix >= pass2Utc && (nowUnix - pass2Utc) <= lookback) {
+                } else if (nowUnix >= pass2Utc && (nowUnix - pass2Utc) <= lookback) {
                     stampUtc = pass2Utc;
                 }
             }
@@ -355,12 +364,15 @@ bool Scheduler::_checkMinuteSlotTrigger(const SystemTime& t, const ModeSchedule&
         }
         const uint32_t prevTrig = _lastTriggerUnix[i];
         const ScheduleSlot prevSlot = _lastTriggerSlot[i];
+        const uint32_t prevSup = _suppressedCatchUpUtc[i];
         _lastTriggerUnix[i] = t.unix;
         _lastTriggerSlot[i] = sched.slots[i];
+        _suppressedCatchUpUtc[i] = 0;
         storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
         if (!wateringCtrl.startGeneral(WaterTrigger::AUTO)) {
             _lastTriggerUnix[i] = prevTrig;
             _lastTriggerSlot[i] = prevSlot;
+            _suppressedCatchUpUtc[i] = prevSup;
             storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
             return false;
         }
@@ -611,7 +623,9 @@ bool Scheduler::_tryCatchUp(const SystemTime& t, bool allowExactSecond) {
     // EU DST fall-back Pass 1, bestIdx does not collide with its own Pass-2 repeat.
     const uint32_t prevTrigger = _lastTriggerUnix[bestIdx];
     const ScheduleSlot prevSlot = _lastTriggerSlot[bestIdx];
+    const uint32_t prevSup = _suppressedCatchUpUtc[bestIdx];
     _lastTriggerUnix[bestIdx] = t.unix;
+    _suppressedCatchUpUtc[bestIdx] = 0;
     if ((uint8_t)gState.mode < (uint8_t)AppMode::_COUNT) {
         const ModeSchedule& curSched = MODE_SCHEDULES[(uint8_t)gState.mode];
         if (bestIdx < curSched.slot_count) _lastTriggerSlot[bestIdx] = curSched.slots[bestIdx];
@@ -621,6 +635,7 @@ bool Scheduler::_tryCatchUp(const SystemTime& t, bool allowExactSecond) {
         (uint64_t)t.unix + (uint64_t)cycleSec >= (uint64_t)nextCycleUnix) {
         _lastTriggerUnix[bestIdx] = prevTrigger;
         _lastTriggerSlot[bestIdx] = prevSlot;
+        _suppressedCatchUpUtc[bestIdx] = prevSup;
         return false;
     }
 
@@ -630,6 +645,7 @@ bool Scheduler::_tryCatchUp(const SystemTime& t, bool allowExactSecond) {
     if (!wateringCtrl.startGeneral(WaterTrigger::AUTO)) {
         _lastTriggerUnix[bestIdx] = prevTrigger;
         _lastTriggerSlot[bestIdx] = prevSlot;
+        _suppressedCatchUpUtc[bestIdx] = prevSup;
         storage.saveLastTriggers(_lastTriggerUnix, MAX_SLOTS_PER_MODE, _suppressedCatchUpUtc);
         return false;
     }

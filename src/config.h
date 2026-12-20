@@ -45,8 +45,9 @@
 // ── Relay pins (active-LOW - relay board pulls IN to GND to close) ───────────
 // Adjust to your wiring. GPIO 26, 27, 18, 19 are High-Z at hardware reset with
 // no internal pull-downs, no strapping function, no ROM-boot PWM bursts, and full
-// WROOM/WROVER (PSRAM) compatibility — safe for active-LOW relay modules without
-// requiring external pull-up resistors.
+// WROOM/WROVER (PSRAM) compatibility. For noisy/outdoor relay installations, still
+// fit external 10 kOhm pull-ups to the logic rail and flyback/RC-snubber/MOV suppression
+// across inductive valve coils.
 #ifndef PIN_RELAY_1
 #define PIN_RELAY_1 26
 #endif

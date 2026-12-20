@@ -44,8 +44,12 @@ struct ScopedWdtPause {
     }
     ~ScopedWdtPause() {
         if (paused) {
-            esp_task_wdt_add(NULL);
-            esp_task_wdt_reset();
+            if (esp_task_wdt_add(NULL) != 0) {
+                setWdtHealthy(false);
+                LOG_E(TXT_LOG_TAG_SYS, TXT_LOG_WDT_RESUME_FAIL);
+            } else {
+                esp_task_wdt_reset();
+            }
         }
     }
 };
@@ -957,41 +961,46 @@ uint8_t History::_readTailLines(char out[][HIST_CANON_BUF], uint8_t maxLines, bo
     }
 
     const uint32_t tailWindow = (uint32_t)maxLines * LINE_BUF + 128U;
-    if (fsize > tailWindow) {
-        if (!f.seek(fsize - tailWindow, SeekSet)) {
-            f.close();
-            if (outReadErr) *outReadErr = true;
-            return 0;
-        }
-        while (f.available()) {
-            int c = f.read();
-            if (c < 0) {
-                f.close();
-                if (outReadErr) *outReadErr = true;
-                return 0;
+    auto scanFrom = [&](bool tailOnly, uint8_t& outCount) -> bool {
+        outCount = 0;
+        if (tailOnly && fsize > tailWindow) {
+            if (!f.seek(fsize - tailWindow, SeekSet)) return false;
+            while (f.available()) {
+                int c = f.read();
+                if (c < 0) return false;
+                if (c == '\n') break;
             }
-            if (c == '\n') break;
-        }
-    }
-
-    uint8_t count = 0;
-    bool readErr = false;
-    _forEachTrimmedLine(f, [&](char* p) {
-        HistoryEntry tmp = {};
-        if (!_lineToEntry(p, tmp)) return;
-        char canon[HIST_CANON_BUF];
-        _entryToLine(tmp, canon, sizeof(canon));
-        if (count < maxLines) {
-            strlcpy(out[count++], canon, HIST_CANON_BUF);
         } else {
-            for (uint8_t i = 0; i + 1 < maxLines; i++) {
-                memcpy(out[i], out[i + 1], HIST_CANON_BUF);
-            }
-            strlcpy(out[maxLines - 1], canon, HIST_CANON_BUF);
+            if (!f.seek(0, SeekSet)) return false;
         }
-    }, &readErr);
+
+        bool readErr = false;
+        _forEachTrimmedLine(f, [&](char* p) {
+            HistoryEntry tmp = {};
+            if (!_lineToEntry(p, tmp)) return;
+            char canon[HIST_CANON_BUF];
+            _entryToLine(tmp, canon, sizeof(canon));
+            if (outCount < maxLines) {
+                strlcpy(out[outCount++], canon, HIST_CANON_BUF);
+            } else {
+                for (uint8_t i = 0; i + 1 < maxLines; i++) {
+                    memcpy(out[i], out[i + 1], HIST_CANON_BUF);
+                }
+                strlcpy(out[maxLines - 1], canon, HIST_CANON_BUF);
+            }
+        }, &readErr);
+        return !readErr;
+    };
+
+    const bool useTail = (fsize > tailWindow);
+    uint8_t count = 0;
+    bool ok = scanFrom(useTail, count);
+    if (ok && useTail && count < maxLines) {
+        // Fallback: tail window held corrupt/overlong lines — rescan full file
+        ok = scanFrom(false, count);
+    }
     f.close();
-    if (readErr) {
+    if (!ok) {
         if (outReadErr) *outReadErr = true;
         return 0;
     }
@@ -1241,6 +1250,10 @@ bool History::_rotateAndAppend(const char* newLine) {
             LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_OPEN_FAIL);
             return true;
         }
+        if (_appendPendingLine(newLine)) {
+            LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_OPEN_FAIL);
+            return false;
+        }
         LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
         return false;
     };
@@ -1295,6 +1308,8 @@ void History::flushDeferredBeforeReboot() {
         if (!_rotPendingInFile && _rotPendingLine[0] != '\0') {
             if (_appendPendingLine(_rotPendingLine)) {
                 _rotPendingInFile = true;
+            } else {
+                LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
             }
         }
         _rotState = RotState::IDLE;
@@ -1319,7 +1334,9 @@ void History::flushDeferredBeforeReboot() {
         if (!_isValidCachedEntry(e)) continue;
         char line[LINE_BUF];
         _entryToLine(e, line, sizeof(line));
-        _appendPendingLine(line);
+        if (!_appendPendingLine(line)) {
+            LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+        }
     }
     if (_exportState != ExportState::IDLE || _exportFile) {
         _resetExportState();

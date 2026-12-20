@@ -106,17 +106,19 @@ void setup() {
         .idle_core_mask = (1 << 0), // Watch Core 0 idle (Arduino-ESP32 default); Core 1 loopTask is watched via esp_task_wdt_add(NULL)
         .trigger_panic = true
     };
-#if LOG_LEVEL >= LVL_ERROR
     esp_err_t wdt_err = esp_task_wdt_init(&wdt_config);
     if (wdt_err == ESP_ERR_INVALID_STATE) {
         // No Arduino Core 3.x (ESP-IDF 5), o TWDT ja vem pre-inicializado pelo core.
         // Reconfigurar para aplicar o timeout customizado de 8s.
         wdt_err = esp_task_wdt_reconfigure(&wdt_config);
     }
-    if (wdt_err != ESP_OK) {
+    bool wdtOk = (wdt_err == ESP_OK);
+    if (!wdtOk) {
+#if LOG_LEVEL >= LVL_ERROR
         char errBuf[40];
         espErrDesc(wdt_err, errBuf, sizeof(errBuf));
         LOG_E(TXT_LOG_TAG_SYS, TXT_LOG_WDT_INIT_FAIL, errBuf);
+#endif
     }
 
     wdt_err = esp_task_wdt_status(NULL);
@@ -124,18 +126,14 @@ void setup() {
         wdt_err = esp_task_wdt_add(NULL); // Adiciona a thread principal do loop()
     }
     if (wdt_err != ESP_OK) {
+        wdtOk = false;
+#if LOG_LEVEL >= LVL_ERROR
         char errBuf[40];
         espErrDesc(wdt_err, errBuf, sizeof(errBuf));
         LOG_E(TXT_LOG_TAG_SYS, TXT_LOG_WDT_ADD_FAIL, errBuf);
-    }
-#else
-    if (esp_task_wdt_init(&wdt_config) == ESP_ERR_INVALID_STATE) {
-        esp_task_wdt_reconfigure(&wdt_config);
-    }
-    if (esp_task_wdt_status(NULL) == ESP_ERR_NOT_FOUND) {
-        esp_task_wdt_add(NULL); // Adiciona a thread principal do loop()
-    }
 #endif
+    }
+    setWdtHealthy(wdtOk);
 
     bootSystem({
         display,

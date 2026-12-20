@@ -33,6 +33,41 @@ static_assert(SCHED_CUSTOM_INTERVAL >= 1 && SCHED_CUSTOM_INTERVAL <= CUSTOM_INTE
               "SCHED_CUSTOM_INTERVAL must be within 1..CUSTOM_INTERVAL_MAX_DAYS days");
 static_assert(TIMEZONE_OFFSET >= -12 && TIMEZONE_OFFSET <= 14,
               "TIMEZONE_OFFSET must be within -12..+14 hours");
+static_assert(WDT_TIMEOUT_S >= 1 && WDT_TIMEOUT_S <= 60,
+              "WDT_TIMEOUT_S must be within 1..60 seconds");
+static_assert(RELAY_DEADTIME_MS > 0,
+              "RELAY_DEADTIME_MS must be > 0 ms");
+static_assert(ZONE_WAIT_DELAY_MS >= RELAY_DEADTIME_MS,
+              "ZONE_WAIT_DELAY_MS must be >= RELAY_DEADTIME_MS");
+static_assert(BACKLIGHT_TIMEOUT_MIN_MS <= BACKLIGHT_TIMEOUT_DEFAULT_MS &&
+              BACKLIGHT_TIMEOUT_DEFAULT_MS <= BACKLIGHT_TIMEOUT_MAX_MS &&
+              BACKLIGHT_TIMEOUT_MAX_MS < BACKLIGHT_TIMEOUT_NEVER,
+              "Backlight timeout bounds must be ordered below BACKLIGHT_TIMEOUT_NEVER");
+
+static constexpr bool _isValidEsp32IoPin(int pin) {
+    // Require output + internal pull-up capable GPIOs (0..33), excluding SPI flash pins (6..11).
+    return (pin >= 0 && pin < 34) && !(pin >= 6 && pin <= 11);
+}
+static constexpr bool _allPinsDistinct(const int* pins, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        for (size_t j = i + 1; j < n; j++) {
+            if (pins[i] == pins[j]) return false;
+        }
+    }
+    return true;
+}
+static constexpr int kConfiguredPins[] = {
+    PIN_RELAY_1, PIN_RELAY_2, PIN_RELAY_3, PIN_RELAY_4,
+    PIN_SDA, PIN_SCL, PIN_CLK, PIN_DT, PIN_SW
+};
+static_assert(_isValidEsp32IoPin(PIN_RELAY_1) && _isValidEsp32IoPin(PIN_RELAY_2) &&
+              _isValidEsp32IoPin(PIN_RELAY_3) && _isValidEsp32IoPin(PIN_RELAY_4) &&
+              _isValidEsp32IoPin(PIN_SDA) && _isValidEsp32IoPin(PIN_SCL) &&
+              _isValidEsp32IoPin(PIN_CLK) && _isValidEsp32IoPin(PIN_DT) &&
+              _isValidEsp32IoPin(PIN_SW),
+              "Configured GPIO pins must be valid ESP32 I/O pins with pull-up support (0..33, excluding 6..11)");
+static_assert(_allPinsDistinct(kConfiguredPins, sizeof(kConfiguredPins) / sizeof(kConfiguredPins[0])),
+              "Configured GPIO pins (relays, I2C, encoder) must be pairwise distinct");
 
 AppState gState;
 
@@ -292,7 +327,8 @@ uint64_t getUptimeSeconds() {
 }
 
 static uint32_t sTotalI2cRecoveries = 0;
-static bool     sI2cBusReady = true;
+static bool     sI2cBusReady = false;
+static bool     sWdtHealthy = true;
 
 uint32_t getI2cRecoveryCount() { return sTotalI2cRecoveries; }
 void     recordI2cRecovery()   { if (sTotalI2cRecoveries < 0xFFFFFFFFUL) sTotalI2cRecoveries++; }
@@ -300,3 +336,6 @@ void     resetI2cRecoveryCount() { sTotalI2cRecoveries = 0; }
 
 bool     isI2cBusReady()           { return sI2cBusReady; }
 void     setI2cBusReady(bool ready) { sI2cBusReady = ready; }
+
+bool     isWdtHealthy()            { return sWdtHealthy; }
+void     setWdtHealthy(bool healthy) { sWdtHealthy = healthy; }

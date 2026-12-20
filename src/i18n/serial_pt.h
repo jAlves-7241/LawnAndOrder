@@ -74,6 +74,7 @@
 #define TXT_TERM_STAT_HIST_ERR "  Historico:   AVISO - Armazenamento indisponivel"
 #define TXT_TERM_STAT_NVS_PEND "  Definicoes:  AVISO - Alteracoes por guardar (a tentar)"
 #define TXT_TERM_STAT_LCD_ERR "  Ecra LCD:    AVISO - Falha de comunicacao detetada"
+#define TXT_TERM_STAT_WDT_ERR "  Watchdog:    AVISO - Protecao contra bloqueios inativa"
 #define TXT_TERM_STAT_I2C_REC "  Reinicios I2C: %lu\r\n"
 #define TXT_TERM_STAT_WATER_DET "A regar Zona %d (%s) [%s %u/%u] - %u%% (faltam %02u:%02u)\r\n"
 #define TXT_TERM_STAT_WAIT_DET "A aguardar entre zonas (proxima: Zona %d - %s, %u/%u, %us)\r\n"
@@ -327,6 +328,8 @@
   "Falha ao iniciar protecao contra bloqueios (%s)"
 #define TXT_LOG_WDT_ADD_FAIL                                                   \
   "Falha ao ligar ciclo principal a protecao (%s)"
+#define TXT_LOG_WDT_RESUME_FAIL                                                \
+  "Falha ao religar ciclo principal a protecao apos formatacao"
 #define TXT_LOG_SUSP_EXP_CLR "Pausa guardada ja expirou - limpa"
 #define TXT_LOG_SUSP_KEPT_NO_CLK                                               \
   "Rega continua em pausa ate a hora ser valida"
@@ -436,6 +439,8 @@
 #define TXT_LOG_NVS_IMP_INV_MODE "Definicoes rejeitadas: modo invalido (%u)"
 #define TXT_LOG_NVS_IMP_INV_FIELD                                              \
   "Importacao rejeitada: valor invalido em %s"
+#define TXT_LOG_NVS_ZONE_DUR_INV                                               \
+  "Duracao guardada da zona %d (%u min) excede limite (%u min) - zona desativada"
 #define TXT_IMP_FLD_BACKLIGHT "tempo de luz do ecra"
 #define TXT_IMP_FLD_SUSP_END "data de fim da suspensao"
 #define TXT_IMP_FLD_REF_DAY "data de referencia do intervalo"

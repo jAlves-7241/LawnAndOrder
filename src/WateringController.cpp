@@ -203,7 +203,7 @@ void WateringController::_tryRecoverInterruptedCycle() {
         LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_MAX_RETRY, (unsigned)rs.retry_count);
         if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
             gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
-            scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL);
+            scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL, true);
         }
         _recordPartialRecovery(rs);
         _clearRecoveryState();
@@ -259,8 +259,14 @@ void WateringController::_tryRecoverInterruptedCycle() {
             LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_NVS);
             if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
                 gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
-                scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL);
+                scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL, true);
             }
+        } else if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
+                   gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
+            // If an interrupted AUTO cycle is expired (e.g. DST fall-back Pass 1 colliding
+            // with Pass 2's 2 h safety gap when KEY_SCHED_TR is empty), suppress Pass 1/Pass 2
+            // so the same wall-clock slot cannot double-water an hour later.
+            scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL, true);
         }
     }
     // Se chegou aqui, nao e valido retomar: preservar minutos ja regados no historico e limpar NVS

@@ -173,3 +173,7 @@ void     resetI2cRecoveryCount();
 // deadlocks a subsequent Wire.end()).
 bool     isI2cBusReady();
 void     setI2cBusReady(bool ready);
+
+// Tracks whether the Task Watchdog Timer (TWDT) is initialized and watching loopTask.
+bool     isWdtHealthy();
+void     setWdtHealthy(bool healthy);

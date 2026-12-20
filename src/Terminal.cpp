@@ -776,6 +776,9 @@ void Terminal::_printStatusHealth() const {
     if (ui.hasDisplayBusFault()) {
         Serial.println(TXT_TERM_STAT_LCD_ERR);
     }
+    if (!isWdtHealthy()) {
+        Serial.println(TXT_TERM_STAT_WDT_ERR);
+    }
     uint32_t i2cRec = getI2cRecoveryCount();
     if (i2cRec > 0) {
         Serial.printf(TXT_TERM_STAT_I2C_REC, (unsigned long)i2cRec);
@@ -1048,16 +1051,16 @@ void Terminal::_cmdClearHistory(char* args) {
 void Terminal::_cmdReboot(char* /*args*/) {
     LOG_I(TXT_LOG_TAG_TERM, TXT_LOG_TERM_REBOOT);
     wateringCtrl.deenergizeRelays();
+    if (!storage.isReady()) {
+        storage.tryReopen();
+    }
+    if (!ui.inSetup() && storage.hasPendingSave()) {
+        storage.save();
+    }
     wateringCtrl.checkpointBeforeReboot();
     const bool willResume = wateringCtrl.willResumeAfterReboot();
     wateringCtrl.flushPendingRecoveryClear();
     history.flushDeferredBeforeReboot();
-    if (!ui.inSetup()) {
-        if (storage.hasPendingSave()) {
-            if (!storage.isReady()) storage.tryReopen();
-            storage.save();
-        }
-    }
     storage.flushPendingTriggers();
     if (willResume) {
         Serial.println(TXT_TERM_REBOOT_ACTIVE);

@@ -56,7 +56,7 @@ bool RTClock::_confirmTimeJump(const DateTime& candidateUtc, uint32_t refUnix) {
 static bool _clearDs3231Bit(uint8_t addr, uint8_t reg, uint8_t mask) {
     Wire.beginTransmission(addr);
     Wire.write(reg);
-    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(addr, (uint8_t)1) != 1) {
+    if (Wire.endTransmission() != 0 || Wire.requestFrom(addr, (uint8_t)1) != 1) {
         return false;
     }
     uint8_t val = (uint8_t)Wire.read();
@@ -66,6 +66,16 @@ static bool _clearDs3231Bit(uint8_t addr, uint8_t reg, uint8_t mask) {
         Wire.write(reg);
         Wire.write(val);
         if (Wire.endTransmission() != 0) {
+            return false;
+        }
+        // Read back to verify the bit actually cleared on hardware (e.g. /EOSC on 0x0E)
+        Wire.beginTransmission(addr);
+        Wire.write(reg);
+        if (Wire.endTransmission() != 0 || Wire.requestFrom(addr, (uint8_t)1) != 1) {
+            return false;
+        }
+        int verify = Wire.read();
+        if (verify < 0 || ((uint8_t)verify & mask) != 0) {
             return false;
         }
     }
@@ -560,9 +570,11 @@ bool RTClock::set(uint16_t year, uint8_t month,  uint8_t day,
     _anchorMs = millis();
     _anchorUnix = gState.now.unix;
     _lastKnownUnix = gState.now.unix;
-    _lastHwSyncUptimeMs = getUptimeMs();
-    _lastSwFallbackWarnMs = _lastHwSyncUptimeMs;
-    _hasSwFallbackStart = true;
+    if (hwOk || !_hasSwFallbackStart) {
+        _lastHwSyncUptimeMs = getUptimeMs();
+        _lastSwFallbackWarnMs = _lastHwSyncUptimeMs;
+        _hasSwFallbackStart = true;
+    }
 
     // Reajustar o `suspended_until`
     if (gState.suspended && gState.suspended_until > 0) {

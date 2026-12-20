@@ -196,6 +196,7 @@ void bootSystem(const SystemBootContext& ctx) {
     scheduler.loadTriggers();
     evaluateBootSuspension();
 
+    esp_task_wdt_reset();
     wateringCtrl.begin();
 
     scheduler.begin();    // computes next_hour/min from live RTC + current mode; reads wateringCtrl.isActive()

@@ -54,7 +54,9 @@ public:
     // Stamp persisted trigger guards for any slot within the catch-up/recovery lookback window
     // that fell inside an expired suspension (effSlotUtc + 59 < suspendedUntil) so rebooting
     // across or shortly after suspension expiry cannot retroactively fire a suppressed slot.
-    void markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUntil);
+    // Set blockDstPass2=true on failed/exhausted recovery aborts to also block DST Pass 2.
+    void markSlotsSuppressedUntil(uint32_t nowUnix, uint32_t suspendedUntil,
+                                  bool blockDstPass2 = false);
 
     // Call this when a watering cycle finishes (from WateringController
     // or from the loop after noticing watering went inactive).
