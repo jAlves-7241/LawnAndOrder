@@ -403,7 +403,7 @@ test/
 ## 4. Usage & Execution Commands
 
 ```bash
-# Execute fast unit suites (345 test cases across 11 suites; skips test_soak)
+# Execute fast unit suites (351 test cases across 11 suites; skips test_soak)
 pio test -e native
 
 # Execute soak & wraparound suite last, only if the 11 unit suites pass (-O2, 13 test cases)
@@ -412,7 +412,7 @@ pio test -e native && pio test -e native_soak
 # Measure real gcov line/branch/function coverage across native unit suites
 rm -rf .pio/build/native
 PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov" pio test -e native
-python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
+python3 test/coverage.py --min-line-pct 85 --min-branch-pct 72 --allow-uncompiled src/main.cpp
 
 # Execute specific test suite
 pio test -e native -f test_encoder
@@ -500,63 +500,63 @@ RUN_UT(test_specific_condition);
 
 ### CI/CD Pipeline (GitHub Actions)
 Continuous integration is defined in `.github/workflows/ci.yml` and executes on every push to active branches (`main`, `master`, `test-suite`, `refactor`, `refactor/*`, `migration/*`, `hardening/*`) and pull requests:
-* **Job 1 (`test-native`)**: Sets up Python, installs pinned PlatformIO (`6.2.0`), restores package cache, executes all 11 fast unit suites (`-Werror -Wundef -Wformat-security`) in the default configuration (`LANG_UI_PT` + `LANG_SERIAL_EN`), again under AddressSanitizer + UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-omit-frame-pointer -g`), again with alternate flags (`LANG_UI_EN` + `LANG_SERIAL_PT` + `LOG_LEVEL=LVL_DEBUG` + `MENU_WRAP_AROUND=0`), again with active-HIGH relays + `LOG_LEVEL=LVL_NONE` (`-DRELAY_ON=HIGH -DRELAY_OFF=LOW`), verifies `LOG_LEVEL=LVL_ERROR` + `AUTO_DST_DEFAULT=false` (including `test_appstate` and `test_storage`), verifies timezone-sensitive suites across `TIMEZONE_OFFSET=+1`, `-1`, `-12`, and `+14`, enforces the gcov line/branch/uncompiled-file coverage gate (`python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp`), and runs `pio test -e native_soak` across default TZ, ASan+UBSan, `TIMEZONE_OFFSET=+1`, `TIMEZONE_OFFSET=-1`, and `AUTO_DST_DEFAULT=false` on an `ubuntu-latest` runner.
+* **Job 1 (`test-native`)**: Sets up Python, installs pinned PlatformIO (`6.2.0`), restores package cache, executes all 11 fast unit suites (`-Werror -Wundef -Wformat-security`) in the default configuration (`LANG_UI_PT` + `LANG_SERIAL_EN`), again under AddressSanitizer + UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-omit-frame-pointer -g`), again with alternate flags (`LANG_UI_EN` + `LANG_SERIAL_PT` + `LOG_LEVEL=LVL_DEBUG` + `MENU_WRAP_AROUND=0`), again with active-HIGH relays + `LOG_LEVEL=LVL_NONE` (`-DRELAY_ON=HIGH -DRELAY_OFF=LOW`), verifies `LOG_LEVEL=LVL_ERROR` + `AUTO_DST_DEFAULT=false` (including `test_appstate` and `test_storage`), verifies timezone-sensitive suites across `TIMEZONE_OFFSET=+1`, `-1`, `-12`, and `+14`, enforces the gcov line/branch/uncompiled-file coverage gate (`python3 test/coverage.py --min-line-pct 85 --min-branch-pct 72 --allow-uncompiled src/main.cpp`), and runs `pio test -e native_soak` across default TZ, ASan+UBSan, `TIMEZONE_OFFSET=+1`, `TIMEZONE_OFFSET=-1`, and `AUTO_DST_DEFAULT=false` on an `ubuntu-latest` runner.
 * **Job 2 (`build-esp32`)**: Restores toolchain/platform cache and verifies full embedded firmware compilation (`-Werror -Wformat-security` on `src/` and `-Werror` on vendored `lib/LiquidCrystal_I2C`) across alternate debug flags (`EN` + `PT` + `LVL_DEBUG` + `MENU_WRAP_AROUND=0`), `LOG_LEVEL=LVL_WARN` + `AUTO_DST_DEFAULT=false` + active-HIGH relays, `LOG_LEVEL=LVL_ERROR` + `TIMEZONE_OFFSET=+1` + `LCD_ADDR=0x26`, `LOG_LEVEL=LVL_NONE`, and the default release configuration via `pio run -e esp32dev`.
 
 ---
 
 ## 7. Code Coverage (`gcov`)
 
-Measured across the 11 fast unit suites (`env:native`, 345 tests) with GCC (`--coverage -O0 -lgcov`, default flags `LANG_UI_PT` / `LANG_SERIAL_EN` / `LOG_LEVEL=LVL_INFO`) using `test/coverage.py` (which aggregates the union of executed lines, non-throw branches, and functions across all compiled `src/` and `lib/` translation units and headers via `gcov -b --json-format --stdout` and fails on unexpected uncompiled production sources):
+Measured across the 11 fast unit suites (`env:native`, 351 tests) with GCC (`--coverage -O0 -lgcov`, default flags `LANG_UI_PT` / `LANG_SERIAL_EN` / `LOG_LEVEL=LVL_INFO`) using `test/coverage.py` (which aggregates the union of executed lines, non-throw branches, and functions across all compiled `src/` and `lib/` translation units and headers via `gcov -b --json-format --stdout` and fails on unexpected uncompiled production sources):
 
 ```bash
 # Linux / macOS:
 rm -rf .pio/build/native
 PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov" pio test -e native
-python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
+python3 test/coverage.py --min-line-pct 85 --min-branch-pct 72 --allow-uncompiled src/main.cpp
 
 # Windows PowerShell:
 Remove-Item -Recurse -Force .pio\build\native -ErrorAction SilentlyContinue
 $env:PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov"; pio test -e native
-python test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
+python test/coverage.py --min-line-pct 85 --min-branch-pct 72 --allow-uncompiled src/main.cpp
 ```
 
 | File | Lines | Line % | Branches | Branch % | Functions | Func % |
 |---|---:|---:|---:|---:|---:|---:|
 | `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.cpp` | 165 / 251 | 65.7% | 70 / 127 | 55.1% | 21 / 47 | 44.7% |
 | `lib/LiquidCrystal_I2C/LiquidCrystal_I2C.h` | 2 / 2 | 100.0% | 0 / 0 | 100.0% | 2 / 2 | 100.0% |
-| `src/AppState.cpp` | 117 / 120 | 97.5% | 81 / 89 | 91.0% | 17 / 17 | 100.0% |
+| `src/AppState.cpp` | 119 / 122 | 97.5% | 81 / 89 | 91.0% | 18 / 18 | 100.0% |
 | `src/AppState.h` | 4 / 5 | 80.0% | 5 / 6 | 83.3% | 1 / 1 | 100.0% |
-| `src/Display.cpp` | 380 / 409 | 92.9% | 228 / 311 | 73.3% | 27 / 27 | 100.0% |
+| `src/Display.cpp` | 380 / 409 | 92.9% | 229 / 311 | 73.6% | 27 / 27 | 100.0% |
 | `src/Display.h` | 9 / 9 | 100.0% | 2 / 2 | 100.0% | 9 / 9 | 100.0% |
 | `src/Encoder.cpp` | 93 / 93 | 100.0% | 42 / 48 | 87.5% | 6 / 6 | 100.0% |
-| `src/History.cpp` | 1040 / 1109 | 93.8% | 972 / 1213 | 80.1% | 87 / 87 | 100.0% |
+| `src/History.cpp` | 1071 / 1144 | 93.6% | 994 / 1234 | 80.6% | 86 / 86 | 100.0% |
 | `src/History.h` | 1 / 1 | 100.0% | 0 / 0 | 100.0% | 1 / 1 | 100.0% |
-| `src/RTClock.cpp` | 508 / 544 | 93.4% | 425 / 540 | 78.7% | 33 / 33 | 100.0% |
+| `src/RTClock.cpp` | 530 / 564 | 94.0% | 458 / 574 | 79.8% | 34 / 34 | 100.0% |
 | `src/RTClock.h` | 6 / 6 | 100.0% | 2 / 2 | 100.0% | 6 / 6 | 100.0% |
 | `src/Scheduler.cpp` | 678 / 712 | 95.2% | 620 / 757 | 81.9% | 39 / 39 | 100.0% |
 | `src/Scheduler.h` | 3 / 3 | 100.0% | 0 / 0 | 100.0% | 3 / 3 | 100.0% |
-| `src/Storage.cpp` | 736 / 834 | 88.2% | 645 / 851 | 75.8% | 44 / 44 | 100.0% |
-| `src/Storage.h` | 11 / 11 | 100.0% | 24 / 26 | 92.3% | 6 / 6 | 100.0% |
+| `src/Storage.cpp` | 741 / 839 | 88.3% | 648 / 855 | 75.8% | 44 / 44 | 100.0% |
+| `src/Storage.h` | 11 / 11 | 100.0% | 25 / 26 | 96.2% | 6 / 6 | 100.0% |
 | `src/SystemBoot.cpp` | 132 / 132 | 100.0% | 50 / 52 | 96.2% | 7 / 7 | 100.0% |
-| `src/Terminal.cpp` | 552 / 653 | 84.5% | 398 / 518 | 76.8% | 35 / 38 | 92.1% |
-| `src/UI.cpp` | 429 / 515 | 83.3% | 305 / 405 | 75.3% | 25 / 26 | 96.2% |
+| `src/Terminal.cpp` | 560 / 661 | 84.7% | 407 / 528 | 77.1% | 35 / 38 | 92.1% |
+| `src/UI.cpp` | 435 / 521 | 83.5% | 314 / 415 | 75.7% | 25 / 26 | 96.2% |
 | `src/UI.h` | 19 / 20 | 95.0% | 0 / 0 | 100.0% | 17 / 18 | 94.4% |
-| `src/WateringController.cpp` | 528 / 536 | 98.5% | 429 / 530 | 80.9% | 33 / 33 | 100.0% |
+| `src/WateringController.cpp` | 537 / 548 | 98.0% | 440 / 544 | 80.9% | 34 / 34 | 100.0% |
 | `src/WateringController.h` | 8 / 8 | 100.0% | 9 / 10 | 90.0% | 7 / 7 | 100.0% |
 | `src/log.h` | 31 / 35 | 88.6% | 25 / 35 | 71.4% | 1 / 1 | 100.0% |
 | `src/main.cpp` | 0 / 0 | 0.0% (not compiled) | 0 / 0 | 0.0% | 0 / 0 | 0.0% |
 | `src/ui/MenuBuilder.cpp` | 196 / 237 | 82.7% | 100 / 144 | 69.4% | 13 / 16 | 81.2% |
 | `src/ui/ScreenCommon.cpp` | 83 / 90 | 92.2% | 57 / 65 | 87.7% | 14 / 16 | 87.5% |
-| `src/ui/ScreenEditors.cpp` | 331 / 369 | 89.7% | 250 / 335 | 74.6% | 26 / 26 | 100.0% |
+| `src/ui/ScreenEditors.cpp` | 334 / 372 | 89.8% | 258 / 344 | 75.0% | 26 / 26 | 100.0% |
 | `src/ui/ScreenIdle.cpp` | 133 / 137 | 97.1% | 106 / 127 | 83.5% | 7 / 8 | 87.5% |
 | `src/ui/ScreenIdle.h` | 1 / 1 | 100.0% | 0 / 0 | 100.0% | 1 / 1 | 100.0% |
 | `src/ui/ScreenMenu.cpp` | 101 / 111 | 91.0% | 97 / 119 | 81.5% | 8 / 8 | 100.0% |
 | `src/ui/ScreenSetup.cpp` | 25 / 27 | 92.6% | 10 / 11 | 90.9% | 4 / 5 | 80.0% |
 | `src/ui/UIScreen.h` | 3 / 6 | 50.0% | 0 / 0 | 100.0% | 3 / 6 | 50.0% |
 | `src/ui/UITypes.h` | 36 / 36 | 100.0% | 9 / 12 | 75.0% | 33 / 33 | 100.0% |
-| **Total `src/` (compiled)** | **6194 / 6769** | **91.5%** | **4891 / 6208** | **78.8%** | **513 / 528** | **97.2%** |
-| **Total `src/` + `lib/` (compiled)** | **6361 / 7022** | **90.6%** | **4961 / 6335** | **78.3%** | **536 / 577** | **92.9%** |
+| **Total `src/` (compiled)** | **6280 / 6860** | **91.5%** | **4988 / 6310** | **79.0%** | **515 / 530** | **97.2%** |
+| **Total `src/` + `lib/` (compiled)** | **6447 / 7113** | **90.6%** | **5058 / 6437** | **78.6%** | **538 / 579** | **92.9%** |
 
 **Coverage gaps to keep in mind**:
 * `src/main.cpp` is intentionally not compiled in host-native tests (ESP32 WDT setup, `Serial.setRxBufferSize`, and `debugI2cScan`). Boot ordering and the cooperative tick loop live in `src/SystemBoot.cpp` (`bootSystem()` / `tickSystem()`, 100.0% line / 96.2% branch / 100.0% function coverage) and are shared directly with `test_system` and `test_soak`.

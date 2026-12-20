@@ -137,14 +137,14 @@ pio device monitor
 Host-native unit test suite executed via PlatformIO and Unity:
 
 ```bash
-# Execute fast unit suites (345 tests across 11 suites)
+# Execute fast unit suites (351 tests across 11 suites)
 pio test -e native
 
 # Execute longevity soak & wraparound suite last, only if unit tests pass (compiled with -O2, 13 tests)
 pio test -e native && pio test -e native_soak
 
 # Measure gcov line/branch/function coverage across native unit suites
-rm -rf .pio/build/native && PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov" pio test -e native && python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
+rm -rf .pio/build/native && PLATFORMIO_BUILD_FLAGS="--coverage -O0 -lgcov" pio test -e native && python3 test/coverage.py --min-line-pct 85 --min-branch-pct 72 --allow-uncompiled src/main.cpp
 
 # Filter by module (e.g. scheduler, watering, terminal, ui, soak)
 pio test -e native -f test_scheduler
@@ -162,13 +162,13 @@ Disponível através de `pio device monitor` ou qualquer terminal série:
 |---|---|
 | `help` / `?` | Mostra a lista de comandos disponíveis |
 | `status` | Relatório em tempo real do sistema |
-| `set_time AAAA-MM-DD HH:MM:SS` | Define a data e hora local |
+| `set_time AAAA-MM-DD HH:MM:SS` | Define a data e hora local (rejeitado durante rega ativa) |
 | `export_config` | Exporta a configuração atual como string hexadecimal |
 | `import_config <hex>` | Importa configuração v5 a partir de string hexadecimal de 72 carateres com CRC-16 (rejeitada durante rega ativa) |
 | `export_history` | Exporta todo o histórico de regas em CSV via Serial |
 | `clear_history [force]` | Apaga permanentemente o histórico de regas (pede confirmação; `force`/`--force` formata LittleFS em erro persistente; rejeitado durante rega ativa) |
 | `stop` | Aborta imediatamente a rega ativa |
-| `reboot` | Reinicia o controlador (desenergiza relés preservando o estado de retoma; use `stop` primeiro para cancelar uma rega ativa) |
+| `reboot` | Reinicia o controlador (desenergiza relés e guarda checkpoint dos minutos completos preservando o estado de retoma; use `stop` primeiro para cancelar uma rega ativa) |
 | `i2c_scan` | Executa um scan ao barramento I2C (rejeitado durante rega ativa) |
 
 ---
