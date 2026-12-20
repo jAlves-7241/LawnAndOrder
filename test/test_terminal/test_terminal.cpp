@@ -1765,9 +1765,19 @@ static void test_terminal_h2_m2_m5_l1_set_time_guard_reboot_checkpoint_and_statu
     TEST_ASSERT_EQUAL_UINT32(unixBefore, gState.now.unix);
 
     // 2. [M2] reboot checkpoints whole elapsed minutes of active zone before restart
-    //    and does NOT force ui.goIdle()
-    advanceMockMillis(120000UL); // 2 full minutes elapsed out of 5 min
+    //    (even on odd/intermediate minutes between 2-min periodic checkpoints) and does NOT force ui.goIdle()
+    advanceMockMillis(180000UL); // 3 full minutes elapsed out of 5 min
+    wateringCtrl.update();       // periodic checkpoint saves up to min 3 (since elapsedMin - 0 >= 2)
+    // Now advance 1 more minute (min 4): elapsedMin - _checkpointedMin == 1 < RECOVERY_CHECKPOINT_MIN (2),
+    // so wateringCtrl.update() must NOT checkpoint min 4 yet; reboot's checkpointBeforeReboot() MUST.
+    advanceMockMillis(60000UL);  // 4 full minutes elapsed out of 5 min
     wateringCtrl.update();
+    {
+        RecoveryState beforeReboot = {};
+        TEST_ASSERT_TRUE(storage.loadRecoveryState(beforeReboot));
+        TEST_ASSERT_EQUAL_UINT32(2UL * 60000UL, beforeReboot.queue[0].duration_ms);
+        TEST_ASSERT_EQUAL_UINT8(3, beforeReboot.zone_dur_min[0]);
+    }
     _ui_went_idle = false;
 
     ESP.reset();
@@ -1782,8 +1792,8 @@ static void test_terminal_h2_m2_m5_l1_set_time_guard_reboot_checkpoint_and_statu
     TEST_ASSERT_TRUE(storage.loadRecoveryState(rs));
     TEST_ASSERT_TRUE(rs.active);
     TEST_ASSERT_EQUAL_UINT8(0, rs.queuePos);
-    TEST_ASSERT_EQUAL_UINT32(3UL * 60000UL, rs.queue[0].duration_ms);
-    TEST_ASSERT_EQUAL_UINT8(2, rs.zone_dur_min[0]);
+    TEST_ASSERT_EQUAL_UINT32(1UL * 60000UL, rs.queue[0].duration_ms);
+    TEST_ASSERT_EQUAL_UINT8(4, rs.zone_dur_min[0]);
     wateringCtrl.stop();
 
     // 3. [M5 + L1] status reports reset reason and SW clock fallback age when HW RTC is lost
