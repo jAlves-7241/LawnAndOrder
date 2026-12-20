@@ -55,7 +55,7 @@ A simulação Wokwi usa o modelo RTC disponível no simulador e não reproduz to
 
 > O ficheiro `diagram.json` contém o esquema de ligações pronto a usar no simulador Wokwi (incluindo 4 LEDs indicadores ativos em LOW para as zonas Z1–Z4).
 >
-> **Atenção (hardware real):** Os GPIOs do ESP32 operam a **3,3 V** e não são tolerantes a 5 V. Ao ligar um LCD 2004 ou módulo RTC alimentado a 5 V com resistências de pull-up a 5 V no barramento I2C (`SDA`/`SCL`), utilize um conversor bidirecional de níveis lógicos (3,3 V ↔ 5 V) ou alimente o DS3231 a 3,3 V com pull-ups ligados a 3,3 V. Os pinos predefinidos dos relés (GPIO 26, 27, 18 e 19) permanecem em alta impedância no reset de hardware (sem pull-downs internos, sem funções de *strapping* e sem pulsos de boot ROM), evitando ativações espúrias no arranque mesmo sem resistências de pull-up externas.
+> **Atenção (hardware real):** Os GPIOs do ESP32 operam a **3,3 V** e não são tolerantes a 5 V. Ao ligar um LCD 2004 ou módulo RTC alimentado a 5 V com resistências de pull-up a 5 V no barramento I2C (`SDA`/`SCL`), utilize um conversor bidirecional de níveis lógicos (3,3 V ↔ 5 V) ou alimente o DS3231 a 3,3 V com pull-ups ligados a 3,3 V. Os pinos predefinidos dos relés (GPIO 26, 27, 18 e 19) permanecem em alta impedância no reset de hardware (sem pull-downs internos, sem funções de *strapping* e sem pulsos de boot ROM), evitando ativações espúrias no arranque em bancada; para instalações exteriores ou com cablagem longa/ruidosa, recomenda-se adicionar resistências externas de pull-up de 10 kΩ ao rail lógico e supressão de transientes (díodo flyback em DC ou RC-snubber/MOV em AC) nas bobinas das eletroválvulas.
 
 ---
 

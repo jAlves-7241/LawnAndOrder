@@ -199,7 +199,7 @@ test/
 * `test_history_line_to_entry_rejects_corrupted`: Validates rejection of invalid dates, out-of-bounds months (>12), hours (>23), minutes (>59), and non-standard delimiters.
 * `test_history_record_and_read_last`: Verifies RAM cache FIFO ordering, line count tracking, and exclusion of `TEST` ('T') triggers.
 * `test_history_rotation_triggered_at_capacity`: Verifies that exceeding `HISTORY_MAX_ENTRIES` (1500) initiates asynchronous rotation, discarding `HISTORY_MAX_ENTRIES / 10` oldest records while retaining latest.
-* `test_history_rejects_missing_columns`: Validates parser resilience on partial CSV lines (zero-padding missing zones) and rejection of malformed lines missing required timestamps or triggers.
+* `test_history_rejects_missing_columns`: Validates strict rejection of CSV lines with fewer than `NUM_ZONES` duration columns or missing required timestamps/triggers.
 * `test_history_cache_fifo_eviction`: Verifies that recording beyond `HISTORY_DISPLAY` (3) entries evicts the oldest entry in the RAM cache while maintaining correct temporal ordering.
 * `test_history_deferred_queue_when_busy`: Verifies multi-entry (3-item) deferred records queued while disk rotation or export is active drain completely in FIFO order via `history.update()` without stranding entries #2/#3.
 * `test_history_export_stream`: Verifies streaming export state machine, serial line emission, and return to idle.
