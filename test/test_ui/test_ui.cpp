@@ -2383,7 +2383,8 @@ static void test_ui_setup_completion_persists_cfg_before_triggers(void) {
     Preferences::writeFailAfter = -1;
 
     TEST_ASSERT_TRUE(gState.setup_done);
-    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    TEST_ASSERT_FALSE(storage._savePending);
+    TEST_ASSERT_TRUE(storage._healPending);
     TEST_ASSERT_TRUE(storage.hasPendingTriggersSave());
     {
         Storage rebootSt;
@@ -2923,6 +2924,64 @@ static void test_ui_time_edit_midnight_rollover_and_idle_snapshot_clock_rev(void
     TEST_ASSERT_NOT_NULL(strstr(testDisp._lcd.getRow(3), TXT_TODAY));
 }
 
+static void test_ui_blocks_clock_dst_during_watering_and_sleep_emi_recovery(void) {
+    initUiIdleFixture();
+    rtclock.set(2026, 6, 15, 8, 5, 0);
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO;
+    gState.auto_dst = true;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    // 1. [H2] Dispatching DATE_EDIT_RTC or TOGGLE_DST while watering is active is blocked
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+
+    testUi.dispatchAction(MenuAction{ ActionKind::DATE_EDIT_RTC, MenuID::MAIN, 0, 0 });
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+
+    testUi.dispatchAction(MenuAction{ ActionKind::TOGGLE_DST, MenuID::MAIN, 0, 0 });
+    TEST_ASSERT_TRUE(gState.auto_dst); // unchanged
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+
+    wateringCtrl.stop();
+    testUi.update();
+
+    // 2. [H2] TOCTOU guard: if watering starts while user is inside ScreenTimeEdit,
+    //    committing refuses to mutate the clock and shows watering-active info.
+    testUi.getScreenTimeEdit().setup(TimeEditContext::RTC, 0, MenuID::DEF, false);
+    testUi.changeScreen(&testUi.getScreenTimeEdit());
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenTimeEdit(), testUi._currentScreen);
+    const uint32_t unixBefore = gState.now.unix;
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::AUTO));
+    simulateRotate(testUi, +1); // Hour +1
+    simulateClick(testUi);      // Hour -> Minute
+    simulateClick(testUi);      // Commit -> blocked!
+    TEST_ASSERT_EQUAL_UINT32(unixBefore, gState.now.unix);
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+
+    // 3. [M1] Unattended auto-watering while LCD is asleep still runs quiet EMI LCD recovery
+    //    with display and backlight kept OFF.
+    testUi.goIdle();
+    testDisp.displayOff();
+    testDisp.backlightOff();
+    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+    TEST_ASSERT_FALSE(testDisp.isBacklightOn());
+    TEST_ASSERT_FALSE(testDisp._lcd.backlightState);
+    testUi.update();
+    const uint32_t recBefore = testDisp._recoverExecSeq;
+
+    wateringCtrl.stop();
+    testUi.update(); // schedules post-watering quiet recovery
+    TEST_ASSERT_EQUAL_UINT32(recBefore, testDisp._recoverExecSeq);
+    advanceMockMillis(POST_WATERING_LCD_RECOVER_MS);
+    testUi.update();
+    TEST_ASSERT_EQUAL_UINT32(recBefore + 1UL, testDisp._recoverExecSeq);
+    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+    TEST_ASSERT_FALSE(testDisp.isBacklightOn());
+    TEST_ASSERT_FALSE(testDisp._lcd.backlightState);
+}
+
 };
 
 void setUp(void) {
@@ -3031,5 +3090,6 @@ int main(void) {
     RUN_UT(test_ui_show_history_key_resolution_and_cursor_anchoring);
     RUN_UT(test_ui_confirm_evicts_on_watering_midnight_rollover_and_singular_labels);
     RUN_UT(test_ui_time_edit_midnight_rollover_and_idle_snapshot_clock_rev);
+    RUN_UT(test_ui_blocks_clock_dst_during_watering_and_sleep_emi_recovery);
     return UNITY_END();
 }

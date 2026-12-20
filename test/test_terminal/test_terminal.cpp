@@ -1743,6 +1743,70 @@ static void test_terminal_reboot_omits_active_notice_when_safety_gap_blocks_resu
     wateringCtrl.stop();
 }
 
+static void test_terminal_h2_m2_m5_l1_set_time_guard_reboot_checkpoint_and_status(void) {
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Entrada", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+    rtclock.set(2026, 6, 15, 10, 0, 0);
+    const uint32_t unixBefore = gState.now.unix;
+
+    // 1. [H2] set_time is rejected while watering is active
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 5);
+    wateringCtrl.update();
+
+    Serial.reset();
+    Serial.feedInput("set_time 2026-06-15 11:00\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_TIME_ACTIVE) != std::string::npos);
+    TEST_ASSERT_EQUAL_UINT32(unixBefore, gState.now.unix);
+
+    // 2. [M2] reboot checkpoints whole elapsed minutes of active zone before restart
+    //    and does NOT force ui.goIdle()
+    advanceMockMillis(120000UL); // 2 full minutes elapsed out of 5 min
+    wateringCtrl.update();
+    _ui_went_idle = false;
+
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_FALSE(_ui_went_idle);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) != std::string::npos);
+
+    RecoveryState rs = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(rs));
+    TEST_ASSERT_TRUE(rs.active);
+    TEST_ASSERT_EQUAL_UINT8(0, rs.queuePos);
+    TEST_ASSERT_EQUAL_UINT32(3UL * 60000UL, rs.queue[0].duration_ms);
+    TEST_ASSERT_EQUAL_UINT8(2, rs.zone_dur_min[0]);
+    wateringCtrl.stop();
+
+    // 3. [M5 + L1] status reports reset reason and SW clock fallback age when HW RTC is lost
+    mockRtc.mockI2cReadFail = true;
+    advanceMockMillis(30000UL); rtclock.update();
+    advanceMockMillis(5000UL);  rtclock.update();
+    advanceMockMillis(5000UL);  rtclock.update(); // 3 errors -> _found = false
+    TEST_ASSERT_FALSE(rtclock.isPresent());
+    advanceMockMillis(120000UL); // 2 minutes in SW fallback
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(2UL, rtclock.swFallbackMinutes());
+
+    Serial.reset();
+    Serial.feedInput("status\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(systemResetReasonStr()) != std::string::npos);
+    const uint32_t swMins = rtclock.swFallbackMinutes();
+    char swNeedle[96];
+    snprintf(swNeedle, sizeof(swNeedle), TXT_TERM_STAT_RTC_SW_AGE,
+             (unsigned long)(swMins / 60UL), (unsigned long)(swMins % 60UL));
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(swNeedle) != std::string::npos);
+    mockRtc.mockI2cReadFail = false;
+}
+
 };
 
 int main(void) {
@@ -1794,5 +1858,6 @@ int main(void) {
     RUN_UT(test_terminal_p2_single_cmd_per_tick_and_tab_separator);
     RUN_UT(test_terminal_clear_history_retries_leftover_pending_and_clears_reset_marker);
     RUN_UT(test_terminal_reboot_omits_active_notice_when_safety_gap_blocks_resume);
+    RUN_UT(test_terminal_h2_m2_m5_l1_set_time_guard_reboot_checkpoint_and_status);
     return UNITY_END();
 }

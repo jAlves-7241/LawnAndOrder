@@ -1140,6 +1140,90 @@ static void test_rtclock_single_read_emi_jump_rejected_and_confirmed_jump_accept
     TEST_ASSERT_EQUAL_UINT32(revBefore + 1UL, rtclock.revision());
 }
 
+static void test_rtclock_h4_m5_l4_strict_bcd_bits_sw_fallback_age_and_setup_set_guard(void) {
+    // 1. [H4] _readRtc() rejects CH/reserved bit 7 (buf[0]), Century bit (buf[5]), and invalid DOW (buf[3])
+    rtclock = RTClock();
+    mockRtc.resetMock();
+    mockRtc.mockRawOverride = true;
+    mockRtc.mockRawStatus = 0x00; // !lostPower
+    const uint8_t goodRaw[7] = { 0x00, 0x30, 0x10, 0x02, 0x15, 0x06, 0x26 }; // 2026-06-15 10:30:00 Mon
+    memcpy(mockRtc.mockRawTime, goodRaw, 7);
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+
+    // Reject buf[0] bit 7 (CH / reserved bit)
+    rtclock = RTClock();
+    memcpy(mockRtc.mockRawTime, goodRaw, 7);
+    mockRtc.mockRawTime[0] |= 0x80;
+    TEST_ASSERT_FALSE(rtclock.begin());
+
+    // Reject buf[5] bit 7 (DS3231 Century bit)
+    rtclock = RTClock();
+    memcpy(mockRtc.mockRawTime, goodRaw, 7);
+    mockRtc.mockRawTime[5] |= 0x80;
+    TEST_ASSERT_FALSE(rtclock.begin());
+
+    // Reject invalid DOW (0 and 8)
+    rtclock = RTClock();
+    memcpy(mockRtc.mockRawTime, goodRaw, 7);
+    mockRtc.mockRawTime[3] = 0x00;
+    TEST_ASSERT_FALSE(rtclock.begin());
+
+    rtclock = RTClock();
+    memcpy(mockRtc.mockRawTime, goodRaw, 7);
+    mockRtc.mockRawTime[3] = 0x08;
+    TEST_ASSERT_FALSE(rtclock.begin());
+    mockRtc.mockRawOverride = false;
+
+    // 2. [M5] SW fallback duration tracking + 24 h periodic warning + reset on HW recovery
+    rtclock = RTClock();
+    mockRtc.resetMock();
+    mockRtc.adjust(DateTime(2026, 6, 15, 10, 0, 0));
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_EQUAL_UINT32(0UL, rtclock.swFallbackMinutes());
+
+    mockRtc.mockI2cReadFail = true;
+    advanceMockMillis(30000UL); rtclock.update();
+    advanceMockMillis(5000UL);  rtclock.update();
+    advanceMockMillis(5000UL);  rtclock.update(); // 3 errors -> _found = false
+    TEST_ASSERT_FALSE(rtclock.isPresent());
+    TEST_ASSERT_EQUAL_UINT32(0UL, rtclock.swFallbackMinutes());
+
+    // Advance 24 h in crystal fallback -> hotplug poll emits 24 h drift warning
+    Serial.reset();
+    mockRtc.mockPresent = false;
+    advanceMockMillis(24UL * 3600UL * 1000UL);
+    rtclock.update();
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(1440UL, rtclock.swFallbackMinutes());
+#if LOG_LEVEL >= LVL_WARN
+    char warnNeedle[96];
+    snprintf(warnNeedle, sizeof(warnNeedle), TXT_LOG_RTC_SW_FALLBACK_AGE, 24UL);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_TAG_CLOCK) != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(warnNeedle) != std::string::npos);
+#endif
+
+    // Recover HW RTC -> swFallbackMinutes() resets to 0
+    mockRtc.mockI2cReadFail = false;
+    mockRtc.mockPresent = true;
+    mockRtc.advanceHardwareClock(DateTime(2026, 6, 16, 10, 0, 40));
+    advanceMockMillis(30000UL);
+    rtclock.update();
+    TEST_ASSERT_TRUE(rtclock.isPresent());
+    TEST_ASSERT_EQUAL_UINT32(0UL, rtclock.swFallbackMinutes());
+
+    // 3. [L4] RTClock::set() while setup_done == false does not prematurely persist to NVS
+    Preferences::resetStorage();
+    storage = Storage();
+    TEST_ASSERT_TRUE(storage.begin());
+    gState.setup_done = false;
+    gState.suspended = true;
+    gState.suspended_until = gState.now.unix + 86400UL;
+    const uint32_t origSuspUntil = gState.suspended_until;
+    TEST_ASSERT_TRUE(rtclock.set(2026, 6, 16, 14, 0, 0));
+    TEST_ASSERT_NOT_EQUAL(origSuspUntil, gState.suspended_until);
+    TEST_ASSERT_EQUAL_UINT32(0UL, prefs.getBytesLength(KEY_CFG));
+}
+
 };
 
 int main(void) {
@@ -1172,5 +1256,6 @@ int main(void) {
     RUN_UT(test_rtclock_p2_recovery_throttle_eosc_clear_and_dst_pass2_disambiguation);
     RUN_UT(test_rtclock_hotplug_throttled_recovery_retries_on_next_poll);
     RUN_UT(test_rtclock_single_read_emi_jump_rejected_and_confirmed_jump_accepted);
+    RUN_UT(test_rtclock_h4_m5_l4_strict_bcd_bits_sw_fallback_age_and_setup_set_guard);
     return UNITY_END();
 }

@@ -1030,7 +1030,9 @@ static void test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_h
     deferred.update();
     Preferences::writeFailAfter = -1;
     TEST_ASSERT_TRUE(deferred._ready);
-    TEST_ASSERT_FALSE(deferred.hasPendingSave());
+    TEST_ASSERT_FALSE(deferred._savePending);
+    TEST_ASSERT_TRUE(deferred._healPending);
+    TEST_ASSERT_FALSE(deferred._backupSeeded);
     TEST_ASSERT_GREATER_THAN_UINT32(seqBeforeOutage, deferred._configSeq);
 
     // Reboot: load() must pick the newer FRACO slot rather than reverting to MEDIO
@@ -1039,6 +1041,13 @@ static void test_storage_deferred_reopen_no_underflow_seq_seed_and_fail_closed_h
     initAppState();
     TEST_ASSERT_TRUE(afterReboot.load());
     TEST_ASSERT_EQUAL(AppMode::FRACO, gState.mode);
+
+    // Mirror heals automatically after the escalated 30 s retry backoff (1st retry had mirror failure)
+    TEST_ASSERT_EQUAL_UINT8(1, deferred._saveRetryAttempts);
+    advanceMockMillis(30000UL);
+    deferred.update();
+    TEST_ASSERT_FALSE(deferred.hasPendingSave());
+    TEST_ASSERT_TRUE(deferred._backupSeeded);
 
     // 3. [F5] hasHistoryData() fails closed when !_ready, version mismatches, or CRC is corrupt
     Preferences::resetStorage();
@@ -1385,6 +1394,56 @@ static void test_storage_boot_mirror_heal_does_not_block_sched_tr_persistence(vo
     TEST_ASSERT_TRUE(bootSt._backupSeeded);
 }
 
+static void test_storage_mirror_write_failure_arms_heal_with_backoff_and_does_not_block_triggers(void) {
+    Preferences::resetStorage();
+    storage = Storage();
+    TEST_ASSERT_TRUE(storage.begin());
+    gState.setup_done = true;
+    gState.mode = AppMode::INTENSO;
+
+    // Primary write succeeds, mirror write fails
+    Preferences::writeFailAfter = 1;
+    TEST_ASSERT_TRUE(storage.save());
+    Preferences::writeFailAfter = -1;
+
+    TEST_ASSERT_FALSE(storage._savePending);
+    TEST_ASSERT_TRUE(storage._healPending);
+    TEST_ASSERT_FALSE(storage._backupSeeded);
+    TEST_ASSERT_TRUE(storage.hasPendingSave());
+    TEST_ASSERT_FALSE(storage.hasPersistentSaveError());
+
+    // Mirror heal pending must NOT block sched_tr persistence
+    uint32_t trig[MAX_SLOTS_PER_MODE] = { 1781510400UL, 0, 0, 0 };
+    storage.saveLastTriggers(trig, MAX_SLOTS_PER_MODE);
+    TEST_ASSERT_FALSE(storage.hasPendingTriggersSave());
+
+    // First retry at +5 s fails mirror again -> escalates backoff to 30 s and flags persist error
+    Preferences::writeFailAfter = 1;
+    advanceMockMillis(5000UL);
+    storage.update();
+    Preferences::writeFailAfter = -1;
+    TEST_ASSERT_TRUE(storage._healPending);
+    TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
+    TEST_ASSERT_TRUE(storage.hasPersistentSaveError());
+
+    // Only 5 s later: still inside 30 s backoff window, so must not retry yet
+    Preferences::writeFailAfter = 1;
+    advanceMockMillis(5000UL);
+    storage.update();
+    Preferences::writeFailAfter = -1;
+    TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
+
+    // After remaining 25 s (total 30 s), mirror heals cleanly and clears persist error
+    advanceMockMillis(25000UL);
+    storage.update();
+    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    TEST_ASSERT_FALSE(storage._healPending);
+    TEST_ASSERT_TRUE(storage._backupSeeded);
+    TEST_ASSERT_FALSE(storage.hasPersistentSaveError());
+    TEST_ASSERT_EQUAL_UINT32(sizeof(AppConfigSlot), prefs.getBytesLength(KEY_CFG));
+    TEST_ASSERT_EQUAL_UINT32(sizeof(AppConfigSlot), prefs.getBytesLength(KEY_CFG_B));
+}
+
 };
 
 void setUp(void) {
@@ -1429,5 +1488,6 @@ int main(void) {
     RUN_UT(test_storage_factory_reset_pending_states_and_guards);
     RUN_UT(test_storage_import_reopens_nvs_and_load_heals_single_slot);
     RUN_UT(test_storage_boot_mirror_heal_does_not_block_sched_tr_persistence);
+    RUN_UT(test_storage_mirror_write_failure_arms_heal_with_backoff_and_does_not_block_triggers);
     return UNITY_END();
 }

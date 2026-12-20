@@ -95,7 +95,7 @@ jobs:
         run: |
           rm -rf .pio/build/native
           pio test -e native
-          python3 test/coverage.py --min-line-pct 85 --allow-uncompiled src/main.cpp
+          python3 test/coverage.py --min-line-pct 85 --min-branch-pct 72 --allow-uncompiled src/main.cpp
 
       - name: Run soak & wraparound tests (default TZ)
         run: pio test -e native_soak

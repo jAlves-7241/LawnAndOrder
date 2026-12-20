@@ -542,9 +542,14 @@ static void test_history_rotation_read_failure_preserves_original_file(void) {
 
     HistoryEntry e = { 2026, 6, 2, 8, 0, { 15, 15, 0, 0 }, WaterTrigger::MANUAL, 0 };
     history.record(e);
-    TEST_ASSERT_EQUAL(History::RotState::COPYING, history._rotState);
+    TEST_ASSERT_EQUAL(History::RotState::SCANNING, history._rotState);
 
-    // Read a few chunks, then trigger mid-file LittleFS read error (bytesRead == 0 while available > 0)
+    // Advance through SCANNING into COPYING, read a chunk, then trigger mid-file LittleFS read error
+    int scanGuard = 50;
+    while (history._rotState == History::RotState::SCANNING && scanGuard-- > 0) {
+        history.update();
+    }
+    TEST_ASSERT_EQUAL(History::RotState::COPYING, history._rotState);
     history.update();
     LittleFS.readFail = true;
     int safetyLimit = 500;
@@ -1004,9 +1009,10 @@ static void test_history_rotation_finishing_pending_read_failure_preserves_entri
     history.record(newest);
     TEST_ASSERT_TRUE(history.isRotating());
 
-    // Advance COPYING until FINISHING
+    // Advance SCANNING + COPYING until FINISHING
     int guard = 100;
-    while (history._rotState == History::RotState::COPYING && guard-- > 0) {
+    while ((history._rotState == History::RotState::SCANNING ||
+            history._rotState == History::RotState::COPYING) && guard-- > 0) {
         history.update();
     }
     TEST_ASSERT_EQUAL((int)History::RotState::FINISHING, (int)history._rotState);
@@ -1029,7 +1035,8 @@ static void test_history_rotation_finishing_pending_read_failure_preserves_entri
     TEST_ASSERT_TRUE(history._rotHadPriorPending);
 
     guard = 100;
-    while (history._rotState == History::RotState::COPYING && guard-- > 0) {
+    while ((history._rotState == History::RotState::SCANNING ||
+            history._rotState == History::RotState::COPYING) && guard-- > 0) {
         history.update();
     }
     TEST_ASSERT_EQUAL((int)History::RotState::FINISHING, (int)history._rotState);
@@ -1180,7 +1187,8 @@ static void test_history_export_backpressure_fallback_revision_and_reboot_pendin
     const uint32_t revAtRotStart = history.revision();
 
     guard = 20;
-    while (history._rotState == History::RotState::COPYING && guard-- > 0) {
+    while ((history._rotState == History::RotState::SCANNING ||
+            history._rotState == History::RotState::COPYING) && guard-- > 0) {
         history.update();
     }
     TEST_ASSERT_EQUAL((int)History::RotState::FINISHING, (int)history._rotState);
@@ -1229,9 +1237,10 @@ static void test_history_finishing_partial_pend_read_err_reboot_close_and_count_
     TEST_ASSERT_FALSE(history._rotHadPriorPending);
     TEST_ASSERT_TRUE(history._rotPendingInFile);
 
-    // Advance through COPYING into FINISHING
+    // Advance through SCANNING + COPYING into FINISHING
     int guard = 20;
-    while (history._rotState == History::RotState::COPYING && guard-- > 0) {
+    while ((history._rotState == History::RotState::SCANNING ||
+            history._rotState == History::RotState::COPYING) && guard-- > 0) {
         history.update();
     }
     TEST_ASSERT_EQUAL((int)History::RotState::FINISHING, (int)history._rotState);
@@ -2268,6 +2277,140 @@ static void test_history_read_tail_lines_fails_closed_on_seek_and_read_error(voi
     TEST_ASSERT_EQUAL_UINT32((uint32_t)sizeBefore, (uint32_t)LittleFS.files[HISTORY_FILE].size());
 }
 
+static void test_history_over_8_pending_dedup_no_loss_and_cap_enforcement(void) {
+    // 1. [H3] >8 pending lines where ONLY the last line matches the history tail must NOT drop
+    //    earlier distinct lines on boot replay.
+    history.clear();
+    LittleFS.files[HISTORY_FILE] = "2026-06-10T08:00,A,10,0,0,0\r\n";
+    std::string pend;
+    for (int d = 1; d <= 10; d++) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "2026-06-%02dT08:00,A,%d,0,0,0\r\n", d, d);
+        pend.append(buf);
+    }
+    LittleFS.files[HIST_PENDING_FILE] = pend;
+
+    history = History();
+    TEST_ASSERT_TRUE(history.begin());
+    TEST_ASSERT_FALSE(LittleFS.exists(HIST_PENDING_FILE));
+    // All 9 earlier lines (days 1..9) must be preserved in /hist.csv
+    const std::string& content = LittleFS.files[HISTORY_FILE];
+    for (int d = 1; d <= 9; d++) {
+        char needle[64];
+        snprintf(needle, sizeof(needle), "2026-06-%02dT08:00,A,%d,0,0,0", d, d);
+        TEST_ASSERT_TRUE(content.find(needle) != std::string::npos);
+    }
+
+    // 2. [H3] _resolvePendingSkip() enforces maxSkipCap even when totalValidPend > 8 and all lines match
+    history.clear();
+    LittleFS.files[HISTORY_FILE] = pend;
+    LittleFS.files[HIST_PENDING_FILE] = pend;
+    File pf = LittleFS.open(HIST_PENDING_FILE, "r");
+    TEST_ASSERT_TRUE((bool)pf);
+    char pendLines[8][HIST_CANON_BUF] = {};
+    uint8_t pendCount = 0;
+    uint16_t totalValid = 0;
+    bool scanErr = false;
+    history._scanPendingFile(pf, pendLines, pendCount, totalValid, scanErr);
+    TEST_ASSERT_FALSE(scanErr);
+    TEST_ASSERT_EQUAL_UINT16(10, totalValid);
+
+    bool allPresent = false;
+    bool readErr = false;
+    uint16_t skip = history._resolvePendingSkip(
+        pf, pendLines, pendCount, totalValid,
+        /*keepLastCount=*/0, /*maxSkipCap=*/3, allPresent, readErr);
+    pf.close();
+    TEST_ASSERT_FALSE(readErr);
+    TEST_ASSERT_FALSE(allPresent);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT16(3, skip);
+}
+
+static void test_history_async_scan_read_error_active_watering_defer_and_64bit_backoff(void) {
+    // 1. [M3] Read failure during SCANNING aborts rotation cleanly and preserves original file
+    history.clear();
+    std::string fullFile;
+    fullFile.reserve(HISTORY_MAX_ENTRIES * 32);
+    for (int i = 0; i < HISTORY_MAX_ENTRIES; i++) {
+        fullFile.append("2026-06-01T08:00,A,10,0,0,0\r\n");
+    }
+    LittleFS.files[HISTORY_FILE] = fullFile;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+
+    HistoryEntry e1 = { 2026, 6, 2, 8, 0, { 12, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e1);
+    TEST_ASSERT_EQUAL(History::RotState::SCANNING, history._rotState);
+
+    LittleFS.readFail = true;
+    history.update(); // SCANNING detects read error -> transitions to FINISHING with _rotWriteErr
+    LittleFS.readFail = false;
+    TEST_ASSERT_EQUAL(History::RotState::FINISHING, history._rotState);
+    history.update(); // FINISHING aborts cleanly back to IDLE and falls back to appending e1
+    TEST_ASSERT_EQUAL(History::RotState::IDLE, history._rotState);
+    TEST_ASSERT_TRUE(LittleFS.exists(HISTORY_FILE));
+    TEST_ASSERT_FALSE(LittleFS.exists("/hist_tmp.csv"));
+    TEST_ASSERT_EQUAL_UINT16(HISTORY_MAX_ENTRIES + 1, history.entryCount());
+
+    // 2. [M3] Deferred rotation does NOT start while gState.watering.active == true
+    history.clear();
+    LittleFS.files[HISTORY_FILE] = fullFile;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    history._lastRotFailMs = 0;
+    // Queue a deferred entry while busy, then become idle with watering active
+    history._deferredQueue[0] = e1;
+    history._deferredRequireRtc[0] = false;
+    history._defHead = 1;
+    history._defTail = 0;
+    gState.watering.active = true;
+    history.update();
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_NOT_EQUAL(history._defHead, history._defTail);
+
+    // Once watering finishes, deferred entry drains and starts async rotation
+    gState.watering.active = false;
+    history.update();
+    TEST_ASSERT_TRUE(history.isRotating());
+    TEST_ASSERT_EQUAL(History::RotState::SCANNING, history._rotState);
+    TEST_ASSERT_EQUAL_UINT8(history._defHead, history._defTail);
+
+    // Finish rotation cleanly
+    int guard = 200;
+    while (history.isRotating() && guard-- > 0) {
+        history.update();
+    }
+    TEST_ASSERT_FALSE(history.isRotating());
+
+    // 3. [M4] 64-bit _lastRotFailMs stays wrap-safe across 49.7-day millis() rollover
+    history.clear();
+    LittleFS.files[HISTORY_FILE] = fullFile;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    setMockMillis(0xFFFFF000UL);
+    (void)getUptimeMs(); // sync monotonic accumulator before rollover
+
+    LittleFS.openFailPath = HISTORY_FILE; // force immediate rotation open failure
+    history.record(e1);
+    LittleFS.openFailPath.clear();
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_GREATER_THAN_UINT64(0ULL, history._lastRotFailMs);
+
+    // Wrap millis() by +10 s (now ~0x1710): still inside 60 s backoff -> must NOT start rotation
+    advanceMockMillis(10000UL);
+    HistoryEntry e2 = { 2026, 6, 3, 8, 0, { 11, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e2);
+    TEST_ASSERT_FALSE(history.isRotating());
+
+    // Advance another 55 s (total 65 s past failure): backoff expires -> rotation starts
+    advanceMockMillis(55000UL);
+    HistoryEntry e3 = { 2026, 6, 4, 8, 0, { 9, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e3);
+    TEST_ASSERT_TRUE(history.isRotating());
+    guard = 200;
+    while (history.isRotating() && guard-- > 0) {
+        history.update();
+    }
+    TEST_ASSERT_FALSE(history.isRotating());
+}
+
 };
 
 int main(void) {
@@ -2316,5 +2459,7 @@ int main(void) {
     RUN_UT(test_history_populate_cache_reports_seek_failure);
     RUN_UT(test_history_rotation_backoff_preserves_pending_fifo_order);
     RUN_UT(test_history_read_tail_lines_fails_closed_on_seek_and_read_error);
+    RUN_UT(test_history_over_8_pending_dedup_no_loss_and_cap_enforcement);
+    RUN_UT(test_history_async_scan_read_error_active_watering_defer_and_64bit_backoff);
     return UNITY_END();
 }
