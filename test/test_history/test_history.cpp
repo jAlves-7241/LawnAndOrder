@@ -2411,6 +2411,90 @@ static void test_history_async_scan_read_error_active_watering_defer_and_64bit_b
     TEST_ASSERT_FALSE(history.isRotating());
 }
 
+static void test_history_wdt_resume_fail_tail_fallback_and_fault_paths(void) {
+    // 1. ScopedWdtPause failure sets isWdtHealthy(false) and logs TXT_LOG_WDT_RESUME_FAIL
+    history.clear();
+    LittleFS.files[HISTORY_FILE] = "2026-06-01T08:00,A,10,0,0,0\r\n";
+    _mock_wdt_add_fail = true;
+    LittleFS.removeFail = true;
+    Serial.reset();
+    (void)history.clear(true); // invokes _formatAndRemount() -> ScopedWdtPause
+    LittleFS.removeFail = false;
+    _mock_wdt_add_fail = false;
+    TEST_ASSERT_FALSE(isWdtHealthy());
+#if LOG_LEVEL >= LVL_ERROR
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_WDT_RESUME_FAIL) != std::string::npos);
+#endif
+    TEST_ASSERT_EQUAL(0, esp_task_wdt_add(NULL));
+    setWdtHealthy(true);
+
+    // 2. _readTailLines() falls back to full-file scan past >1152 B of corrupt tail
+    history.clear();
+    std::string tailCorrupt = "2026-06-01T08:00,A,10,0,0,0\r\n";
+    for (int i = 0; i < 260; i++) {
+        tailCorrupt.append("CORRUPT!\r\n"); // ~2600 B > tailWindow
+    }
+    LittleFS.files[HISTORY_FILE] = tailCorrupt;
+    char tailOut[8][HIST_CANON_BUF] = {};
+    bool readErr = true;
+    uint8_t tailCount = history._readTailLines(tailOut, 8, &readErr);
+    TEST_ASSERT_FALSE(readErr);
+    TEST_ASSERT_EQUAL_UINT8(1, tailCount);
+    TEST_ASSERT_EQUAL_STRING("2026-06-01T08:00,A,10,0,0,0", tailOut[0]);
+
+    // 3. fallbackAppend() journals newLine into /hist_pend.txt when HISTORY_FILE open fails
+    history.clear();
+    std::string fullFile;
+    fullFile.reserve(HISTORY_MAX_ENTRIES * 30);
+    for (int i = 0; i < HISTORY_MAX_ENTRIES; i++) {
+        fullFile.append("2026-06-01T08:00,A,10,0,0,0\r\n");
+    }
+    LittleFS.files[HISTORY_FILE] = fullFile;
+    history._lineCount = HISTORY_MAX_ENTRIES;
+    history._lastRotFailMs = 0;
+    history._rotFailAttempts = 0;
+    LittleFS.openFailPath = HISTORY_FILE;
+    HistoryEntry e1 = { 2026, 6, 2, 9, 0, { 7, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    Serial.reset();
+    history.record(e1);
+    LittleFS.openFailPath.clear();
+    TEST_ASSERT_EQUAL_UINT16(HISTORY_MAX_ENTRIES, history.entryCount());
+    TEST_ASSERT_TRUE(LittleFS.exists(HIST_PENDING_FILE));
+    TEST_ASSERT_TRUE(LittleFS.files[HIST_PENDING_FILE].find("2026-06-02T09:00,M,7,0,0,0") != std::string::npos);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_HIST_FILE_ERR) == std::string::npos);
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_HIST_ROT_OPEN_FAIL) != std::string::npos);
+#endif
+
+    // 4. flushDeferredBeforeReboot() logs TXT_LOG_HIST_FILE_ERR on pending append failure
+    // (a) Active rotation with in-RAM-only pending line
+    history.clear();
+    history._rotState = History::RotState::SCANNING;
+    history._rotPendingInFile = false;
+    strlcpy(history._rotPendingLine, "2026-06-03T07:00,A,5,0,0,0", sizeof(history._rotPendingLine));
+    LittleFS.writeFail = true;
+    Serial.reset();
+    history.flushDeferredBeforeReboot();
+    LittleFS.writeFail = false;
+#if LOG_LEVEL >= LVL_ERROR
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_HIST_FILE_ERR) != std::string::npos);
+#endif
+
+    // (b) Deferred RAM queue entry failing pending append
+    history._deferredQueue[0] = e1;
+    history._deferredRequireRtc[0] = false;
+    history._defHead = 1;
+    history._defTail = 0;
+    history._lineCount = HISTORY_MAX_ENTRIES; // bypass direct HISTORY_FILE drain
+    LittleFS.writeFail = true;
+    Serial.reset();
+    history.flushDeferredBeforeReboot();
+    LittleFS.writeFail = false;
+#if LOG_LEVEL >= LVL_ERROR
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_HIST_FILE_ERR) != std::string::npos);
+#endif
+}
+
 };
 
 int main(void) {
@@ -2461,5 +2545,6 @@ int main(void) {
     RUN_UT(test_history_read_tail_lines_fails_closed_on_seek_and_read_error);
     RUN_UT(test_history_over_8_pending_dedup_no_loss_and_cap_enforcement);
     RUN_UT(test_history_async_scan_read_error_active_watering_defer_and_64bit_backoff);
+    RUN_UT(test_history_wdt_resume_fail_tail_fallback_and_fault_paths);
     return UNITY_END();
 }

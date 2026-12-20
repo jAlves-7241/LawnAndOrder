@@ -1664,6 +1664,67 @@ static void test_watering_auto_recovery_skips_user_disabled_zones(void) {
     TEST_ASSERT_EQUAL_UINT8(1, wateringCtrl.currentZone());
 }
 
+static void test_watering_recovery_abort_blocks_dst_pass2(void) {
+    const ModeSchedule origCustom = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    const DateTime pass1Utc(2026, 10, 25, 0, 5, 0); // 01:05 WEST (EU DST fall-back Pass 1)
+    const DateTime pass2Utc(2026, 10, 25, 1, 5, 0); // 01:05 WET  (Pass 2, 1 h later)
+    const DateTime pass1Loc = RTClock::utcToLocal(pass1Utc);
+    const DateTime pass2Loc = RTClock::utcToLocal(pass2Utc);
+
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { pass1Loc.hour(), pass1Loc.minute() };
+
+    auto runCase = [&](uint8_t startRetryCount, bool failRetrySave) {
+        storage.clear();
+        history.clear();
+        gState.setup_done = true;
+        gState.auto_dst = true;
+        gState.mode = AppMode::PERSONALIZADO;
+        gState.rtc_valid = true;
+        gState.now = RTClock::toSystemTime(RTClock::utcToLocal(DateTime(pass1Utc.unixtime() + 120UL)),
+                                           pass1Utc.unixtime() + 120UL);
+        gState.zones[0] = { "Z1", true, 5 };
+        for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+        TEST_ASSERT_TRUE(storage.save());
+
+        RecoveryState rec = {};
+        rec.active = true;
+        rec.start_unix_time = pass1Utc.unixtime();
+        rec.queuePos = 0;
+        rec.queueLen = 1;
+        rec.queue[0] = { 0, 5UL * 60000UL };
+        rec.trigger = WaterTrigger::AUTO;
+        rec.retry_count = startRetryCount;
+        TEST_ASSERT_TRUE(storage.saveRecoveryState(rec));
+
+        scheduler = Scheduler();
+        scheduler.loadTriggers(); // KEY_SCHED_TR empty
+        wateringCtrl = WateringController();
+        Preferences::writeFail = failRetrySave;
+        wateringCtrl.begin();
+        Preferences::writeFail = false;
+
+        TEST_ASSERT_FALSE(wateringCtrl.isActive());
+        TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+
+        // Advance to EU DST fall-back Pass 2: must stay blocked by blockDstPass2=true
+        scheduler.begin();
+        gState.now = RTClock::toSystemTime(pass2Loc, pass2Utc.unixtime());
+        scheduler.update();
+        TEST_ASSERT_FALSE(wateringCtrl.isActive());
+        TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_1));
+    };
+
+    // 1. MAX_RECOVERY_RETRIES exhausted on Pass 1
+    runCase(MAX_RECOVERY_RETRIES, false);
+    // 2. Expired AUTO recovery on Pass 1 (Pass 2 inside 2 h safety gap) with NVS write failure
+    runCase(0, true);
+
+    MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO] = origCustom;
+}
+
 };
 
 int main(void) {
@@ -1699,5 +1760,6 @@ int main(void) {
     RUN_UT(test_watering_stop_respects_effective_zone_cap);
     RUN_UT(test_watering_p1_reboot_clear_during_test_retry_fail_suppresses_catchup_and_nvs_reopen);
     RUN_UT(test_watering_auto_recovery_skips_user_disabled_zones);
+    RUN_UT(test_watering_recovery_abort_blocks_dst_pass2);
     return UNITY_END();
 }

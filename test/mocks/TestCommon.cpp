@@ -60,7 +60,9 @@ void resetAllTestMocks() {
     _mock_wdt_reset_calls = 0;
     _mock_wdt_reset_while_paused = 0;
     _mock_wdt_paused = false;
+    _mock_wdt_add_fail = false;
     resetI2cRecoveryCount();
     setI2cBusReady(true);
+    setWdtHealthy(true);
     initAppState();
 }

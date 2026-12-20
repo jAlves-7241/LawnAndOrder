@@ -406,17 +406,27 @@ static void test_storage_nvs_load_crc_rejection_and_clamping(void) {
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_NVS_LOAD_FAILED) != std::string::npos);
 #endif
 
-    // 2. Corrupted duration > 20 in NVS WITH valid inner & outer CRC -> load() defensively clamps to 8
+    // 2. Corrupted duration > 20 in NVS WITH valid inner & outer CRC -> load() logs warning and fail-safe disables zone
     slot.blob.zones[0].duration_min = 30;
     slot.blob.crc16 = Storage::_crc16((const uint8_t*)&slot.blob, offsetof(AppConfigBlob, crc16));
     slot.slot_crc16 = Storage::_crc16((const uint8_t*)&slot, offsetof(AppConfigSlot, slot_crc16));
     prefs.putBytes(KEY_CFG, &slot, sizeof(slot));
     prefs.putBytes(KEY_CFG_B, &slot, sizeof(slot));
     initAppState();
+    Serial.reset();
     TEST_ASSERT_TRUE(storage.load());
     TEST_ASSERT_EQUAL(ConfigLoadResult::OK, storage.lastLoadResult());
     TEST_ASSERT_FALSE(storage.configLoadFailed());
-    TEST_ASSERT_EQUAL_UINT8(8, gState.zones[0].duration_min);
+    TEST_ASSERT_EQUAL_UINT8(0, gState.zones[0].duration_min);
+    TEST_ASSERT_FALSE(gState.zones[0].enabled);
+#if LOG_LEVEL >= LVL_WARN
+    {
+        char durWarn[128];
+        snprintf(durWarn, sizeof(durWarn), TXT_LOG_NVS_ZONE_DUR_INV,
+                 1, 30U, (unsigned)ZONE_MAX_DUR_MIN);
+        TEST_ASSERT_TRUE(Serial.outputBuffer.find(durWarn) != std::string::npos);
+    }
+#endif
 }
 
 static void test_storage_dual_slot_ping_pong_backup_and_legacy_compat(void) {
@@ -1444,6 +1454,30 @@ static void test_storage_mirror_write_failure_arms_heal_with_backoff_and_does_no
     TEST_ASSERT_EQUAL_UINT32(sizeof(AppConfigSlot), prefs.getBytesLength(KEY_CFG_B));
 }
 
+static void test_storage_clear_recovery_falls_back_to_remove_on_putbytes_fail(void) {
+    RecoveryState activeRs = {};
+    activeRs.active = true;
+    activeRs.trigger = WaterTrigger::AUTO;
+    activeRs.queueLen = 1;
+    activeRs.queue[0] = { 0, 5UL * 60000UL };
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(activeRs));
+    TEST_ASSERT_TRUE(prefs.isKey(KEY_RECV));
+
+    // Simulate full/fragmented NVS where putBytes fails while remove() still succeeds
+    RecoveryState clearRs = {};
+    clearRs.active = false;
+    Preferences::putBytesFail = true;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(clearRs));
+    TEST_ASSERT_FALSE(prefs.isKey(KEY_RECV));
+
+    // When KEY_RECV is already absent and putBytes still fails, return false cleanly
+    TEST_ASSERT_FALSE(storage.saveRecoveryState(clearRs));
+    Preferences::putBytesFail = false;
+
+    RecoveryState loaded = {};
+    TEST_ASSERT_FALSE(storage.loadRecoveryState(loaded));
+}
+
 };
 
 void setUp(void) {
@@ -1489,5 +1523,6 @@ int main(void) {
     RUN_UT(test_storage_import_reopens_nvs_and_load_heals_single_slot);
     RUN_UT(test_storage_boot_mirror_heal_does_not_block_sched_tr_persistence);
     RUN_UT(test_storage_mirror_write_failure_arms_heal_with_backoff_and_does_not_block_triggers);
+    RUN_UT(test_storage_clear_recovery_falls_back_to_remove_on_putbytes_fail);
     return UNITY_END();
 }

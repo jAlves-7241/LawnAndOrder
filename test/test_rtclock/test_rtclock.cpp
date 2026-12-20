@@ -1224,6 +1224,83 @@ static void test_rtclock_h4_m5_l4_strict_bcd_bits_sw_fallback_age_and_setup_set_
     TEST_ASSERT_EQUAL_UINT32(0UL, prefs.getBytesLength(KEY_CFG));
 }
 
+static void test_rtclock_sw_set_preserves_fallback_age_and_clear_bit_readback(void) {
+    // 1. Software-only RTClock::set() while HW RTC is absent must preserve swFallbackMinutes()
+    //    and the 24 h drift warning timer.
+    rtclock = RTClock();
+    mockRtc.resetMock();
+    mockRtc.adjust(DateTime(2026, 6, 15, 10, 0, 0));
+    TEST_ASSERT_TRUE(rtclock.begin());
+    mockRtc.mockI2cReadFail = true;
+    mockRtc.mockPresent = false;
+    advanceMockMillis(30000UL); rtclock.update();
+    advanceMockMillis(5000UL);  rtclock.update();
+    advanceMockMillis(5000UL);  rtclock.update(); // 3 errors -> _found = false
+    TEST_ASSERT_FALSE(rtclock.isPresent());
+
+    advanceMockMillis(120000UL); // 2 min in SW fallback
+    TEST_ASSERT_EQUAL_UINT32(2UL, rtclock.swFallbackMinutes());
+    TEST_ASSERT_FALSE(rtclock.set(2026, 6, 15, 11, 0, 0)); // RAM fallback only
+    TEST_ASSERT_EQUAL_UINT32(2UL, rtclock.swFallbackMinutes());
+
+    // Advance remaining 23 h 58 m -> 24 h warning fires right on schedule
+    Serial.reset();
+    advanceMockMillis((24UL * 60UL - 2UL) * 60UL * 1000UL);
+    rtclock.update();
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(1440UL, rtclock.swFallbackMinutes());
+#if LOG_LEVEL >= LVL_WARN
+    {
+        char warnNeedle[96];
+        snprintf(warnNeedle, sizeof(warnNeedle), TXT_LOG_RTC_SW_FALLBACK_AGE, 24UL);
+        TEST_ASSERT_TRUE(Serial.outputBuffer.find(warnNeedle) != std::string::npos);
+    }
+#endif
+
+    // 2. _clearDs3231Bit() readback failure: stuck /EOSC bit 7 on 0x0E rejects hardware set()
+    StuckEoscMock::reset();
+    Wire.setSlaveHandlers(0x68, &StuckEoscMock::tx, &StuckEoscMock::rx);
+
+    rtclock = RTClock();
+    TEST_ASSERT_FALSE(rtclock.set(2026, 6, 16, 12, 0, 0, false));
+    TEST_ASSERT_EQUAL_UINT32(1UL, StuckEoscMock::ctrlWriteCount);
+
+    // Restore standard mockRtc Wire handler
+    RTC_DS3231::reregisterActive();
+    mockRtc.resetMock();
+    mockRtc.adjust(DateTime(2026, 6, 16, 12, 0, 0));
+    TEST_ASSERT_TRUE(rtclock.set(2026, 6, 16, 12, 0, 0, false));
+}
+
+struct StuckEoscMock {
+    static inline uint8_t regPtr = 0;
+    static inline uint8_t ctrlReg = 0x9C; // bit 7 (/EOSC) stuck at 1
+    static inline uint32_t ctrlWriteCount = 0;
+    static inline uint8_t timeRegs[7] = {};
+    static void reset() {
+        regPtr = 0;
+        ctrlReg = 0x9C;
+        ctrlWriteCount = 0;
+        memset(timeRegs, 0, sizeof(timeRegs));
+    }
+    static uint8_t tx(uint8_t /*addr*/, const uint8_t* txBuf, size_t txLen) {
+        if (txLen == 0) return 0;
+        regPtr = txBuf[0];
+        if (txBuf[0] == 0x00 && txLen == 8) {
+            memcpy(timeRegs, txBuf + 1, 7);
+        } else if (txBuf[0] == 0x0E && txLen == 2) {
+            ctrlWriteCount++;
+            ctrlReg = (uint8_t)(txBuf[1] | 0x80U); // simulate /EOSC failing to clear
+        }
+        return 0;
+    }
+    static size_t rx(uint8_t /*addr*/, uint8_t* rxBuf, size_t qty) {
+        if (regPtr == 0x0E && qty == 1) { rxBuf[0] = ctrlReg; return 1; }
+        if (regPtr == 0x0F && qty == 1) { rxBuf[0] = 0x00; return 1; }
+        if (regPtr == 0x00 && qty == 7) { memcpy(rxBuf, timeRegs, 7); return 7; }
+        return 0;
+    }
+};
+
 };
 
 int main(void) {
@@ -1257,5 +1334,6 @@ int main(void) {
     RUN_UT(test_rtclock_hotplug_throttled_recovery_retries_on_next_poll);
     RUN_UT(test_rtclock_single_read_emi_jump_rejected_and_confirmed_jump_accepted);
     RUN_UT(test_rtclock_h4_m5_l4_strict_bcd_bits_sw_fallback_age_and_setup_set_guard);
+    RUN_UT(test_rtclock_sw_set_preserves_fallback_age_and_clear_bit_readback);
     return UNITY_END();
 }

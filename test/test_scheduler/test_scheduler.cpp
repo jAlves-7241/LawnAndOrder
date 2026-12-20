@@ -2482,6 +2482,103 @@ static void test_scheduler_dst_fallback_manual_collision_blocks_pass2(void) {
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
+static void test_scheduler_mark_suppressed_block_dst_pass2_and_clears_sup_on_fire(void) {
+    auto setUtcNow = [](uint32_t utc) {
+        gState.rtc_valid = true;
+        DateTime loc = RTClock::utcToLocal(DateTime(utc));
+        gState.now = { loc.year(), loc.month(), loc.day(), loc.hour(), loc.minute(), loc.second(),
+                       loc.dayOfTheWeek(), utc };
+    };
+    const ModeSchedule origCustom = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    gState.setup_done = true;
+    gState.auto_dst = true;
+    gState.mode = AppMode::PERSONALIZADO;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    const DateTime pass1Utc(2026, 10, 25, 0, 5, 0);
+    const DateTime pass2Utc(2026, 10, 25, 1, 5, 0);
+    const DateTime pass1Loc = RTClock::utcToLocal(pass1Utc);
+
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { pass1Loc.hour(), pass1Loc.minute() };
+
+    // 1. Default blockDstPass2=false keeps _lastTriggerUnix[0]==0 and records _suppressedCatchUpUtc[0]
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    setUtcNow(pass1Utc.unixtime() + 120UL);
+    scheduler.markSlotsSuppressedUntil(pass1Utc.unixtime() + 120UL, pass1Utc.unixtime() + 180UL);
+    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._lastTriggerUnix[0]);
+    TEST_ASSERT_EQUAL_UINT32(pass1Utc.unixtime(), scheduler._suppressedCatchUpUtc[0]);
+
+    // 2. blockDstPass2=true clears _suppressedCatchUpUtc[0], stamps Pass 1, and blocks Pass 2
+    scheduler.markSlotsSuppressedUntil(pass1Utc.unixtime() + 120UL, pass1Utc.unixtime() + 180UL, true);
+    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._suppressedCatchUpUtc[0]);
+    TEST_ASSERT_EQUAL_UINT32(pass1Utc.unixtime(), scheduler._lastTriggerUnix[0]);
+
+    scheduler.begin();
+    setUtcNow(pass2Utc.unixtime() - 1UL);
+    scheduler.update();
+    setUtcNow(pass2Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // 3. Normal AUTO trigger clears stale _suppressedCatchUpUtc[0], and rollback restores it
+    const DateTime dayUtc(2026, 6, 15, 7, 0, 0); // 08:00 WEST
+    const DateTime dayLoc = RTClock::utcToLocal(dayUtc);
+    cs.slot_count = 1;
+    cs.slots[0] = { dayLoc.hour(), dayLoc.minute() };
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    setUtcNow(dayUtc.unixtime() - 1UL);
+    scheduler.begin();
+    scheduler.update();
+    scheduler._suppressedCatchUpUtc[0] = 123456UL;
+
+    // Force startGeneral() refusal while gState.watering.active == false -> rollback restores prevSup
+    wateringCtrl._phase = WateringController::Phase::RELAY_DEADTIME;
+    gState.watering.active = false;
+    setUtcNow(dayUtc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_EQUAL_UINT32(123456UL, scheduler._suppressedCatchUpUtc[0]);
+
+    // Next tick retry with IDLE succeeds (reset _lastMin to simulate fresh minute check) -> clears _suppressedCatchUpUtc[0]
+    wateringCtrl._phase = WateringController::Phase::IDLE;
+    scheduler._lastMin = 0xFF;
+    setUtcNow(dayUtc.unixtime() + 5UL);
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._suppressedCatchUpUtc[0]);
+    wateringCtrl.stop();
+
+    // 4. _tryCatchUp() restores prevSup on overlap abort and clears it on successful catch-up
+    cs.slot_count = 2;
+    cs.slots[0] = { dayLoc.hour(), dayLoc.minute() };
+    cs.slots[1] = { dayLoc.hour(), (uint8_t)(dayLoc.minute() + 5U) };
+    gState.zones[0].duration_min = 10;
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    scheduler._suppressedCatchUpUtc[0] = 654321UL;
+    scheduler._catchUpPending = true;
+    setUtcNow(dayUtc.unixtime() + 60UL);
+    scheduler.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT32(654321UL, scheduler._suppressedCatchUpUtc[0]);
+
+    cs.slot_count = 1;
+    scheduler._catchUpPending = true;
+    scheduler._lastMin = 0xFF;
+    setUtcNow(dayUtc.unixtime() + 61UL);
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT32(0UL, scheduler._suppressedCatchUpUtc[0]);
+    wateringCtrl.stop();
+
+    MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO] = origCustom;
+}
+
 };
 
 int main(void) {
@@ -2543,5 +2640,6 @@ int main(void) {
     RUN_UT(test_scheduler_p2_direct_fire_stamps_catchup_post_susp_hotplug_midnight_and_collision);
     RUN_UT(test_scheduler_dst_fallback_long_custom_collision_preserves_pass2_and_catchup_stamps_older_slots);
     RUN_UT(test_scheduler_dst_fallback_manual_collision_blocks_pass2);
+    RUN_UT(test_scheduler_mark_suppressed_block_dst_pass2_and_clears_sup_on_fire);
     return UNITY_END();
 }

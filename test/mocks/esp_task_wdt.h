@@ -7,6 +7,7 @@ inline uint32_t _mock_wdt_add_calls = 0;
 inline uint32_t _mock_wdt_reset_calls = 0;
 inline uint32_t _mock_wdt_reset_while_paused = 0;
 inline bool     _mock_wdt_paused = false;
+inline bool     _mock_wdt_add_fail = false;
 
 inline void esp_task_wdt_reset() {
     _mock_wdt_reset_calls++;
@@ -15,6 +16,7 @@ inline void esp_task_wdt_reset() {
 inline int esp_task_wdt_add(void* handle) {
     (void)handle;
     _mock_wdt_add_calls++;
+    if (_mock_wdt_add_fail) return -1;
     _mock_wdt_paused = false;
     return 0;
 }

@@ -1817,6 +1817,67 @@ static void test_terminal_h2_m2_m5_l1_set_time_guard_reboot_checkpoint_and_statu
     mockRtc.mockI2cReadFail = false;
 }
 
+static void test_terminal_status_wdt_err_and_reboot_flush_before_resume_check(void) {
+    // 1. status reports TXT_TERM_STAT_WDT_ERR only when !isWdtHealthy()
+    setWdtHealthy(false);
+    Serial.reset();
+    Serial.feedInput("status\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_WDT_ERR) != std::string::npos);
+
+    setWdtHealthy(true);
+    Serial.reset();
+    Serial.feedInput("status\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_WDT_ERR) == std::string::npos);
+
+    // 2. reboot reopens closed NVS & flushes pending save BEFORE checkpointBeforeReboot()
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Entrada", true, 5 };
+    gState.zones[1].enabled = false;
+    gState.zones[2].enabled = false;
+    gState.zones[3].enabled = false;
+    rtclock.set(2026, 6, 15, 10, 0, 0);
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    advanceMockMillis(RELAY_DEADTIME_MS + 5);
+    wateringCtrl.update();
+    advanceMockMillis(180000UL); // min 3 periodic checkpoint
+    wateringCtrl.update();
+    advanceMockMillis(60000UL);  // min 4 (only saved by checkpointBeforeReboot)
+    wateringCtrl.update();
+
+    Preferences::beginFail = true;
+    storage = Storage();
+    TEST_ASSERT_FALSE(storage.begin());
+    TEST_ASSERT_FALSE(storage.isReady());
+    gState.mode = AppMode::INTENSO;
+    TEST_ASSERT_FALSE(storage.save());
+    TEST_ASSERT_TRUE(storage.hasPendingSave());
+    Preferences::beginFail = false;
+
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("reboot\r\n");
+    terminal.update();
+    TEST_ASSERT_TRUE(ESP.rebooted);
+    TEST_ASSERT_TRUE(storage.isReady());
+    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_REBOOT_ACTIVE) != std::string::npos);
+
+    RecoveryState rs = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(rs));
+    TEST_ASSERT_TRUE(rs.active);
+    TEST_ASSERT_EQUAL_UINT8(4, rs.zone_dur_min[0]);
+    TEST_ASSERT_EQUAL_UINT32(1UL * 60000UL, rs.queue[0].duration_ms);
+    wateringCtrl.stop();
+
+    // Reloading persisted config must reflect INTENSO flushed before reboot
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_EQUAL(AppMode::INTENSO, gState.mode);
+}
+
 };
 
 int main(void) {
@@ -1869,5 +1930,6 @@ int main(void) {
     RUN_UT(test_terminal_clear_history_retries_leftover_pending_and_clears_reset_marker);
     RUN_UT(test_terminal_reboot_omits_active_notice_when_safety_gap_blocks_resume);
     RUN_UT(test_terminal_h2_m2_m5_l1_set_time_guard_reboot_checkpoint_and_status);
+    RUN_UT(test_terminal_status_wdt_err_and_reboot_flush_before_resume_check);
     return UNITY_END();
 }

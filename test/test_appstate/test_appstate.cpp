@@ -141,11 +141,26 @@ void test_calendar_and_custom_schedule_helpers(void) {
     TEST_ASSERT_EQUAL_UINT8(0, sched.slots[3].minute);
 }
 
+void test_wdt_and_i2c_health_flags(void) {
+    TEST_ASSERT_TRUE(isWdtHealthy());
+    setWdtHealthy(false);
+    TEST_ASSERT_FALSE(isWdtHealthy());
+    setWdtHealthy(true);
+    TEST_ASSERT_TRUE(isWdtHealthy());
+
+    TEST_ASSERT_TRUE(isI2cBusReady());
+    setI2cBusReady(false);
+    TEST_ASSERT_FALSE(isI2cBusReady());
+    setI2cBusReady(true);
+    TEST_ASSERT_TRUE(isI2cBusReady());
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_struct_sizes_and_alignment);
     RUN_TEST(test_init_app_state_defaults);
     RUN_TEST(test_mode_schedules_table);
     RUN_TEST(test_calendar_and_custom_schedule_helpers);
+    RUN_TEST(test_wdt_and_i2c_health_flags);
     return UNITY_END();
 }
