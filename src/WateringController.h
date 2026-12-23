@@ -52,6 +52,7 @@ private:
     Phase    _phase;
     bool     _cycleStartValid;
     bool     _recoveryClearPending;
+    bool     _recoverySaveDirty;
     uint8_t  _recoveryClearRetries;
     uint8_t  _recoveryRetryCount;
     uint8_t  _zoneIdx;
@@ -61,6 +62,7 @@ private:
     uint32_t _relayWaitStartMs;
     uint32_t _lastPinRefreshMs;
     uint32_t _lastRecoveryClearRetryMs;
+    uint32_t _lastRecoverySaveFailMs;
 
     // ── History tracking ──────────────────────────────────
     WaterTrigger _runTrigger;              // trigger type of current cycle
@@ -88,7 +90,7 @@ private:
     void _activateRelay();
     void _deactivateAll();
     void _syncState();
-    void _saveRecoveryState(bool active);
+    bool _saveRecoveryState(bool active, bool quietError = false);
     bool _clearRecoveryState(bool isRetry = false);
 
     static const uint8_t _relayPins[NUM_ZONES];

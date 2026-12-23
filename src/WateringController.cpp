@@ -21,10 +21,10 @@ WateringController wateringCtrl;
 WateringController::WateringController()
     : _queueLen(0), _queuePos(0),
       _phase(Phase::IDLE),
-      _cycleStartValid(false), _recoveryClearPending(false), _recoveryClearRetries(0),
-      _recoveryRetryCount(0), _zoneIdx(0),
+      _cycleStartValid(false), _recoveryClearPending(false), _recoverySaveDirty(false),
+      _recoveryClearRetries(0), _recoveryRetryCount(0), _zoneIdx(0),
       _zoneStartMs(0), _zoneDurationMs(0), _waitStartMs(0), _relayWaitStartMs(0),
-      _lastPinRefreshMs(0), _lastRecoveryClearRetryMs(0),
+      _lastPinRefreshMs(0), _lastRecoveryClearRetryMs(0), _lastRecoverySaveFailMs(0),
       _runTrigger(WaterTrigger::MANUAL),
       _checkpointedMin(0)
 {
@@ -118,7 +118,7 @@ static void _recordPartialRecovery(const RecoveryState& rec) {
 }
 
 // Filter remaining AUTO recovery queue entries against current gState.zones so
-// zones disabled by the user before reboot are never energized on recovery.
+// zones disabled or shortened by the user before reboot are respected on recovery.
 // Returns false when no remaining enabled zones survive.
 static bool _filterAutoRecoveryQueue(RecoveryState& rs) {
     if (rs.trigger != WaterTrigger::AUTO) return true;
@@ -126,11 +126,34 @@ static bool _filterAutoRecoveryQueue(RecoveryState& rs) {
     for (uint8_t i = rs.queuePos; i < rs.queueLen; i++) {
         const uint8_t z = rs.queue[i].zone_idx;
         if (z < NUM_ZONES && gState.zones[z].enabled && gState.zones[z].duration_min > 0) {
-            rs.queue[outLen++] = rs.queue[i];
+            const uint8_t cfgDurMin = (gState.zones[z].duration_min <= ZONE_MAX_DUR_MIN)
+                ? gState.zones[z].duration_min : ZONE_MAX_DUR_MIN;
+            const uint8_t alreadyRanMin = (i == rs.queuePos) ? rs.zone_dur_min[z] : 0U;
+            if (alreadyRanMin >= cfgDurMin) {
+                continue; // Active zone already met or exceeded reduced configured duration
+            }
+            const uint32_t maxRemMs = (uint32_t)(cfgDurMin - alreadyRanMin) * 60000UL;
+            RecoveryState::QueueEntry entry = rs.queue[i];
+            if (entry.duration_ms > maxRemMs) {
+                entry.duration_ms = maxRemMs;
+            }
+            rs.queue[outLen++] = entry;
         }
     }
     rs.queueLen = outLen;
     return rs.queuePos < rs.queueLen;
+}
+
+// Suppress only the aborted AUTO cycle's own slot (and its EU DST Pass-2 repeat via
+// blockDstPass2=true) without suppressing any newer missed slots after rs.start_unix_time.
+static void _suppressAbortedAutoRecoverySlot(const RecoveryState& rs) {
+    if (rs.trigger != WaterTrigger::AUTO || !gState.rtc_valid) return;
+    if (gState.now.unix < UNIX_MIN_VALID || gState.now.unix > UNIX_MAX_VALID) return;
+    if (rs.start_unix_time < UNIX_MIN_VALID || rs.start_unix_time > UNIX_MAX_VALID) return;
+    if (rs.start_unix_time > gState.now.unix) return;
+    const uint32_t supUntil = (rs.start_unix_time <= UNIX_MAX_VALID - 60UL)
+        ? (rs.start_unix_time + 60UL) : UNIX_MAX_VALID;
+    scheduler.markSlotsSuppressedUntil(gState.now.unix, supUntil, true);
 }
 
 static uint32_t _computeRemainingRecoverySec(const RecoveryState& rs) {
@@ -161,6 +184,7 @@ void WateringController::begin() {
     _phase = Phase::IDLE;
     _cycleStartValid = false;
     _recoveryClearPending = false;
+    _recoverySaveDirty = false;
     _recoveryClearRetries = 0;
     _recoveryRetryCount = 0;
     _checkpointedMin = 0;
@@ -171,6 +195,7 @@ void WateringController::begin() {
     _relayWaitStartMs = 0;
     _lastPinRefreshMs = millis();
     _lastRecoveryClearRetryMs = 0;
+    _lastRecoverySaveFailMs = 0;
     _runTrigger = WaterTrigger::MANUAL;
     memset(_zoneDurMin, 0, sizeof(_zoneDurMin));
     _cycleStart = {};
@@ -201,10 +226,7 @@ void WateringController::_tryRecoverInterruptedCycle() {
 
     if (rs.retry_count >= MAX_RECOVERY_RETRIES) {
         LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_MAX_RETRY, (unsigned)rs.retry_count);
-        if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
-            gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
-            scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL, true);
-        }
+        _suppressAbortedAutoRecoverySlot(rs);
         _recordPartialRecovery(rs);
         _clearRecoveryState();
         return;
@@ -257,16 +279,12 @@ void WateringController::_tryRecoverInterruptedCycle() {
                 return;
             }
             LOG_E(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_NVS);
-            if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
-                gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
-                scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL, true);
-            }
-        } else if (rs.trigger == WaterTrigger::AUTO && gState.rtc_valid &&
-                   gState.now.unix >= UNIX_MIN_VALID && gState.now.unix <= UNIX_MAX_VALID) {
+            _suppressAbortedAutoRecoverySlot(rs);
+        } else {
             // If an interrupted AUTO cycle is expired (e.g. DST fall-back Pass 1 colliding
             // with Pass 2's 2 h safety gap when KEY_SCHED_TR is empty), suppress Pass 1/Pass 2
-            // so the same wall-clock slot cannot double-water an hour later.
-            scheduler.markSlotsSuppressedUntil(gState.now.unix, gState.now.unix + 60UL, true);
+            // without blocking newer missed slots that elapsed after rs.start_unix_time.
+            _suppressAbortedAutoRecoverySlot(rs);
         }
     }
     // Se chegou aqui, nao e valido retomar: preservar minutos ja regados no historico e limpar NVS
@@ -425,6 +443,7 @@ void WateringController::stop() {
                   gState.zones[_zoneIdx].name);
         }
         _phase = Phase::IDLE;
+        _recoverySaveDirty = false;
         _recoveryRetryCount = 0;
         _checkpointedMin = 0;
         _queueLen = 0;
@@ -446,18 +465,32 @@ void WateringController::deenergizeRelays() {
 }
 
 void WateringController::checkpointBeforeReboot() {
-    if (_phase != Phase::WATERING || _runTrigger == WaterTrigger::TEST || !_cycleStartValid) {
+    if (!isActive() || _runTrigger == WaterTrigger::TEST || !_cycleStartValid) {
         return;
     }
-    const uint32_t effectiveDurationMs = _effectiveZoneDurationMs();
-    const uint32_t elapsed = millis() - _zoneStartMs;
-    const uint32_t totalZoneMin = effectiveDurationMs / 60000UL;
-    const uint32_t elapsedMin = elapsed / 60000UL;
-    if (elapsed < effectiveDurationMs && totalZoneMin > elapsedMin && elapsedMin > _checkpointedMin) {
-        _checkpointedMin = (uint8_t)elapsedMin;
-        if (_queuePos < _queueLen) {
-            _queue[_queuePos].duration_ms = (totalZoneMin - elapsedMin) * 60000UL;
+    if (_phase == Phase::WATERING) {
+        const uint32_t effectiveDurationMs = _effectiveZoneDurationMs();
+        const uint32_t elapsed = millis() - _zoneStartMs;
+        const uint32_t totalZoneMin = effectiveDurationMs / 60000UL;
+        const uint32_t elapsedMin = elapsed / 60000UL;
+        if (elapsed < effectiveDurationMs && totalZoneMin > elapsedMin &&
+            (elapsedMin > _checkpointedMin || _recoverySaveDirty)) {
+            const uint8_t prevCheckpointed = _checkpointedMin;
+            const uint32_t prevDurMs = (_queuePos < _queueLen) ? _queue[_queuePos].duration_ms : 0UL;
+            if (elapsedMin > _checkpointedMin) {
+                _checkpointedMin = (uint8_t)elapsedMin;
+                if (_queuePos < _queueLen) {
+                    _queue[_queuePos].duration_ms = (totalZoneMin - elapsedMin) * 60000UL;
+                }
+            }
+            if (!_saveRecoveryState(true)) {
+                _checkpointedMin = prevCheckpointed;
+                if (_queuePos < _queueLen) {
+                    _queue[_queuePos].duration_ms = prevDurMs;
+                }
+            }
         }
+    } else if (_recoverySaveDirty) {
         _saveRecoveryState(true);
     }
 }
@@ -602,13 +635,24 @@ void WateringController::_stepActiveZone(uint32_t nowMs) {
     if (elapsed < effectiveDurationMs && _runTrigger != WaterTrigger::TEST && _cycleStartValid) {
         uint32_t totalZoneMin = effectiveDurationMs / 60000UL;
         uint32_t elapsedMin = elapsed / 60000UL;
-        if (totalZoneMin > elapsedMin &&
-            (elapsedMin - _checkpointedMin) >= RECOVERY_CHECKPOINT_MIN) {
-            _checkpointedMin = (uint8_t)elapsedMin;
-            if (_queuePos < _queueLen) {
-                _queue[_queuePos].duration_ms = (totalZoneMin - elapsedMin) * 60000UL;
+        const bool retryReady = (!_recoverySaveDirty || (nowMs - _lastRecoverySaveFailMs) >= 30000UL);
+        if (totalZoneMin > elapsedMin && retryReady &&
+            (_recoverySaveDirty || (elapsedMin - _checkpointedMin) >= RECOVERY_CHECKPOINT_MIN)) {
+            const uint8_t prevCheckpointed = _checkpointedMin;
+            const uint32_t prevDurMs = (_queuePos < _queueLen) ? _queue[_queuePos].duration_ms : 0UL;
+            const bool quietRetry = _recoverySaveDirty;
+            if (elapsedMin > _checkpointedMin) {
+                _checkpointedMin = (uint8_t)elapsedMin;
+                if (_queuePos < _queueLen) {
+                    _queue[_queuePos].duration_ms = (totalZoneMin - elapsedMin) * 60000UL;
+                }
             }
-            _saveRecoveryState(true);
+            if (!_saveRecoveryState(true, quietRetry)) {
+                _checkpointedMin = prevCheckpointed;
+                if (_queuePos < _queueLen) {
+                    _queue[_queuePos].duration_ms = prevDurMs;
+                }
+            }
         }
     }
 
@@ -775,13 +819,16 @@ bool WateringController::_clearRecoveryState(bool isRetry) {
     return false;
 }
 
-void WateringController::_saveRecoveryState(bool active) {
-    if (_runTrigger == WaterTrigger::TEST) return;
+bool WateringController::_saveRecoveryState(bool active, bool quietError) {
+    if (_runTrigger == WaterTrigger::TEST) return true;
     if (!active) {
-        _clearRecoveryState();
-        return;
+        _recoverySaveDirty = false;
+        return _clearRecoveryState();
     }
-    if (!_cycleStartValid) return;
+    if (!_cycleStartValid) {
+        _recoverySaveDirty = false;
+        return false;
+    }
     RecoveryState rs = {};
     rs.active = true;
     rs.retry_count = _recoveryRetryCount;
@@ -798,10 +845,18 @@ void WateringController::_saveRecoveryState(bool active) {
         uint16_t accum = (uint16_t)rs.zone_dur_min[_zoneIdx] + (uint16_t)_checkpointedMin;
         rs.zone_dur_min[_zoneIdx] = (accum > ZONE_MAX_DUR_MIN) ? ZONE_MAX_DUR_MIN : (uint8_t)accum;
     }
-    if (storage.saveRecoveryState(rs)) {
+    if (quietError && !storage.isReady()) {
+        storage.tryReopen();
+    }
+    if (storage.saveRecoveryState(rs, quietError)) {
         _recoveryClearPending = false;
         _recoveryClearRetries = 0;
+        _recoverySaveDirty = false;
+        return true;
     }
+    _recoverySaveDirty = true;
+    _lastRecoverySaveFailMs = millis();
+    return false;
 }
 
 void WateringController::_activateRelay() {

@@ -1725,6 +1725,187 @@ static void test_watering_recovery_abort_blocks_dst_pass2(void) {
     MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO] = origCustom;
 }
 
+static void test_watering_expired_auto_recovery_does_not_suppress_newer_missed_slot(void) {
+    const ModeSchedule origCustom = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 2;
+    cs.slots[0] = { 8, 0 };
+    cs.slots[1] = { 9, 0 };
+
+    storage.clear();
+    history.clear();
+    gState.setup_done = true;
+    gState.mode = AppMode::PERSONALIZADO;
+    gState.rtc_valid = true;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) {
+        gState.zones[i].enabled = false;
+        gState.zones[i].duration_min = 0;
+    }
+    TEST_ASSERT_TRUE(storage.save());
+
+    // 08:00 AUTO cycle started and lost power at 08:05; power returns at 09:05 (5 min after 09:00 slot)
+    const DateTime slot0Utc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0));
+    const DateTime bootUtc  = RTClock::localToUtc(DateTime(2026, 6, 15, 9, 5, 0));
+    gState.now = RTClock::toSystemTime(RTClock::utcToLocal(bootUtc), bootUtc.unixtime());
+
+    RecoveryState rec = {};
+    rec.active = true;
+    rec.start_unix_time = slot0Utc.unixtime();
+    rec.queuePos = 0;
+    rec.queueLen = 1;
+    rec.queue[0] = { 0, 5UL * 60000UL };
+    rec.trigger = WaterTrigger::AUTO;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rec));
+
+    scheduler = Scheduler();
+    scheduler.loadTriggers();
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    // 08:00 recovery is expired because 09:00 passed while powered off
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    // Scheduler must still catch up the missed 09:00 slot (must NOT be suppressed by 08:00 abort)
+    scheduler.begin();
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL(WaterTrigger::AUTO, wateringCtrl.activeTrigger());
+    wateringCtrl.stop();
+
+    MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO] = origCustom;
+}
+
+static void test_watering_auto_recovery_clamps_reduced_zone_durations(void) {
+    const DateTime nowDt(2026, 6, 15, 10, 5, 0);
+    const uint32_t nowUtc = RTClock::localToUtc(nowDt).unixtime();
+    gState.now = RTClock::toSystemTime(nowDt, nowUtc);
+    gState.rtc_valid = true;
+    gState.setup_done = true;
+    gState.mode = AppMode::FRACO;
+
+    // 1. Active Z0 ran 4 min out of 10 min, user reduced Z0 to 5 min and Z1 from 12 min to 3 min
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1] = { "Z2", true, 3 };
+    gState.zones[2] = { "Z3", true, 15 }; // increased from 6 min -> must not extend beyond 6 min
+    gState.zones[3] = { "Z4", false, 0 };
+
+    RecoveryState rs = {};
+    rs.active = true;
+    rs.start_unix_time = nowUtc - 300UL;
+    rs.queuePos = 0;
+    rs.queueLen = 3;
+    rs.queue[0] = { 0, 6UL * 60000UL };  // 6 min remaining in NVS, but 5 - 4 = 1 min left
+    rs.queue[1] = { 1, 12UL * 60000UL }; // clamped to 3 min
+    rs.queue[2] = { 2, 6UL * 60000UL };  // stays 6 min (<= 15 min)
+    rs.zone_dur_min[0] = 4;
+    rs.trigger = WaterTrigger::AUTO;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
+
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(3, wateringCtrl._queueLen);
+    TEST_ASSERT_EQUAL_UINT32(1UL * 60000UL, wateringCtrl._queue[0].duration_ms);
+    TEST_ASSERT_EQUAL_UINT32(3UL * 60000UL, wateringCtrl._queue[1].duration_ms);
+    TEST_ASSERT_EQUAL_UINT32(6UL * 60000UL, wateringCtrl._queue[2].duration_ms);
+    wateringCtrl.stop();
+
+    // 2. Active Z0 already ran 4 min and user reduced Z0 to 3 min -> Z0 skipped, resumes directly at Z1
+    history.clear();
+    gState.zones[0] = { "Z1", true, 3 };
+    gState.zones[1] = { "Z2", true, 4 };
+    gState.zones[2] = { "Z3", false, 0 };
+    rs = {};
+    rs.active = true;
+    rs.start_unix_time = nowUtc - 300UL;
+    rs.queuePos = 0;
+    rs.queueLen = 2;
+    rs.queue[0] = { 0, 6UL * 60000UL };
+    rs.queue[1] = { 1, 10UL * 60000UL };
+    rs.zone_dur_min[0] = 4;
+    rs.trigger = WaterTrigger::AUTO;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
+
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(1, wateringCtrl._queueLen);
+    TEST_ASSERT_EQUAL_UINT8(1, wateringCtrl.currentZone());
+    TEST_ASSERT_EQUAL_UINT32(4UL * 60000UL, wateringCtrl._queue[0].duration_ms);
+    wateringCtrl.stop();
+}
+
+static void test_watering_failed_checkpoint_rolls_back_retries_and_flushes_on_reboot(void) {
+    const DateTime nowDt(2026, 6, 15, 10, 0, 0);
+    const uint32_t nowUtc = RTClock::localToUtc(nowDt).unixtime();
+    gState.now = RTClock::toSystemTime(nowDt, nowUtc);
+    gState.rtc_valid = true;
+    gState.setup_done = true;
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Z1", true, 10 };
+    gState.zones[1] = { "Z2", false, 0 };
+    gState.zones[2] = { "Z3", false, 0 };
+    gState.zones[3] = { "Z4", false, 0 };
+
+    // 1. Initial _activateQueue() NVS write fails -> checkpointBeforeReboot() in min 0 still flushes KEY_RECV
+    Preferences::writeFail = true;
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    TEST_ASSERT_TRUE(wateringCtrl._recoverySaveDirty);
+    Preferences::writeFail = false;
+
+    // Even during RELAY_DEADTIME, checkpointBeforeReboot() flushes dirty initial save
+    wateringCtrl.checkpointBeforeReboot();
+    TEST_ASSERT_FALSE(wateringCtrl._recoverySaveDirty);
+    RecoveryState rs = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(rs));
+    TEST_ASSERT_TRUE(rs.active);
+    TEST_ASSERT_EQUAL_UINT32(10UL * 60000UL, rs.queue[0].duration_ms);
+
+    // Advance into WATERING and fail the 2-min periodic checkpoint
+    advanceMockMillis(RELAY_DEADTIME_MS + 5);
+    wateringCtrl.update();
+    TEST_ASSERT_EQUAL(WateringController::Phase::WATERING, wateringCtrl.phase());
+
+    Preferences::writeFail = true;
+    advanceMockMillis(120000UL); // min 2
+    wateringCtrl.update();
+    // _checkpointedMin and duration_ms must roll back cleanly on write failure
+    TEST_ASSERT_EQUAL_UINT8(0, wateringCtrl._checkpointedMin);
+    TEST_ASSERT_EQUAL_UINT32(10UL * 60000UL, wateringCtrl._queue[0].duration_ms);
+    TEST_ASSERT_TRUE(wateringCtrl._recoverySaveDirty);
+
+    // Within 30 s retry backoff, update() must NOT spam NVS writes; once NVS recovers, checkpointBeforeReboot() flushes min 2
+    Preferences::writeFail = false;
+    advanceMockMillis(5000UL);
+    wateringCtrl.update(); // still within 30 s backoff
+    TEST_ASSERT_TRUE(wateringCtrl._recoverySaveDirty);
+
+    wateringCtrl.checkpointBeforeReboot();
+    TEST_ASSERT_FALSE(wateringCtrl._recoverySaveDirty);
+    TEST_ASSERT_EQUAL_UINT8(2, wateringCtrl._checkpointedMin);
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(rs));
+    TEST_ASSERT_EQUAL_UINT8(2, rs.zone_dur_min[0]);
+    TEST_ASSERT_EQUAL_UINT32(8UL * 60000UL, rs.queue[0].duration_ms);
+
+    // 2. Fail min-4 checkpoint, then let 30 s backoff elapse -> update() retries automatically and succeeds
+    Preferences::writeFail = true;
+    advanceMockMillis(120000UL); // min 4
+    wateringCtrl.update();
+    TEST_ASSERT_TRUE(wateringCtrl._recoverySaveDirty);
+    TEST_ASSERT_EQUAL_UINT8(2, wateringCtrl._checkpointedMin);
+    Preferences::writeFail = false;
+
+    advanceMockMillis(30000UL);
+    wateringCtrl.update();
+    TEST_ASSERT_FALSE(wateringCtrl._recoverySaveDirty);
+    TEST_ASSERT_EQUAL_UINT8(4, wateringCtrl._checkpointedMin);
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(rs));
+    TEST_ASSERT_EQUAL_UINT8(4, rs.zone_dur_min[0]);
+    TEST_ASSERT_EQUAL_UINT32(6UL * 60000UL, rs.queue[0].duration_ms);
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -1761,5 +1942,8 @@ int main(void) {
     RUN_UT(test_watering_p1_reboot_clear_during_test_retry_fail_suppresses_catchup_and_nvs_reopen);
     RUN_UT(test_watering_auto_recovery_skips_user_disabled_zones);
     RUN_UT(test_watering_recovery_abort_blocks_dst_pass2);
+    RUN_UT(test_watering_expired_auto_recovery_does_not_suppress_newer_missed_slot);
+    RUN_UT(test_watering_auto_recovery_clamps_reduced_zone_durations);
+    RUN_UT(test_watering_failed_checkpoint_rolls_back_retries_and_flushes_on_reboot);
     return UNITY_END();
 }
