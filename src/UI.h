@@ -83,6 +83,7 @@ private:
     bool _configChanged;
     bool _prevWateringActive;
     bool _postWaterRecoverPending;
+    uint8_t _postWaterRecoverRetries;
     uint32_t _lastActivity;
     uint32_t _wateringEndedMs;
 

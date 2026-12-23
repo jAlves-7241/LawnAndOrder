@@ -46,6 +46,7 @@ static void resetUi(UI& u) {
     u._configChanged = false;
     u._prevWateringActive = false;
     u._postWaterRecoverPending = false;
+    u._postWaterRecoverRetries = 0;
     u._lastActivity = 0;
     u._wateringEndedMs = 0;
     u._dateYear = 2026;
@@ -2982,6 +2983,82 @@ static void test_ui_blocks_clock_dst_during_watering_and_sleep_emi_recovery(void
     TEST_ASSERT_FALSE(testDisp._lcd.backlightState);
 }
 
+static void test_ui_sleep_post_watering_emi_recover_retries_once_on_transient_fault(void) {
+    initUiIdleFixture();
+    rtclock.set(2026, 6, 15, 8, 5, 0);
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    // 1. Transient I2C failure during sleeping post-watering quiet recovery retries once after 10 s and clears _busFault
+    testUi.goIdle();
+    testDisp.displayOff();
+    testDisp.backlightOff();
+    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+
+    wateringCtrl.stop();
+    testUi.update(); // schedules post-watering quiet recovery
+    testDisp._lcd.mockI2cError = 2; // transient I2C NACK
+    const uint32_t recBefore = testDisp._recoverExecSeq;
+    advanceMockMillis(POST_WATERING_LCD_RECOVER_MS);
+    testUi.update();
+    TEST_ASSERT_EQUAL_UINT32(recBefore + 1UL, testDisp._recoverExecSeq);
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
+    TEST_ASSERT_TRUE(testUi._postWaterRecoverPending);
+    TEST_ASSERT_EQUAL_UINT8(1, testUi._postWaterRecoverRetries);
+
+    // Clear transient fault and advance 10 s -> delayed retry clears _busFault while staying asleep
+    testDisp._lcd.mockI2cError = 0;
+    advanceMockMillis(10000UL);
+    testUi.update();
+    TEST_ASSERT_EQUAL_UINT32(recBefore + 2UL, testDisp._recoverExecSeq);
+    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testUi._postWaterRecoverPending);
+    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+
+    // 2. Persistent fault while asleep stops after the single retry (no infinite polling while asleep)
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+    wateringCtrl.stop();
+    testUi.update();
+    testDisp._lcd.mockI2cError = 2;
+    const uint32_t recBefore2 = testDisp._recoverExecSeq;
+    advanceMockMillis(POST_WATERING_LCD_RECOVER_MS);
+    testUi.update();
+    TEST_ASSERT_EQUAL_UINT32(recBefore2 + 1UL, testDisp._recoverExecSeq);
+    TEST_ASSERT_TRUE(testUi._postWaterRecoverPending);
+    advanceMockMillis(10000UL);
+    testUi.update();
+    TEST_ASSERT_EQUAL_UINT32(recBefore2 + 2UL, testDisp._recoverExecSeq);
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testUi._postWaterRecoverPending);
+    advanceMockMillis(60000UL);
+    testUi.update();
+    TEST_ASSERT_EQUAL_UINT32(recBefore2 + 2UL, testDisp._recoverExecSeq);
+    testDisp._lcd.mockI2cError = 0;
+
+    // 3. Waking screen during the 10 s retry wait clears pending retry cleanly without redundant recover
+    testDisp.recover(true, false);
+    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+    wateringCtrl.stop();
+    testUi.update();
+    testDisp._lcd.mockI2cError = 2;
+    advanceMockMillis(POST_WATERING_LCD_RECOVER_MS);
+    testUi.update();
+    TEST_ASSERT_TRUE(testUi._postWaterRecoverPending);
+    TEST_ASSERT_EQUAL_UINT8(1, testUi._postWaterRecoverRetries);
+    testDisp._lcd.mockI2cError = 0;
+    simulateClick(testUi); // wakes display and runs wake()->recover()
+    TEST_ASSERT_TRUE(testDisp.isDisplayOn());
+    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testUi._postWaterRecoverPending);
+    TEST_ASSERT_EQUAL_UINT8(0, testUi._postWaterRecoverRetries);
+}
+
 };
 
 void setUp(void) {
@@ -3091,5 +3168,6 @@ int main(void) {
     RUN_UT(test_ui_confirm_evicts_on_watering_midnight_rollover_and_singular_labels);
     RUN_UT(test_ui_time_edit_midnight_rollover_and_idle_snapshot_clock_rev);
     RUN_UT(test_ui_blocks_clock_dst_during_watering_and_sleep_emi_recovery);
+    RUN_UT(test_ui_sleep_post_watering_emi_recover_retries_once_on_transient_fault);
     return UNITY_END();
 }

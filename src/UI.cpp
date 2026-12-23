@@ -35,8 +35,8 @@ UI::UI(Display& disp, Encoder& enc)
       _currentScreen(nullptr),
       _inSetup(false), _setupStep(SetupStep::WELCOME),
       _configChanged(false), _prevWateringActive(false),
-      _postWaterRecoverPending(false), _lastActivity(0),
-      _wateringEndedMs(0),
+      _postWaterRecoverPending(false), _postWaterRecoverRetries(0),
+      _lastActivity(0), _wateringEndedMs(0),
       _dateYear(2026), _dateMonth(1), _dateDay(1)
 {
 }
@@ -45,6 +45,7 @@ void UI::begin() {
     _lastActivity = millis();
     _prevWateringActive = gState.watering.active;
     _postWaterRecoverPending = false;
+    _postWaterRecoverRetries = 0;
     _wateringEndedMs = 0;
     if (!gState.setup_done) {
         if (storage.configLoadFailed()) {
@@ -116,6 +117,10 @@ void UI::update() {
 
     if (hadInput && (!_d.isBacklightOn() || !_d.isDisplayOn())) {
         _d.wake(_currentScreen != nullptr);
+        if (_postWaterRecoverRetries > 0 && !_d.hasBusFault()) {
+            _postWaterRecoverPending = false;
+            _postWaterRecoverRetries = 0;
+        }
         _lastActivity = millis();
         if (_currentScreen) _currentScreen->render(*this);
         return;
@@ -157,24 +162,48 @@ void UI::update() {
     // Detect watering completion to schedule a quiet LCD re-init against relay-off EMI glitches
     if (_prevWateringActive && !gState.watering.active) {
         _postWaterRecoverPending = true;
+        _postWaterRecoverRetries = 0;
         _wateringEndedMs = millis();
     } else if (gState.watering.active) {
         _postWaterRecoverPending = false;
+        _postWaterRecoverRetries = 0;
     }
     _prevWateringActive = gState.watering.active;
 
     if (_currentScreen == &_screenIdle && !_inSetup && !gState.watering.active) {
-        if (_postWaterRecoverPending &&
-            (millis() - _wateringEndedMs) >= POST_WATERING_LCD_RECOVER_MS) {
+        if (_postWaterRecoverPending && _postWaterRecoverRetries > 0 && !_d.hasBusFault()) {
             _postWaterRecoverPending = false;
-            if (!_d.hasBusFault()) {
+            _postWaterRecoverRetries = 0;
+        }
+        const uint32_t postDelayMs = (_postWaterRecoverRetries == 0)
+            ? POST_WATERING_LCD_RECOVER_MS : 10000UL;
+        if (_postWaterRecoverPending && (millis() - _wateringEndedMs) >= postDelayMs) {
+            const bool wasFault = _d.hasBusFault();
+            if (!wasFault || _postWaterRecoverRetries > 0) {
                 _d.recover(true, _d.isDisplayOn());
                 if (!_d.hasBusFault()) {
+                    _postWaterRecoverPending = false;
+                    _postWaterRecoverRetries = 0;
                     LOG_D(TXT_LOG_TAG_LCD, TXT_LOG_LCD_EMI_RECOVER);
+                } else if (!_d.isDisplayOn() && _postWaterRecoverRetries == 0) {
+                    // Transient EMI glitch while asleep: schedule one delayed retry so
+                    // _busFault does not stay latched in status until physical wake.
+                    _postWaterRecoverRetries = 1;
+                    _wateringEndedMs = millis();
+                } else {
+                    _postWaterRecoverPending = false;
+                    _postWaterRecoverRetries = 0;
                 }
+            } else {
+                _postWaterRecoverPending = false;
+                _postWaterRecoverRetries = 0;
             }
         } else if (_d.needsPeriodicRecover()) {
             _d.recover(true);
+            if (!_d.hasBusFault()) {
+                _postWaterRecoverPending = false;
+                _postWaterRecoverRetries = 0;
+            }
         }
     }
 
