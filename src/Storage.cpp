@@ -972,9 +972,12 @@ bool Storage::_saveLastTriggersInternal(bool isRetry) {
         for (size_t i = 0; i < MAX_SLOTS_PER_MODE; i++) {
             if (_pendingSuppressed[i] != 0) { anySup = true; break; }
         }
-        // Only write KEY_SCHED_SUP when non-zero or when clearing a previously persisted key
-        if (anySup || prefs.getBytesLength(KEY_SCHED_SUP) > 0) {
+        // Persist KEY_SCHED_SUP only when non-zero; remove it when cleared to reclaim NVS space
+        // and allow clearing even on a full/fragmented NVS partition.
+        if (anySup) {
             ok = writeSlotBlob(KEY_SCHED_SUP, _pendingSuppressed);
+        } else if (prefs.isKey(KEY_SCHED_SUP)) {
+            ok = prefs.remove(KEY_SCHED_SUP);
         }
     }
 
@@ -1250,8 +1253,13 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
     candCs.slot_count = blob.custom_slot_count;
     if (candCs.slot_count == 0 || candCs.slot_count > MAX_SLOTS_PER_MODE) candCs.slot_count = 1;
     for (int i = 0; i < MAX_SLOTS_PER_MODE; i++) {
-        candCs.slots[i].hour = (blob.custom_slots[i].hour > 23) ? 0 : blob.custom_slots[i].hour;
-        candCs.slots[i].minute = (blob.custom_slots[i].minute > 59) ? 0 : blob.custom_slots[i].minute;
+        if (i < candCs.slot_count) {
+            candCs.slots[i].hour = (blob.custom_slots[i].hour > 23) ? 0 : blob.custom_slots[i].hour;
+            candCs.slots[i].minute = (blob.custom_slots[i].minute > 59) ? 0 : blob.custom_slots[i].minute;
+        } else {
+            candCs.slots[i].hour = 0;
+            candCs.slots[i].minute = 0;
+        }
     }
     sortCustomSlots(candCs);
 

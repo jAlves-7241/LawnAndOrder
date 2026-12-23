@@ -1478,6 +1478,61 @@ static void test_storage_clear_recovery_falls_back_to_remove_on_putbytes_fail(vo
     TEST_ASSERT_FALSE(storage.loadRecoveryState(loaded));
 }
 
+static void test_storage_sched_sup_removed_on_clear_and_unused_slots_zeroed(void) {
+    // 1. Clearing suppressed trigger guards removes KEY_SCHED_SUP (works even when putBytes fails)
+    uint32_t tr[MAX_SLOTS_PER_MODE] = { 1781500000UL, 0, 0, 0 };
+    uint32_t sup[MAX_SLOTS_PER_MODE] = { 1792888200UL, 0, 0, 0 };
+    storage.saveLastTriggers(tr, MAX_SLOTS_PER_MODE, sup);
+    TEST_ASSERT_TRUE(prefs.isKey(KEY_SCHED_SUP));
+
+    uint32_t zeroSup[MAX_SLOTS_PER_MODE] = {};
+    Preferences::putBytesFail = true; // KEY_SCHED_TR unchanged (no putBytes), KEY_SCHED_SUP cleared via remove()
+    storage.saveLastTriggers(tr, MAX_SLOTS_PER_MODE, zeroSup);
+    Preferences::putBytesFail = false;
+    TEST_ASSERT_FALSE(prefs.isKey(KEY_SCHED_SUP));
+    TEST_ASSERT_FALSE(storage.hasPendingTriggersSave());
+
+    uint32_t outTr[MAX_SLOTS_PER_MODE] = {};
+    uint32_t outSup[MAX_SLOTS_PER_MODE] = { 1, 2, 3, 4 };
+    TEST_ASSERT_TRUE(storage.loadLastTriggers(outTr, MAX_SLOTS_PER_MODE, outSup));
+    TEST_ASSERT_EQUAL_UINT32(1781500000UL, outTr[0]);
+    TEST_ASSERT_EQUAL_UINT32(0UL, outSup[0]);
+
+    // 2. Importing/loading config zeroes unused custom_slots[slot_count..MAX_SLOTS_PER_MODE-1]
+    AppConfigBlob blob = {};
+    blob.version = NVS_VERSION;
+    blob.mode = (uint8_t)AppMode::PERSONALIZADO;
+    blob.backlight_timeout_ms = BACKLIGHT_TIMEOUT_DEFAULT_MS;
+    blob.custom_ref_day = CUSTOM_REF_DAY_UNSET;
+    blob.setup_done = true;
+    blob.zones[0] = { true, 5 };
+    blob.custom_interval_days = 1;
+    blob.custom_slot_count = 1;
+    blob.custom_slots[0] = { 7, 30 };
+    blob.custom_slots[1] = { 14, 45 }; // unused trailing slot
+    blob.custom_slots[2] = { 21, 15 }; // unused trailing slot
+    blob.crc16 = Storage::_crc16(reinterpret_cast<const uint8_t*>(&blob), offsetof(AppConfigBlob, crc16));
+
+    char hex[sizeof(AppConfigBlob) * 2 + 1];
+    static const char kHex[] = "0123456789ABCDEF";
+    const uint8_t* raw = reinterpret_cast<const uint8_t*>(&blob);
+    for (size_t i = 0; i < sizeof(AppConfigBlob); i++) {
+        hex[i * 2] = kHex[raw[i] >> 4];
+        hex[i * 2 + 1] = kHex[raw[i] & 0x0F];
+    }
+    hex[sizeof(AppConfigBlob) * 2] = '\0';
+
+    TEST_ASSERT_TRUE(storage.importConfigHex(hex));
+    const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    TEST_ASSERT_EQUAL_UINT8(1, cs.slot_count);
+    TEST_ASSERT_EQUAL_UINT8(7, cs.slots[0].hour);
+    TEST_ASSERT_EQUAL_UINT8(30, cs.slots[0].minute);
+    for (uint8_t i = 1; i < MAX_SLOTS_PER_MODE; i++) {
+        TEST_ASSERT_EQUAL_UINT8(0, cs.slots[i].hour);
+        TEST_ASSERT_EQUAL_UINT8(0, cs.slots[i].minute);
+    }
+}
+
 };
 
 void setUp(void) {
@@ -1524,5 +1579,6 @@ int main(void) {
     RUN_UT(test_storage_boot_mirror_heal_does_not_block_sched_tr_persistence);
     RUN_UT(test_storage_mirror_write_failure_arms_heal_with_backoff_and_does_not_block_triggers);
     RUN_UT(test_storage_clear_recovery_falls_back_to_remove_on_putbytes_fail);
+    RUN_UT(test_storage_sched_sup_removed_on_clear_and_unused_slots_zeroed);
     return UNITY_END();
 }
