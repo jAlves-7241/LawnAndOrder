@@ -155,6 +155,39 @@ void test_wdt_and_i2c_health_flags(void) {
     TEST_ASSERT_TRUE(isI2cBusReady());
 }
 
+void test_esp32_gpio_pin_safety_predicates(void) {
+    // Reject out-of-range, input-only (>=34), UART0 (1, 3), SPI flash (6..11), and non-existent pins (20, 24, 28..31)
+    TEST_ASSERT_FALSE(isValidEsp32IoPin(-1));
+    TEST_ASSERT_FALSE(isValidEsp32IoPin(1));
+    TEST_ASSERT_FALSE(isValidEsp32IoPin(3));
+    for (int p = 6; p <= 11; p++) TEST_ASSERT_FALSE(isValidEsp32IoPin(p));
+    TEST_ASSERT_FALSE(isValidEsp32IoPin(20));
+    TEST_ASSERT_FALSE(isValidEsp32IoPin(24));
+    for (int p = 28; p <= 31; p++) TEST_ASSERT_FALSE(isValidEsp32IoPin(p));
+    for (int p = 34; p <= 39; p++) TEST_ASSERT_FALSE(isValidEsp32IoPin(p));
+
+    // Strapping pins are valid I/O pins in general, but rejected for relay outputs
+    TEST_ASSERT_TRUE(isValidEsp32IoPin(0));
+    TEST_ASSERT_TRUE(isValidEsp32IoPin(2));
+    TEST_ASSERT_TRUE(isValidEsp32IoPin(12));
+    TEST_ASSERT_TRUE(isValidEsp32IoPin(15));
+    TEST_ASSERT_FALSE(isSafeEsp32RelayPin(0));
+    TEST_ASSERT_FALSE(isSafeEsp32RelayPin(2));
+    TEST_ASSERT_FALSE(isSafeEsp32RelayPin(12));
+    TEST_ASSERT_FALSE(isSafeEsp32RelayPin(15));
+
+    // Default firmware pin assignments must all pass
+    TEST_ASSERT_TRUE(isSafeEsp32RelayPin(PIN_RELAY_1));
+    TEST_ASSERT_TRUE(isSafeEsp32RelayPin(PIN_RELAY_2));
+    TEST_ASSERT_TRUE(isSafeEsp32RelayPin(PIN_RELAY_3));
+    TEST_ASSERT_TRUE(isSafeEsp32RelayPin(PIN_RELAY_4));
+    TEST_ASSERT_TRUE(isValidEsp32IoPin(PIN_SDA));
+    TEST_ASSERT_TRUE(isValidEsp32IoPin(PIN_SCL));
+    TEST_ASSERT_TRUE(isValidEsp32IoPin(PIN_CLK));
+    TEST_ASSERT_TRUE(isValidEsp32IoPin(PIN_DT));
+    TEST_ASSERT_TRUE(isValidEsp32IoPin(PIN_SW));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_struct_sizes_and_alignment);
@@ -162,5 +195,6 @@ int main(void) {
     RUN_TEST(test_mode_schedules_table);
     RUN_TEST(test_calendar_and_custom_schedule_helpers);
     RUN_TEST(test_wdt_and_i2c_health_flags);
+    RUN_TEST(test_esp32_gpio_pin_safety_predicates);
     return UNITY_END();
 }

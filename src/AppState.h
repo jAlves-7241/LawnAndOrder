@@ -174,6 +174,22 @@ void     resetI2cRecoveryCount();
 bool     isI2cBusReady();
 void     setI2cBusReady(bool ready);
 
+// Compile-time / runtime ESP32 GPIO safety predicates (ESP32-WROOM/WROVER).
+// Excludes non-existent pins (20, 24, 28..31), SPI flash (6..11), UART0 (1, 3),
+// and input-only GPIOs (>=34). Relay outputs additionally exclude strapping pins (0, 2, 12, 15).
+constexpr bool isValidEsp32IoPin(int pin) {
+    return (pin >= 0 && pin < 34) &&
+           pin != 1 && pin != 3 &&
+           !(pin >= 6 && pin <= 11) &&
+           pin != 20 && pin != 24 &&
+           !(pin >= 28 && pin <= 31);
+}
+
+constexpr bool isSafeEsp32RelayPin(int pin) {
+    return isValidEsp32IoPin(pin) &&
+           pin != 0 && pin != 2 && pin != 12 && pin != 15;
+}
+
 // Tracks whether the Task Watchdog Timer (TWDT) is initialized and watching loopTask.
 bool     isWdtHealthy();
 void     setWdtHealthy(bool healthy);

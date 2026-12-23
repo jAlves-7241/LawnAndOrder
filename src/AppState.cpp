@@ -46,10 +46,6 @@ static_assert(BACKLIGHT_TIMEOUT_MIN_MS <= BACKLIGHT_TIMEOUT_DEFAULT_MS &&
               BACKLIGHT_TIMEOUT_MAX_MS < BACKLIGHT_TIMEOUT_NEVER,
               "Backlight timeout bounds must be ordered below BACKLIGHT_TIMEOUT_NEVER");
 
-static constexpr bool _isValidEsp32IoPin(int pin) {
-    // Require output + internal pull-up capable GPIOs (0..33), excluding SPI flash pins (6..11).
-    return (pin >= 0 && pin < 34) && !(pin >= 6 && pin <= 11);
-}
 static constexpr bool _allPinsDistinct(const int* pins, size_t n) {
     for (size_t i = 0; i < n; i++) {
         for (size_t j = i + 1; j < n; j++) {
@@ -62,12 +58,13 @@ static constexpr int kConfiguredPins[] = {
     PIN_RELAY_1, PIN_RELAY_2, PIN_RELAY_3, PIN_RELAY_4,
     PIN_SDA, PIN_SCL, PIN_CLK, PIN_DT, PIN_SW
 };
-static_assert(_isValidEsp32IoPin(PIN_RELAY_1) && _isValidEsp32IoPin(PIN_RELAY_2) &&
-              _isValidEsp32IoPin(PIN_RELAY_3) && _isValidEsp32IoPin(PIN_RELAY_4) &&
-              _isValidEsp32IoPin(PIN_SDA) && _isValidEsp32IoPin(PIN_SCL) &&
-              _isValidEsp32IoPin(PIN_CLK) && _isValidEsp32IoPin(PIN_DT) &&
-              _isValidEsp32IoPin(PIN_SW),
-              "Configured GPIO pins must be valid ESP32 I/O pins with pull-up support (0..33, excluding 6..11)");
+static_assert(isSafeEsp32RelayPin(PIN_RELAY_1) && isSafeEsp32RelayPin(PIN_RELAY_2) &&
+              isSafeEsp32RelayPin(PIN_RELAY_3) && isSafeEsp32RelayPin(PIN_RELAY_4),
+              "Configured relay GPIO pins must be valid, non-strapping ESP32 I/O pins");
+static_assert(isValidEsp32IoPin(PIN_SDA) && isValidEsp32IoPin(PIN_SCL) &&
+              isValidEsp32IoPin(PIN_CLK) && isValidEsp32IoPin(PIN_DT) &&
+              isValidEsp32IoPin(PIN_SW),
+              "Configured peripheral GPIO pins must be valid ESP32 I/O pins (excluding UART0, SPI flash, and non-existent pins)");
 static_assert(_allPinsDistinct(kConfiguredPins, sizeof(kConfiguredPins) / sizeof(kConfiguredPins[0])),
               "Configured GPIO pins (relays, I2C, encoder) must be pairwise distinct");
 
