@@ -59,8 +59,12 @@ void resetAllTestMocks() {
     _mock_wdt_add_calls = 0;
     _mock_wdt_reset_calls = 0;
     _mock_wdt_reset_while_paused = 0;
+    _mock_wdt_reconfigure_calls = 0;
+    _mock_wdt_timeout_ms = (uint32_t)WDT_TIMEOUT_S * 1000UL;
+    _mock_wdt_max_timeout_ms = (uint32_t)WDT_TIMEOUT_S * 1000UL;
     _mock_wdt_paused = false;
     _mock_wdt_add_fail = false;
+    _mock_wdt_reconfigure_fail_after = -1;
     resetI2cRecoveryCount();
     setI2cBusReady(true);
     setWdtHealthy(true);

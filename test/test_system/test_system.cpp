@@ -640,9 +640,12 @@ static void test_factory_reset_power_loss_and_flash_failure_never_resurrect_hist
     TEST_ASSERT_TRUE(wiped);
     LittleFS.end(); // power loss before storage.clear()
     _mock_wdt_delete_calls = 0;
+    _mock_wdt_reconfigure_calls = 0;
 
     bootFresh();
     TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_delete_calls);
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_reconfigure_calls);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)WDT_TIMEOUT_S * 1000UL, _mock_wdt_timeout_ms);
     TEST_ASSERT_FALSE(gState.setup_done);
     TEST_ASSERT_TRUE(ui.inSetup());
     TEST_ASSERT_TRUE(history.isReady());

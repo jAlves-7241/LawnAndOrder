@@ -35,6 +35,8 @@ static_assert(TIMEZONE_OFFSET >= -12 && TIMEZONE_OFFSET <= 14,
               "TIMEZONE_OFFSET must be within -12..+14 hours");
 static_assert(WDT_TIMEOUT_S >= 1 && WDT_TIMEOUT_S <= 60,
               "WDT_TIMEOUT_S must be within 1..60 seconds");
+static_assert(WDT_FORMAT_TIMEOUT_S >= WDT_TIMEOUT_S && WDT_FORMAT_TIMEOUT_S <= 120,
+              "WDT_FORMAT_TIMEOUT_S must be within WDT_TIMEOUT_S..120 seconds");
 static_assert(RELAY_DEADTIME_MS > 0,
               "RELAY_DEADTIME_MS must be > 0 ms");
 static_assert(ZONE_WAIT_DELAY_MS >= RELAY_DEADTIME_MS,

@@ -34,17 +34,29 @@ static uint8_t _computePendingOverlap(const char pendLines[][HIST_CANON_BUF], ui
     return 0;
 }
 
-// Pause TWDT around synchronous LittleFS full-partition erases, which can exceed WDT_TIMEOUT_S (8 s)
-// on slow/aged SPI NOR flash without yielding to loop().
-struct ScopedWdtPause {
-    bool paused = false;
-    ScopedWdtPause() {
+// Temporarily extend TWDT timeout around synchronous LittleFS full-partition erases,
+// which can exceed WDT_TIMEOUT_S (8 s) on slow/aged SPI NOR flash without yielding to
+// loop(), while keeping loopTask protected by a hard upper bound if flash hangs.
+struct ScopedWdtExtend {
+    bool extended = false;
+    ScopedWdtExtend() {
         esp_task_wdt_reset();
-        paused = (esp_task_wdt_delete(NULL) == 0);
+        esp_task_wdt_config_t cfg = {};
+        cfg.timeout_ms = (uint32_t)WDT_FORMAT_TIMEOUT_S * 1000UL;
+        cfg.idle_core_mask = (1 << 0);
+        cfg.trigger_panic = true;
+        extended = (esp_task_wdt_reconfigure(&cfg) == 0);
+        if (extended) {
+            esp_task_wdt_reset();
+        }
     }
-    ~ScopedWdtPause() {
-        if (paused) {
-            if (esp_task_wdt_add(NULL) != 0) {
+    ~ScopedWdtExtend() {
+        if (extended) {
+            esp_task_wdt_config_t cfg = {};
+            cfg.timeout_ms = (uint32_t)WDT_TIMEOUT_S * 1000UL;
+            cfg.idle_core_mask = (1 << 0);
+            cfg.trigger_panic = true;
+            if (esp_task_wdt_reconfigure(&cfg) != 0) {
                 setWdtHealthy(false);
                 LOG_E(TXT_LOG_TAG_SYS, TXT_LOG_WDT_RESUME_FAIL);
             } else {
@@ -203,7 +215,7 @@ bool History::_formatAndRemount(bool persistNvs, bool* outWiped, bool resetCache
     LittleFS.end(); // Defensive: guarantee VFS is unregistered before formatting
     bool formatted = false;
     {
-        ScopedWdtPause wdtPause;
+        ScopedWdtExtend wdtExtend;
         // Unconditionally format rather than LittleFS.begin(true): begin(true) only formats
         // when mount fails, so a transiently unmounted partition would mount without wiping files.
         formatted = LittleFS.format();
@@ -293,7 +305,7 @@ bool History::_mountLittleFs(bool formatOnFail) {
         if (formatOnFail && !storage.hasHistoryData()) {
             formatAttempted = true;
             {
-                ScopedWdtPause wdtPause;
+                ScopedWdtExtend wdtExtend;
                 _ready = LittleFS.begin(true); // nothing to lose
             }
             if (_ready) {
@@ -469,6 +481,28 @@ void History::_recordNow(const HistoryEntry& entry) {
     _formatEntryZones(entry, zSummary, sizeof(zSummary));
 #endif
 
+    // Preserve strict FIFO chronological order when surviving entries sit in
+    // HIST_PENDING_FILE (e.g. after a failed boot replay, failed non-forced clear,
+    // or failed rotation fallback followed by corrupt-line scrubbing below capacity).
+    bool replayedPending = false;
+    if (_lineCount < HISTORY_MAX_ENTRIES && _fileSize(HIST_PENDING_FILE) > 0) {
+        bool replayedOk = false;
+        File pf = LittleFS.open(HIST_PENDING_FILE, "r");
+        if (pf) {
+            replayedOk = _replayPendingToHistory(pf);
+            pf.close();
+        }
+        if (replayedOk) {
+            _removeOrTruncatePendingFile();
+            _rebuildIndexFromDisk(false);
+            replayedPending = true;
+        } else {
+            (void)_appendPendingLine(line);
+            LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
+            return;
+        }
+    }
+
     if (_lineCount >= HISTORY_MAX_ENTRIES) {
 #if LOG_LEVEL >= LVL_INFO
         uint16_t prevCount = _lineCount;
@@ -486,6 +520,8 @@ void History::_recordNow(const HistoryEntry& entry) {
             } else {
                 storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
             }
+        } else if (replayedPending) {
+            storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
         }
         return;   // <-- NAO salvar NVS aqui
     }
@@ -493,6 +529,9 @@ void History::_recordNow(const HistoryEntry& entry) {
     // Caminho sincrono: salvar ficheiro + flush + ler tamanho ja persistido + NVS
     uint32_t fsize = 0;
     if (!_appendCsvLine(line, &fsize)) {
+        if (replayedPending) {
+            storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
+        }
         LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
         return;
     }

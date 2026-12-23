@@ -612,15 +612,17 @@ static void test_history_periodic_remount_and_force_repair(void) {
     TEST_ASSERT_EQUAL_UINT8(0, history._mountRetryAttempts);
     TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
 
-    // Persistent mount failure can be explicitly repaired via clear(true) with TWDT paused/resumed
+    // Persistent mount failure can be explicitly repaired via clear(true) with TWDT extended/restored
     LittleFS.mountFail = true;
     TEST_ASSERT_FALSE(history.begin(true));
     TEST_ASSERT_FALSE(history.isReady());
-    const uint32_t wdtDelBefore = _mock_wdt_delete_calls;
-    const uint32_t wdtAddBefore = _mock_wdt_add_calls;
+    const uint32_t wdtReconfBefore = _mock_wdt_reconfigure_calls;
+    _mock_wdt_max_timeout_ms = (uint32_t)WDT_TIMEOUT_S * 1000UL;
     TEST_ASSERT_TRUE(history.clear(true));
-    TEST_ASSERT_EQUAL_UINT32(wdtDelBefore + 1, _mock_wdt_delete_calls);
-    TEST_ASSERT_EQUAL_UINT32(wdtAddBefore + 1, _mock_wdt_add_calls);
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_delete_calls);
+    TEST_ASSERT_EQUAL_UINT32(wdtReconfBefore + 2, _mock_wdt_reconfigure_calls);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)WDT_FORMAT_TIMEOUT_S * 1000UL, _mock_wdt_max_timeout_ms);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)WDT_TIMEOUT_S * 1000UL, _mock_wdt_timeout_ms);
     TEST_ASSERT_FALSE(_mock_wdt_paused);
     TEST_ASSERT_TRUE(history.isReady());
     TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
@@ -1341,19 +1343,23 @@ static void test_history_clear_force_guard_during_watering_wdt_balance_and_chunk
 
     _mock_wdt_delete_calls = 0;
     _mock_wdt_add_calls = 0;
+    _mock_wdt_reconfigure_calls = 0;
+    _mock_wdt_max_timeout_ms = (uint32_t)WDT_TIMEOUT_S * 1000UL;
     gState.watering.active = true;
     TEST_ASSERT_FALSE(history.clear(true));
     TEST_ASSERT_FALSE(history.isReady());
     TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_delete_calls);
-    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_add_calls);
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_reconfigure_calls);
     TEST_ASSERT_FALSE(_mock_wdt_paused);
 
-    // 2. Once watering stops, clear(true) formats cleanly and balances ScopedWdtPause
+    // 2. Once watering stops, clear(true) formats cleanly and extends/restores TWDT without deleting loopTask
     gState.watering.active = false;
     TEST_ASSERT_TRUE(history.clear(true));
     TEST_ASSERT_TRUE(history.isReady());
-    TEST_ASSERT_EQUAL_UINT32(1, _mock_wdt_delete_calls);
-    TEST_ASSERT_EQUAL_UINT32(1, _mock_wdt_add_calls);
+    TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_delete_calls);
+    TEST_ASSERT_EQUAL_UINT32(2, _mock_wdt_reconfigure_calls);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)WDT_FORMAT_TIMEOUT_S * 1000UL, _mock_wdt_max_timeout_ms);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)WDT_TIMEOUT_S * 1000UL, _mock_wdt_timeout_ms);
     TEST_ASSERT_FALSE(_mock_wdt_paused);
 
     // 3. Multi-line export within a single 64-byte chunk preserves all lines cleanly across ticks
@@ -2412,20 +2418,21 @@ static void test_history_async_scan_read_error_active_watering_defer_and_64bit_b
 }
 
 static void test_history_wdt_resume_fail_tail_fallback_and_fault_paths(void) {
-    // 1. ScopedWdtPause failure sets isWdtHealthy(false) and logs TXT_LOG_WDT_RESUME_FAIL
+    // 1. ScopedWdtExtend restore failure sets isWdtHealthy(false) and logs TXT_LOG_WDT_RESUME_FAIL
     history.clear();
     LittleFS.files[HISTORY_FILE] = "2026-06-01T08:00,A,10,0,0,0\r\n";
-    _mock_wdt_add_fail = true;
+    _mock_wdt_reconfigure_fail_after = 1; // extend succeeds (call 0), restore fails (call 1)
     LittleFS.removeFail = true;
     Serial.reset();
-    (void)history.clear(true); // invokes _formatAndRemount() -> ScopedWdtPause
+    (void)history.clear(true); // invokes _formatAndRemount() -> ScopedWdtExtend
     LittleFS.removeFail = false;
-    _mock_wdt_add_fail = false;
+    _mock_wdt_reconfigure_fail_after = -1;
     TEST_ASSERT_FALSE(isWdtHealthy());
 #if LOG_LEVEL >= LVL_ERROR
     TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_WDT_RESUME_FAIL) != std::string::npos);
 #endif
-    TEST_ASSERT_EQUAL(0, esp_task_wdt_add(NULL));
+    esp_task_wdt_config_t restoreCfg = { (uint32_t)WDT_TIMEOUT_S * 1000UL, (1 << 0), true };
+    TEST_ASSERT_EQUAL(0, esp_task_wdt_reconfigure(&restoreCfg));
     setWdtHealthy(true);
 
     // 2. _readTailLines() falls back to full-file scan past >1152 B of corrupt tail
@@ -2495,6 +2502,82 @@ static void test_history_wdt_resume_fail_tail_fallback_and_fault_paths(void) {
 #endif
 }
 
+static void test_history_sync_record_replays_pending_fifo_and_handles_replay_fail(void) {
+    // 1. Surviving /hist_pend.txt below HISTORY_MAX_ENTRIES must be replayed BEFORE appending new entry
+    history.clear();
+    gState.rtc_valid = true;
+    HistoryEntry e0 = { 2026, 6, 1, 7, 0, { 5, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e0);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+
+    // Simulate surviving pending entry left behind after a failed boot replay or clear(false)
+    LittleFS.files[HIST_PENDING_FILE] = "2026-06-02T07:00,A,6,0,0,0\r\n";
+
+    HistoryEntry e2 = { 2026, 6, 3, 7, 0, { 7, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e2);
+
+    TEST_ASSERT_FALSE(LittleFS.exists(HIST_PENDING_FILE));
+    TEST_ASSERT_EQUAL_UINT16(3, history.entryCount());
+    HistoryEntry last[3] = {};
+    TEST_ASSERT_EQUAL_UINT8(3, history.readLast(3, last));
+    // Verify strict FIFO chronological order: e0 (Jun 1) -> pending (Jun 2) -> e2 (Jun 3)
+    TEST_ASSERT_EQUAL_UINT8(1, last[0].day);
+    TEST_ASSERT_EQUAL_UINT8(2, last[1].day);
+    TEST_ASSERT_EQUAL_UINT8(3, last[2].day);
+    const size_t pos1 = LittleFS.files[HISTORY_FILE].find("2026-06-01T07:00,A,5,0,0,0");
+    const size_t pos2 = LittleFS.files[HISTORY_FILE].find("2026-06-02T07:00,A,6,0,0,0");
+    const size_t pos3 = LittleFS.files[HISTORY_FILE].find("2026-06-03T07:00,M,7,0,0,0");
+    TEST_ASSERT_TRUE(pos1 != std::string::npos && pos2 != std::string::npos && pos3 != std::string::npos);
+    TEST_ASSERT_TRUE(pos1 < pos2 && pos2 < pos3);
+
+    // 2. If HISTORY_FILE is transiently unreadable/unwritable during pending replay, new entry is
+    //    journaled behind the older pending line to preserve FIFO order instead of being lost/reordered.
+    LittleFS.files[HIST_PENDING_FILE] = "2026-06-04T07:00,A,8,0,0,0\r\n";
+    LittleFS.openFailPath = HISTORY_FILE;
+    HistoryEntry e4 = { 2026, 6, 5, 7, 0, { 9, 0, 0, 0 }, WaterTrigger::CUSTOM, 0 };
+    Serial.reset();
+    history.record(e4);
+    LittleFS.openFailPath.clear();
+    TEST_ASSERT_TRUE(LittleFS.exists(HIST_PENDING_FILE));
+    const size_t p4 = LittleFS.files[HIST_PENDING_FILE].find("2026-06-04T07:00,A,8,0,0,0");
+    const size_t p5 = LittleFS.files[HIST_PENDING_FILE].find("2026-06-05T07:00,C,9,0,0,0");
+    TEST_ASSERT_TRUE(p4 != std::string::npos && p5 != std::string::npos && p4 < p5);
+
+    // Once HISTORY_FILE recovers, next record replays both pending entries before appending e5
+    HistoryEntry e5 = { 2026, 6, 6, 7, 0, { 4, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+    history.record(e5);
+    TEST_ASSERT_FALSE(LittleFS.exists(HIST_PENDING_FILE));
+    TEST_ASSERT_EQUAL_UINT16(6, history.entryCount());
+    TEST_ASSERT_EQUAL_UINT8(3, history.readLast(3, last));
+    TEST_ASSERT_EQUAL_UINT8(4, last[0].day);
+    TEST_ASSERT_EQUAL_UINT8(5, last[1].day);
+    TEST_ASSERT_EQUAL_UINT8(6, last[2].day);
+
+    // 3. When replaying /hist_pend.txt pushes _lineCount to HISTORY_MAX_ENTRIES, the new record
+    //    seamlessly enters async rotation rather than appending past capacity synchronously.
+    history.clear();
+    std::string almostFull;
+    almostFull.reserve((HISTORY_MAX_ENTRIES - 1) * 30);
+    for (int i = 0; i < HISTORY_MAX_ENTRIES - 1; i++) {
+        almostFull.append("2026-06-01T07:00,A,5,0,0,0\r\n");
+    }
+    LittleFS.files[HISTORY_FILE] = almostFull;
+    history._lineCount = HISTORY_MAX_ENTRIES - 1;
+    LittleFS.files[HIST_PENDING_FILE] = "2026-06-07T07:00,A,5,0,0,0\r\n";
+    HistoryEntry eCap = { 2026, 6, 8, 7, 0, { 6, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(eCap);
+    TEST_ASSERT_TRUE(history.isRotating());
+    int guard = 0;
+    while (history.isRotating() && guard++ < 5000) {
+        history.update();
+    }
+    TEST_ASSERT_FALSE(history.isRotating());
+    TEST_ASSERT_FALSE(LittleFS.exists(HIST_PENDING_FILE));
+    TEST_ASSERT_EQUAL_UINT8(2, history.readLast(2, last));
+    TEST_ASSERT_EQUAL_UINT8(7, last[0].day);
+    TEST_ASSERT_EQUAL_UINT8(8, last[1].day);
+}
+
 };
 
 int main(void) {
@@ -2546,5 +2629,6 @@ int main(void) {
     RUN_UT(test_history_over_8_pending_dedup_no_loss_and_cap_enforcement);
     RUN_UT(test_history_async_scan_read_error_active_watering_defer_and_64bit_backoff);
     RUN_UT(test_history_wdt_resume_fail_tail_fallback_and_fault_paths);
+    RUN_UT(test_history_sync_record_replays_pending_fifo_and_handles_replay_fail);
     return UNITY_END();
 }

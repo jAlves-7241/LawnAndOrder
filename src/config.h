@@ -142,6 +142,7 @@
 // ── Otimizações e Segurança ───────────────────────────────
 #define RELAY_DEADTIME_MS 20UL // Tempo de espera (dead time) de relés em ms
 #define WDT_TIMEOUT_S 8        // Watchdog timeout em segundos
+#define WDT_FORMAT_TIMEOUT_S 60 // Watchdog timeout alargado (s) durante formatacao LittleFS
 #define SUSPEND_DEFAULT_DAYS 3 // Dias padrão para suspensão de rega
 #define SAFETY_GAP_SEC 7200UL  // Tempo de segurança (em segundos) para evitar regas duplas. Valor seguro: 7200 (2h)
 #define DST_DUP_WINDOW_S 7200UL // Janela (2 h) para bloquear duplicacao do mesmo slot no recuo DST
