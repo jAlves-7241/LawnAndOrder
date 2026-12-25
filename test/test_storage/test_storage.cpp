@@ -1427,25 +1427,29 @@ static void test_storage_mirror_write_failure_arms_heal_with_backoff_and_does_no
     storage.saveLastTriggers(trig, MAX_SLOTS_PER_MODE);
     TEST_ASSERT_FALSE(storage.hasPendingTriggersSave());
 
-    // First retry at +5 s fails mirror again -> escalates backoff to 30 s and flags persist error
-    Preferences::writeFailAfter = 1;
+    // First retry at +5 s fails write to the missing mirror slot -> escalates backoff to 30 s and flags persist error
+    Preferences::putBytesFail = true;
     advanceMockMillis(5000UL);
     storage.update();
-    Preferences::writeFailAfter = -1;
+    Preferences::putBytesFail = false;
+    TEST_ASSERT_FALSE(storage._savePending);
     TEST_ASSERT_TRUE(storage._healPending);
     TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
     TEST_ASSERT_TRUE(storage.hasPersistentSaveError());
 
     // Only 5 s later: still inside 30 s backoff window, so must not retry yet
-    Preferences::writeFailAfter = 1;
+    Preferences::putBytesFail = true;
     advanceMockMillis(5000UL);
     storage.update();
-    Preferences::writeFailAfter = -1;
+    Preferences::putBytesFail = false;
     TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
 
-    // After remaining 25 s (total 30 s), mirror heals cleanly and clears persist error
+    // After remaining 25 s (total 30 s), single-write mirror heal succeeds (even when a
+    // second immediate write would fail, because KEY_CFG already holds the identical blob)
+    Preferences::writeFailAfter = 1;
     advanceMockMillis(25000UL);
     storage.update();
+    Preferences::writeFailAfter = -1;
     TEST_ASSERT_FALSE(storage.hasPendingSave());
     TEST_ASSERT_FALSE(storage._healPending);
     TEST_ASSERT_TRUE(storage._backupSeeded);

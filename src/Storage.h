@@ -133,7 +133,7 @@ public:
 
     // Erase the entire NVS namespace (factory reset).
     // Returns false if NVS is unavailable or the erase fails.
-    bool clear();
+    bool clear(bool resetPendingRam = true);
 
     // Two-phase write-ahead factory reset intent (`rst_p`) so NVS + LittleFS wipes stay
     // atomic across power loss and LittleFS format failures without resurrecting stale data.

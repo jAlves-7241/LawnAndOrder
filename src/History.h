@@ -45,6 +45,7 @@ public:
 private:
     UNIT_TEST_FRIEND
     bool     _ready = false;
+    bool     _indexValid = true; // false if a disk scan/cache populate hit an I/O read error
     uint16_t _lineCount = 0;   // cached line count - avoids re-reading file on every record()
     uint32_t _lastMountRetryMs = 0;
     uint8_t  _mountRetryAttempts = 0;

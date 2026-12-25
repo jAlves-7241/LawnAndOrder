@@ -171,7 +171,7 @@ static void _formatEntryZones(const HistoryEntry& entry, char* out, size_t len) 
 static bool _clearPendingResetFlag() {
     if (!storage.isHistoryWipePending()) return true;
     return storage.isFactoryResetPending()
-        ? storage.clear()
+        ? storage.clear(false)
         : storage.clearHistoryWipePending();
 }
 
@@ -209,6 +209,7 @@ void History::_resetExportState() {
 }
 
 void History::_clearRamCache() {
+    _indexValid = true;
     _lineCount = 0;
     _cacheCount = 0;
     _rotCorruptLines = 0;
@@ -279,7 +280,7 @@ bool History::_handlePendingWipeOnBoot() {
     clear(true, false, &wiped);
     if (wiped) {
         const bool nvsCleared = storage.isFactoryResetPending()
-            ? storage.clear()
+            ? storage.clear(false)
             : storage.clearHistoryWipePending();
         if (!nvsCleared) {
             // Keep History offline while the pending-wipe marker stays in NVS so newly
@@ -298,7 +299,7 @@ bool History::_handlePendingWipeOnBoot() {
         return _ready;
     }
     if (storage.isFactoryResetPending()) {
-        storage.clearDataKeysKeepHistoryWipe();
+        storage.clearDataKeysKeepHistoryWipe(false);
     }
     LittleFS.end();
     setOffline(savedRetryAttempts, true);
@@ -402,8 +403,7 @@ void History::_loadOrRebuildIndex() {
             }
         }
         uint8_t maxExpected = (_lineCount < HISTORY_DISPLAY) ? (uint8_t)_lineCount : HISTORY_DISPLAY;
-        if ((_lineCount == 0 && validCount != 0) ||
-            (_lineCount > 0 && (validCount == 0 || validCount > maxExpected))) {
+        if (validCount != maxExpected) {
             cacheValid = false;
         }
     }
@@ -411,6 +411,7 @@ void History::_loadOrRebuildIndex() {
         // Cache e total recuperados instantaneamente da NVS!
         for (int i = 0; i < HISTORY_DISPLAY; i++) _cache[i] = tempCache[i];
         _cacheCount = validCount;
+        _indexValid = true;
         _revision++;
         LOG_D(TXT_LOG_TAG_HIST, TXT_LOG_HIST_NVS_LOAD, (int)_lineCount);
     } else {
@@ -430,6 +431,7 @@ void History::_loadOrRebuildIndex() {
 bool History::begin(bool formatOnFail) {
     _closeRotationFiles();
     _resetExportState();
+    _indexValid = true;
     _rotPendingLine[0] = '\0';
     _rotCorruptLines = 0;
     _defHead = 0;
@@ -493,6 +495,12 @@ void History::_recordNow(const HistoryEntry& entry) {
     _formatEntryZones(entry, zSummary, sizeof(zSummary));
 #endif
 
+    // If a prior disk rebuild or cache populate failed with an I/O read error,
+    // attempt to resync the RAM index before deciding rotation/persisting hblob.
+    if (!_indexValid) {
+        _rebuildIndexFromDisk(false);
+    }
+
     // Preserve strict FIFO chronological order when surviving entries sit in
     // HIST_PENDING_FILE (e.g. after a failed boot replay, failed non-forced clear,
     // or failed rotation fallback followed by corrupt-line scrubbing below capacity).
@@ -529,11 +537,17 @@ void History::_recordNow(const HistoryEntry& entry) {
                   (unsigned)entry.hour, (unsigned)entry.min, zSummary);
             if (_rotState != RotState::IDLE) {
                 LOG_I(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_START, (unsigned)prevCount);
-            } else {
-                storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
+            } else if (_indexValid) {
+                const uint32_t curSize = _currentFileSize();
+                if (_lineCount == 0 || curSize > 0) {
+                    storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, curSize);
+                }
             }
-        } else if (replayedPending) {
-            storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
+        } else if (replayedPending && _indexValid) {
+            const uint32_t curSize = _currentFileSize();
+            if (_lineCount == 0 || curSize > 0) {
+                storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, curSize);
+            }
         }
         return;   // <-- NAO salvar NVS aqui
     }
@@ -541,8 +555,11 @@ void History::_recordNow(const HistoryEntry& entry) {
     // Caminho sincrono: salvar ficheiro + flush + ler tamanho ja persistido + NVS
     uint32_t fsize = 0;
     if (!_appendCsvLine(line, &fsize)) {
-        if (replayedPending) {
-            storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _currentFileSize());
+        if (replayedPending && _indexValid) {
+            const uint32_t curSize = _currentFileSize();
+            if (_lineCount == 0 || curSize > 0) {
+                storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, curSize);
+            }
         }
         LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FILE_ERR);
         return;
@@ -551,7 +568,9 @@ void History::_recordNow(const HistoryEntry& entry) {
 
     _pushCache(entry);
 
-    storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, fsize);
+    if (_indexValid && (_lineCount == 0 || fsize > 0)) {
+        storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, fsize);
+    }
     LOG_I(TXT_LOG_TAG_HIST, TXT_LOG_HIST_LOGGED,
           serialTriggerName(entry.trigger),
           (unsigned)entry.year, (unsigned)entry.month, (unsigned)entry.day,
@@ -1172,11 +1191,13 @@ bool History::_rebuildIndexFromDisk(bool persistNvs) {
     _lineCount = 0;
 
     if (!_ready) {
+        _indexValid = false;
         _revision++;
         return false;
     }
 
     if (!LittleFS.exists(HISTORY_FILE)) {
+        _indexValid = true;
         _revision++;
         if (persistNvs) {
             storage.saveHistoryCache(_cache, sizeof(_cache), 0, 0);
@@ -1186,6 +1207,7 @@ bool History::_rebuildIndexFromDisk(bool persistNvs) {
 
     File f = LittleFS.open(HISTORY_FILE, "r");
     if (!f) {
+        _indexValid = false;
         _revision++;
         return false;
     }
@@ -1205,8 +1227,10 @@ bool History::_rebuildIndexFromDisk(bool persistNvs) {
     _lineCount = validLines;
     _revision++;
     if (readErr) {
+        _indexValid = false;
         return false;
     }
+    _indexValid = true;
     if (persistNvs) {
         storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, fsize);
     }
@@ -1577,17 +1601,18 @@ void History::_stepRotationFinish() {
         _lastRotFailMs = 0;
         _lineCount = _rotCopied + pendingWritten;
         bool cacheSyncOk = true;
-        if (_rotHadPriorPending || _rotCorruptLines > 0 || _lineCount < _cacheCount) {
-            // Resync RAM cache when prior pending entries merged or corrupt lines were scrubbed
+        if (_rotHadPriorPending || _rotCorruptLines > 0 || _lineCount < _cacheCount || !_indexValid) {
+            // Resync RAM cache when prior pending entries merged, corrupt lines were scrubbed,
+            // or prior RAM index was untrusted.
             bool popReadErr = false;
             _populateCache(&popReadErr);
             cacheSyncOk = !popReadErr;
+            _indexValid = cacheSyncOk;
         }
 
         // Salvar NVS agora que _lineCount e correto E cache ja foi atualizado
-        if (cacheSyncOk) {
-            uint32_t fsize = _currentFileSize();
-            storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, fsize);
+        if (cacheSyncOk && _indexValid && (_lineCount == 0 || _rotExpectedBytes > 0)) {
+            storage.saveHistoryCache(_cache, sizeof(_cache), _lineCount, _rotExpectedBytes);
         }
         if (_rotCorruptLines > 0) {
             LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_ROT_CORRUPT_SUM,
@@ -1610,10 +1635,17 @@ void History::_stepRotationFinish() {
                 allFallbackOk = false;
             }
             if (!_rotPendingInFile && !_appendCsvLine(_rotPendingLine)) {
+                if (allFallbackOk && LittleFS.exists(HIST_PENDING_FILE)) {
+                    _removeOrTruncatePendingFile();
+                }
+                (void)_appendPendingLine(_rotPendingLine);
                 allFallbackOk = false;
             }
         } else {
             allFallbackOk = _appendCsvLine(_rotPendingLine);
+            if (!allFallbackOk && !_rotPendingInFile) {
+                (void)_appendPendingLine(_rotPendingLine);
+            }
         }
         if (allFallbackOk && LittleFS.exists(HIST_PENDING_FILE)) {
             _removeOrTruncatePendingFile();

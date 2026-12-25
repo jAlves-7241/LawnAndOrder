@@ -565,9 +565,22 @@ bool Storage::_saveInternal(bool isRetry) {
 
     // Seed the alternate slot on first save (or after recovering from a damaged slot)
     // so two valid copies exist immediately without waiting for a second user edit.
+    // Skip rewriting the mirror slot if it already holds an intact, identical copy
+    // (halves flash wear on single-slot heals and prevents infinite 30-min wear loops
+    // on degraded/nearly-full NVS partitions).
     if (!_backupSeeded) {
         uint8_t mirror = (uint8_t)(1U - target);
-        if (prefs.putBytes(slotKeys[mirror], &slot, sizeof(slot)) == sizeof(slot)) {
+        AppConfigSlot existingMirror = {};
+        const bool mirrorMatches =
+            (prefs.getBytes(slotKeys[mirror], &existingMirror, sizeof(existingMirror)) == sizeof(existingMirror) &&
+             existingMirror.magic == CFG_SLOT_MAGIC &&
+             existingMirror.version == NVS_VERSION &&
+             existingMirror.seq != 0 &&
+             existingMirror.slot_crc16 == _crc16(reinterpret_cast<const uint8_t*>(&existingMirror),
+                                                 offsetof(AppConfigSlot, slot_crc16)) &&
+             memcmp(&blob, &existingMirror.blob, sizeof(blob)) == 0);
+        if (mirrorMatches ||
+            prefs.putBytes(slotKeys[mirror], &slot, sizeof(slot)) == sizeof(slot)) {
             _backupSeeded = true;
         } else {
             // Primary write succeeded, so keep _savePending=false (do not block sched_tr),
@@ -686,7 +699,7 @@ void Storage::_resetRamMetadata() {
 }
 
 // ─────────────────────────────────────────────────────────
-bool Storage::clear() {
+bool Storage::clear(bool resetPendingRam) {
     if (!_ready && !tryReopen()) {
         LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_NS_FAIL);
         return false;
@@ -695,7 +708,14 @@ bool Storage::clear() {
         LOG_E(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_WRITE_FAIL, TXT_LOG_NVS_PART_CFG);
         return false;
     }
-    _resetRamMetadata();
+    if (resetPendingRam) {
+        _resetRamMetadata();
+    } else {
+        _configSeq = 0;
+        _activeSlot = 0;
+        _backupSeeded = false;
+        _lastLoadResult = ConfigLoadResult::EMPTY;
+    }
     LOG_I(TXT_LOG_TAG_STORAGE, TXT_LOG_MEM_CLEARED);
     return true;
 }

@@ -2611,6 +2611,98 @@ static void test_history_format_after_end_explicit_label_and_export_replays_pend
     TEST_ASSERT_TRUE(Serial.outputBuffer.find("2026-06-15T09:15,M,6,0,0,0") != std::string::npos);
 }
 
+static void test_history_index_invalid_prevents_hblob_poison_and_double_fault_journals_pending(void) {
+    // 1. Transient disk read error during _rebuildIndexFromDisk() marks _indexValid=false
+    //    so a subsequent record() never persists a truncated (partialCount, fullFileSize) hblob,
+    //    and self-heals once LittleFS reads recover.
+    gState.rtc_valid = true;
+    for (int d = 1; d <= 5; d++) {
+        HistoryEntry e = { 2026, 6, (uint8_t)d, 8, 0, { (uint8_t)d, 0, 0, 0 }, WaterTrigger::AUTO, 0 };
+        history.record(e);
+    }
+    TEST_ASSERT_EQUAL_UINT16(5, history.entryCount());
+
+    LittleFS.readFail = true;
+    TEST_ASSERT_FALSE(history._rebuildIndexFromDisk(true));
+    TEST_ASSERT_FALSE(history._indexValid);
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+
+    // Record while read still fails: append succeeds, but hblob MUST NOT be poisoned with count=1!
+    HistoryEntry e6 = { 2026, 6, 6, 8, 0, { 6, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e6);
+    LittleFS.readFail = false;
+
+    HistoryEntry nvsCache[HISTORY_DISPLAY] = {};
+    uint16_t nvsCount = 0;
+    uint32_t nvsSize = 0;
+    TEST_ASSERT_TRUE(storage.loadHistoryCache(nvsCache, sizeof(nvsCache), nvsCount, &nvsSize));
+    TEST_ASSERT_EQUAL_UINT16(5, nvsCount); // still the pre-fault hblob, NOT poisoned count=1!
+
+    // Next record self-heals _indexValid and updates hblob to the true count (7)
+    HistoryEntry e7 = { 2026, 6, 7, 8, 0, { 7, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e7);
+    TEST_ASSERT_TRUE(history._indexValid);
+    TEST_ASSERT_EQUAL_UINT16(7, history.entryCount());
+    TEST_ASSERT_TRUE(storage.loadHistoryCache(nvsCache, sizeof(nvsCache), nvsCount, &nvsSize));
+    TEST_ASSERT_EQUAL_UINT16(7, nvsCount);
+
+    // 2. Partial NVS cache (1 entry when _lineCount == 7) is rejected on boot and rebuilt cleanly
+    HistoryEntry partialCache[HISTORY_DISPLAY] = {};
+    partialCache[0] = e7;
+    storage.saveHistoryCache(partialCache, sizeof(partialCache), 7, nvsSize);
+    history = History();
+    TEST_ASSERT_TRUE(history.begin());
+    TEST_ASSERT_EQUAL_UINT16(7, history.entryCount());
+    HistoryEntry last3[HISTORY_DISPLAY] = {};
+    TEST_ASSERT_EQUAL_UINT8(HISTORY_DISPLAY, history.readLast(HISTORY_DISPLAY, last3));
+    TEST_ASSERT_EQUAL_UINT8(5, last3[0].day);
+    TEST_ASSERT_EQUAL_UINT8(6, last3[1].day);
+    TEST_ASSERT_EQUAL_UINT8(7, last3[2].day);
+
+    // 3. Double-fault in _stepRotationFinish() (_rotPendingInFile == false, rename fails,
+    //    and _appendCsvLine to HISTORY_FILE fails) journals _rotPendingLine to HIST_PENDING_FILE.
+    history.clear();
+    std::string fullCsv;
+    fullCsv.reserve(HISTORY_MAX_ENTRIES * 30);
+    for (int i = 0; i < HISTORY_MAX_ENTRIES; i++) {
+        fullCsv.append("2026-06-01T07:00,A,5,0,0,0\r\n");
+    }
+    LittleFS.files[HISTORY_FILE] = fullCsv;
+    history._rebuildIndexFromDisk(true);
+    TEST_ASSERT_EQUAL_UINT16(HISTORY_MAX_ENTRIES, history.entryCount());
+
+    // Fail opening HIST_PENDING_FILE at rotation start so _rotPendingInFile == false
+    LittleFS.openFailPath = HIST_PENDING_FILE;
+    HistoryEntry eRot = { 2026, 6, 20, 9, 30, { 9, 0, 0, 0 }, WaterTrigger::CUSTOM, 0 };
+    history.record(eRot);
+    LittleFS.openFailPath.clear();
+    TEST_ASSERT_TRUE(history.isRotating());
+    TEST_ASSERT_FALSE(history._rotPendingInFile);
+
+    // Step until FINISHING, then fail rename AND fail opening HISTORY_FILE for fallback append
+    int guard = 0;
+    while (history._rotState != History::RotState::FINISHING && guard++ < 5000) {
+        history.update();
+    }
+    LittleFS.renameFail = true;
+    LittleFS.openFailPath = HISTORY_FILE;
+    history.update();
+    LittleFS.renameFail = false;
+    LittleFS.openFailPath.clear();
+
+    // _rotPendingLine must have been journaled to HIST_PENDING_FILE instead of dropped
+    TEST_ASSERT_TRUE(LittleFS.exists(HIST_PENDING_FILE));
+    TEST_ASSERT_TRUE(LittleFS.files[HIST_PENDING_FILE].find("2026-06-20T09:30,C,9,0,0,0") != std::string::npos);
+
+    // 4. Deferred factory-reset wipe in History::begin() preserves post-reset _savePending in Storage
+    TEST_ASSERT_TRUE(storage.beginFactoryReset());
+    storage._savePending = true;
+    history = History();
+    TEST_ASSERT_TRUE(history.begin());
+    TEST_ASSERT_TRUE(storage._savePending);
+    storage._resetRamMetadata();
+}
+
 };
 
 int main(void) {
@@ -2664,5 +2756,6 @@ int main(void) {
     RUN_UT(test_history_wdt_resume_fail_tail_fallback_and_fault_paths);
     RUN_UT(test_history_sync_record_replays_pending_fifo_and_handles_replay_fail);
     RUN_UT(test_history_format_after_end_explicit_label_and_export_replays_pending);
+    RUN_UT(test_history_index_invalid_prevents_hblob_poison_and_double_fault_journals_pending);
     return UNITY_END();
 }
