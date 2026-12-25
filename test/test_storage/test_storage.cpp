@@ -22,10 +22,10 @@ static void recomputeHexCrc(char* hex) {
 }
 
 static void test_storage_export_hex_length_and_format(void) {
-    char hex[128] = {};
+    char hex[sizeof(AppConfigBlob) * 2 + 1] = {};
     storage.exportConfigHex(hex, sizeof(hex));
 
-    // Must be exactly sizeof(AppConfigBlob) * 2 characters (72 for v5)
+    // Must be exactly sizeof(AppConfigBlob) * 2 characters (136 for v6)
     size_t expectedLen = sizeof(AppConfigBlob) * 2;
     TEST_ASSERT_EQUAL_UINT32(expectedLen, strlen(hex));
 
@@ -62,7 +62,7 @@ static void test_storage_export_and_import_roundtrip(void) {
     cs.slots[1].minute = 45;
 
     // 2. Export to hex
-    char hex[128] = {};
+    char hex[sizeof(AppConfigBlob) * 2 + 1] = {};
     storage.exportConfigHex(hex, sizeof(hex));
 
     // 3. Reset gState to default values
@@ -109,7 +109,7 @@ static void test_storage_import_rejects_invalid_inputs(void) {
     TEST_ASSERT_FALSE(storage.importConfigHex(invalidHex.c_str()));
 
     // 4. Invalid mode byte (> _COUNT) with recomputed valid CRC must be rejected by _validateImportBlob()
-    char hex[128] = {};
+    char hex[sizeof(AppConfigBlob) * 2 + 1] = {};
     storage.exportConfigHex(hex, sizeof(hex));
     // Blob byte 1 is mode (chars 2 and 3 in hex string)
     hex[2] = 'F';
@@ -251,7 +251,7 @@ static void test_storage_save_and_load_persistence(void) {
 }
 
 static void test_storage_rejects_corrupted_boolean_bytes(void) {
-    char hex[128] = {};
+    char hex[sizeof(AppConfigBlob) * 2 + 1] = {};
     storage.exportConfigHex(hex, sizeof(hex));
 
     // Find offset of auto_dst in hex string (offsetof * 2)
@@ -265,7 +265,7 @@ static void test_storage_rejects_corrupted_boolean_bytes(void) {
 }
 
 static void test_storage_duration_clamping_on_import(void) {
-    char hex[128] = {};
+    char hex[sizeof(AppConfigBlob) * 2 + 1] = {};
     storage.exportConfigHex(hex, sizeof(hex));
 
     // Zone 0 duration is at offsetof(AppConfigBlob, zones[0].duration_min)
@@ -288,7 +288,7 @@ static void test_storage_duration_clamping_on_import(void) {
 }
 
 static void test_storage_import_rejects_version_mismatch(void) {
-    char hex[128] = {};
+    char hex[sizeof(AppConfigBlob) * 2 + 1] = {};
     storage.exportConfigHex(hex, sizeof(hex));
 
     // Change version (first byte / 2 hex chars) to 0xFE
@@ -365,7 +365,7 @@ static void test_storage_dormant_custom_overlap_auto_respaced_vs_active_rejected
     MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO].slot_count = 2;
     MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO].slots[0] = { 8, 0 };
     MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO].slots[1] = { 8, 10 };
-    char badHex[128] = {};
+    char badHex[sizeof(AppConfigBlob) * 2 + 1] = {};
     storage.exportConfigHex(badHex, sizeof(badHex));
     TEST_ASSERT_FALSE(storage.importConfigHex(badHex));
 }
@@ -1445,7 +1445,7 @@ static void test_storage_mirror_write_failure_arms_heal_with_backoff_and_does_no
     TEST_ASSERT_EQUAL_UINT8(1, storage._saveRetryAttempts);
 
     // After remaining 25 s (total 30 s), single-write mirror heal succeeds (even when a
-    // second immediate write would fail, because KEY_CFG already holds the identical blob)
+    // second immediate write would fail, because KEY_CFG already holds the identical v6 blob)
     Preferences::writeFailAfter = 1;
     advanceMockMillis(25000UL);
     storage.update();
@@ -1504,7 +1504,7 @@ static void test_storage_sched_sup_removed_on_clear_and_unused_slots_zeroed(void
 
     // 2. Importing/loading config zeroes unused custom_slots[slot_count..MAX_SLOTS_PER_MODE-1]
     AppConfigBlob blob = {};
-    blob.version = NVS_VERSION;
+    storage._stateToBlob(blob);
     blob.mode = (uint8_t)AppMode::PERSONALIZADO;
     blob.backlight_timeout_ms = BACKLIGHT_TIMEOUT_DEFAULT_MS;
     blob.custom_ref_day = CUSTOM_REF_DAY_UNSET;
@@ -1574,6 +1574,260 @@ static void test_storage_disabled_zone_nonzero_duration_rejected_and_normalized(
     TEST_ASSERT_EQUAL_UINT8(0, gState.zones[1].duration_min);
 }
 
+static void test_storage_zone_names_roundtrip_import_validation_and_slot_fallback(void) {
+    auto blobToHex = [](const AppConfigBlob& b, char* out) {
+        static const char kHex[] = "0123456789ABCDEF";
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(&b);
+        for (size_t i = 0; i < sizeof(AppConfigBlob); i++) {
+            out[i * 2]     = kHex[p[i] >> 4];
+            out[i * 2 + 1] = kHex[p[i] & 0x0F];
+        }
+        out[sizeof(AppConfigBlob) * 2] = '\0';
+    };
+
+    // 1. saveZoneName() + NVS load() + export/import round-trip (136 hex)
+    gState.mode = AppMode::MEDIO;
+    gState.setup_done = true;
+    TEST_ASSERT_TRUE(storage.saveZoneName(0, "Horta"));
+    TEST_ASSERT_TRUE(storage.saveZoneName(1, "Z Sul"));
+    TEST_ASSERT_TRUE(storage.saveZoneName(2, "Patio-3"));
+    TEST_ASSERT_TRUE(storage.saveZoneName(3, "Piscina"));
+
+    char hex[sizeof(AppConfigBlob) * 2 + 1] = {};
+    storage.exportConfigHex(hex, sizeof(hex));
+    TEST_ASSERT_EQUAL_UINT32(136, strlen(hex));
+
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_EQUAL_STRING("Horta", gState.zones[0].name);
+    TEST_ASSERT_EQUAL_STRING("Z Sul", gState.zones[1].name);
+    TEST_ASSERT_EQUAL_STRING("Patio-3", gState.zones[2].name);
+    TEST_ASSERT_EQUAL_STRING("Piscina", gState.zones[3].name);
+
+    storage.clear();
+    initAppState();
+    TEST_ASSERT_TRUE(storage.importConfigHex(hex));
+    TEST_ASSERT_EQUAL_STRING("Horta", gState.zones[0].name);
+    TEST_ASSERT_EQUAL_STRING("Z Sul", gState.zones[1].name);
+    TEST_ASSERT_EQUAL_STRING("Patio-3", gState.zones[2].name);
+    TEST_ASSERT_EQUAL_STRING("Piscina", gState.zones[3].name);
+
+    // 2. importConfigHex() strictly rejects invalid, non-zero-padded, non-NUL, or duplicate zone names
+    AppConfigBlob base = {};
+    storage._stateToBlob(base);
+
+    auto expectImportRejected = [&](const AppConfigBlob& mutated) {
+        AppConfigBlob copy = mutated;
+        copy.crc16 = Storage::_crc16(reinterpret_cast<const uint8_t*>(&copy),
+                                     offsetof(AppConfigBlob, crc16));
+        blobToHex(copy, hex);
+        TEST_ASSERT_FALSE(storage.importConfigHex(hex));
+        // Existing state untouched
+        TEST_ASSERT_EQUAL_STRING("Horta", gState.zones[0].name);
+    };
+
+    // Empty name
+    {
+        AppConfigBlob b = base;
+        memset(b.zone_names[0], 0, ZONE_NAME_BUF_SIZE);
+        expectImportRejected(b);
+    }
+    // Missing NUL terminator (8 non-zero chars)
+    {
+        AppConfigBlob b = base;
+        memset(b.zone_names[0], 'X', ZONE_NAME_BUF_SIZE);
+        expectImportRejected(b);
+    }
+    // Non-zero trailing garbage after NUL
+    {
+        AppConfigBlob b = base;
+        b.zone_names[0][ZONE_NAME_BUF_SIZE - 2] = 'Z';
+        expectImportRejected(b);
+    }
+    // Forbidden HD44780 chars ('\', '~', non-ASCII, edge space)
+    {
+        AppConfigBlob b = base;
+        memset(b.zone_names[0], 0, ZONE_NAME_BUF_SIZE);
+        strcpy(b.zone_names[0], "A\\B");
+        expectImportRejected(b);
+    }
+    {
+        AppConfigBlob b = base;
+        memset(b.zone_names[0], 0, ZONE_NAME_BUF_SIZE);
+        strcpy(b.zone_names[0], "A~B");
+        expectImportRejected(b);
+    }
+    {
+        AppConfigBlob b = base;
+        memset(b.zone_names[0], 0, ZONE_NAME_BUF_SIZE);
+        b.zone_names[0][0] = (char)0xC3;
+        b.zone_names[0][1] = (char)0xA3;
+        expectImportRejected(b);
+    }
+    {
+        AppConfigBlob b = base;
+        memset(b.zone_names[0], 0, ZONE_NAME_BUF_SIZE);
+        strcpy(b.zone_names[0], " Horta");
+        expectImportRejected(b);
+    }
+    // Case-insensitive duplicate across zones
+    {
+        AppConfigBlob b = base;
+        memset(b.zone_names[1], 0, ZONE_NAME_BUF_SIZE);
+        strcpy(b.zone_names[1], "horta");
+        expectImportRejected(b);
+    }
+
+    // 3. Corrupted duplicate zone name in newer NVS slot falls back to valid backup slot
+    storage.clear();
+    initAppState();
+    gState.mode = AppMode::FRACO;
+    AppConfigSlot goodBackup = {};
+    goodBackup.magic = CFG_SLOT_MAGIC;
+    goodBackup.version = NVS_VERSION;
+    goodBackup.seq = 5;
+    storage._stateToBlob(goodBackup.blob);
+    goodBackup.slot_crc16 = Storage::_crc16(reinterpret_cast<const uint8_t*>(&goodBackup),
+                                            offsetof(AppConfigSlot, slot_crc16));
+
+    AppConfigSlot badNewer = goodBackup;
+    badNewer.seq = 6;
+    memset(badNewer.blob.zone_names[1], 0, ZONE_NAME_BUF_SIZE);
+    strcpy(badNewer.blob.zone_names[1], "entrada"); // duplicate of zone 0
+    badNewer.blob.crc16 = Storage::_crc16(reinterpret_cast<const uint8_t*>(&badNewer.blob),
+                                          offsetof(AppConfigBlob, crc16));
+    badNewer.slot_crc16 = Storage::_crc16(reinterpret_cast<const uint8_t*>(&badNewer),
+                                          offsetof(AppConfigSlot, slot_crc16));
+
+    prefs.putBytes(KEY_CFG, &badNewer, sizeof(badNewer));
+    prefs.putBytes(KEY_CFG_B, &goodBackup, sizeof(goodBackup));
+
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_EQUAL(AppMode::FRACO, gState.mode);
+    TEST_ASSERT_EQUAL_STRING(ZONE2_NAME, gState.zones[1].name);
+
+    // 4. saveZoneName() rejects bad args and rolls back RAM + retry flags on NVS failure
+    storage.clear();
+    initAppState();
+    TEST_ASSERT_TRUE(storage.save());
+    TEST_ASSERT_FALSE(storage.saveZoneName(NUM_ZONES, "Horta"));
+    TEST_ASSERT_FALSE(storage.saveZoneName(0, nullptr));
+    TEST_ASSERT_FALSE(storage.saveZoneName(0, "12345678"));
+    TEST_ASSERT_FALSE(storage.saveZoneName(0, "portao")); // duplicate of zone 1
+
+    Preferences::putBytesFail = true;
+    TEST_ASSERT_FALSE(storage.saveZoneName(0, "Horta"));
+    TEST_ASSERT_EQUAL_STRING(ZONE1_NAME, gState.zones[0].name);
+    TEST_ASSERT_FALSE(storage.hasPendingSave());
+    TEST_ASSERT_FALSE(storage.hasPersistentSaveError());
+    Preferences::putBytesFail = false;
+
+    // 5. Corrupt/zeroed 44-byte v5 slot (seq=0, bad CRC) is rejected cleanly
+    storage.clear();
+    uint8_t oldV5[44] = {};
+    oldV5[0] = CFG_SLOT_MAGIC;
+    oldV5[1] = 5;
+    prefs.putBytes(KEY_CFG, oldV5, sizeof(oldV5));
+    initAppState();
+    TEST_ASSERT_FALSE(storage.load());
+    TEST_ASSERT_TRUE(storage.configLoadFailed());
+}
+
+static void test_storage_v5_to_v6_migration_clear_preserve_and_not_ready_zone_name_guard(void) {
+    // 1. Valid 44-byte enveloped NVS v5 slot seamlessly migrates to v6 preserving user config
+    //    and populating firmware default zone names, then heals to dual-slot v6 on update().
+    storage.clear();
+    struct __attribute__((packed)) AppConfigSlotV5 {
+        uint8_t         magic;
+        uint8_t         version;
+        uint32_t        seq;
+        AppConfigBlobV5 blob;
+        uint16_t        slot_crc16;
+    } v5Slot = {};
+    static_assert(sizeof(AppConfigSlotV5) == 44, "v5 slot must be 44 bytes");
+
+    v5Slot.magic = CFG_SLOT_MAGIC;
+    v5Slot.version = 5;
+    v5Slot.seq = 12;
+    v5Slot.blob.version = 5;
+    v5Slot.blob.mode = (uint8_t)AppMode::PERSONALIZADO;
+    v5Slot.blob.backlight_timeout_ms = 60000UL;
+    v5Slot.blob.suspended_until = 0;
+    v5Slot.blob.custom_ref_day = 20600UL;
+    v5Slot.blob.auto_dst = true;
+    v5Slot.blob.setup_done = true;
+    v5Slot.blob.zones[0] = { true, 11 };
+    v5Slot.blob.zones[1] = { false, 0 };
+    v5Slot.blob.zones[2] = { true, 7 };
+    v5Slot.blob.zones[3] = { true, 4 };
+    v5Slot.blob.custom_interval_days = 3;
+    v5Slot.blob.custom_slot_count = 2;
+    v5Slot.blob.custom_slots[0] = { 6, 30 };
+    v5Slot.blob.custom_slots[1] = { 19, 15 };
+    v5Slot.blob.crc16 = Storage::_crc16(reinterpret_cast<const uint8_t*>(&v5Slot.blob),
+                                        offsetof(AppConfigBlobV5, crc16));
+    v5Slot.slot_crc16 = Storage::_crc16(reinterpret_cast<const uint8_t*>(&v5Slot),
+                                        offsetof(AppConfigSlotV5, slot_crc16));
+
+    TEST_ASSERT_EQUAL_UINT32(sizeof(v5Slot), prefs.putBytes(KEY_CFG, &v5Slot, sizeof(v5Slot)));
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_FALSE(storage.configLoadFailed());
+    TEST_ASSERT_EQUAL(AppMode::PERSONALIZADO, gState.mode);
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_EQUAL_UINT8(11, gState.zones[0].duration_min);
+    TEST_ASSERT_EQUAL_STRING(ZONE1_NAME, gState.zones[0].name);
+    TEST_ASSERT_EQUAL_STRING(ZONE4_NAME, gState.zones[3].name);
+    TEST_ASSERT_TRUE(storage._healPending);
+
+    advanceMockMillis(5000UL);
+    storage.update();
+    TEST_ASSERT_FALSE(storage._healPending);
+    TEST_ASSERT_TRUE(storage._backupSeeded);
+    TEST_ASSERT_EQUAL_UINT32(sizeof(AppConfigSlot), prefs.getBytesLength(KEY_CFG));
+    TEST_ASSERT_EQUAL_UINT32(sizeof(AppConfigSlot), prefs.getBytesLength(KEY_CFG_B));
+
+    // 2. Also migrate raw 36-byte legacy v5 blob (no slot envelope)
+    storage.clear();
+    TEST_ASSERT_EQUAL_UINT32(sizeof(v5Slot.blob), prefs.putBytes(KEY_CFG, &v5Slot.blob, sizeof(v5Slot.blob)));
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_EQUAL(AppMode::PERSONALIZADO, gState.mode);
+    TEST_ASSERT_EQUAL_UINT8(7, gState.zones[2].duration_min);
+
+    // 3. Storage::clear(false) preserves pending RAM save/trigger flags
+    storage._savePending = true;
+    storage._triggersSavePending = true;
+    TEST_ASSERT_TRUE(storage.clear(false));
+    TEST_ASSERT_TRUE(storage._savePending);
+    TEST_ASSERT_TRUE(storage._triggersSavePending);
+    storage._resetRamMetadata();
+
+    // 4. saveZoneName() refuses to overwrite intact persisted config after NOT_READY boot
+    gState.mode = AppMode::INTENSO;
+    gState.setup_done = true;
+    TEST_ASSERT_TRUE(storage.save());
+
+    Storage failedBoot;
+    Preferences::beginFail = true;
+    TEST_ASSERT_FALSE(failedBoot.begin());
+    Preferences::beginFail = false;
+    initAppState();
+    TEST_ASSERT_FALSE(failedBoot.load());
+    TEST_ASSERT_EQUAL(ConfigLoadResult::NOT_READY, failedBoot.lastLoadResult());
+    TEST_ASSERT_FALSE(failedBoot.saveZoneName(0, "Horta"));
+
+    // Real persisted config in flash must remain completely intact
+    Storage verifySt;
+    TEST_ASSERT_TRUE(verifySt.begin());
+    initAppState();
+    TEST_ASSERT_TRUE(verifySt.load());
+    TEST_ASSERT_EQUAL(AppMode::INTENSO, gState.mode);
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_EQUAL_STRING(ZONE1_NAME, gState.zones[0].name);
+}
+
 };
 
 void setUp(void) {
@@ -1622,5 +1876,7 @@ int main(void) {
     RUN_UT(test_storage_clear_recovery_falls_back_to_remove_on_putbytes_fail);
     RUN_UT(test_storage_sched_sup_removed_on_clear_and_unused_slots_zeroed);
     RUN_UT(test_storage_disabled_zone_nonzero_duration_rejected_and_normalized);
+    RUN_UT(test_storage_zone_names_roundtrip_import_validation_and_slot_fallback);
+    RUN_UT(test_storage_v5_to_v6_migration_clear_preserve_and_not_ready_zone_name_guard);
     return UNITY_END();
 }

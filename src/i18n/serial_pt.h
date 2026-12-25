@@ -129,7 +129,7 @@
 #define TXT_TERM_HELP_4                                                        \
   "  export_config                - Exporta o codigo de copia das definicoes atuais"
 #define TXT_TERM_HELP_5                                                        \
-  "  import_config <codigo>       - Restaura definicoes a partir do codigo de 72 caracteres"
+  "  import_config <codigo>       - Restaura definicoes a partir do codigo de 136 caracteres"
 #define TXT_TERM_HELP_6                                                        \
   "  export_history               - Exporta o historico de regas por Serie"
 #define TXT_TERM_HELP_7                                                        \
@@ -140,6 +140,10 @@
   "  i2c_scan                     - Analisa os dispositivos de hardware ligados"
 #define TXT_TERM_HELP_10                                                       \
   "  stop                         - Para imediatamente a rega ativa"
+#define TXT_TERM_HELP_11                                                       \
+  "  set_zone_name <1-4> <nome>   - Altera o nome de uma zona (1-7 caracteres)"
+#define TXT_TERM_HELP_11_EX                                                    \
+  "                               Ex: set_zone_name 1 Horta"
 #define TXT_TERM_STAT_LOCAL "  Hora Local:  %04d-%02d-%02d %02d:%02d:%02d\r\n"
 #define TXT_TERM_STAT_LOCAL_SW                                                 \
   "  Hora Local:  %04d-%02d-%02d %02d:%02d:%02d (apenas na memoria do controlador)\r\n"
@@ -162,7 +166,7 @@
 #define TXT_TERM_STAT_CFG_LOST                                                 \
   "  Definicoes:     AVISO - Falha ao carregar configuracao (reposto em predefinicoes)"
 #define TXT_TERM_STAT_ZONES "  Zonas de Rega:"
-#define TXT_TERM_STAT_Z_FMT "    Zona %d: [%s] Duracao: %d min - Nome: %.11s\r\n"
+#define TXT_TERM_STAT_Z_FMT "    Zona %d: [%s] Duracao: %d min - Nome: %.7s\r\n"
 #define TXT_TERM_STAT_ACT "  Rega Ativa:  "
 #define TXT_TERM_STAT_ACT_NO "Nao"
 #define TXT_TERM_STAT_SEP                                                      \
@@ -187,7 +191,7 @@
 #define TXT_TERM_EXPORT_COPY "Copie a linha abaixo para salvaguarda:"
 #define TXT_TERM_EXPORT_SEP "==============================================="
 #define TXT_TERM_ERR_IMP_FMT                                                   \
-  "Erro: Comando import_config requer o codigo de copia de 72 caracteres."
+  "Erro: Comando import_config requer o codigo de copia de 136 caracteres."
 #define TXT_TERM_IMP_OK                                                        \
   "Configuracoes importadas e gravadas na memoria flash."
 #define TXT_TERM_ERR_IMP_BLOB                                                  \
@@ -219,6 +223,24 @@
   "Erro: Nao e possivel executar i2c_scan enquanto a rega esta ativa. Pare a rega primeiro."
 #define TXT_TERM_ERR_TIME_ACTIVE                                               \
   "Erro: Nao e possivel alterar a hora enquanto a rega esta ativa. Pare a rega primeiro."
+#define TXT_TERM_ERR_ZNAME_ACTIVE                                              \
+  "Erro: Nao e possivel alterar o nome das zonas enquanto a rega esta ativa. Pare a rega primeiro."
+#define TXT_TERM_ERR_ZNAME_ARGS                                                \
+  "Erro: Uso incorreto. Use: set_zone_name <1-4> <nome> (Ex: set_zone_name 1 Horta)"
+#define TXT_TERM_ERR_ZNAME_IDX                                                 \
+  "Erro: Numero de zona invalido. Use um valor entre 1 e %d.\r\n"
+#define TXT_TERM_ERR_ZNAME_LEN                                                 \
+  "Erro: Nome demasiado longo (maximo %u caracteres, recebeu %u).\r\n"
+#define TXT_TERM_ERR_ZNAME_CHARS                                               \
+  "Erro: Nome contem caracteres nao suportados pelo LCD (use apenas ASCII simples, sem acentos, '\\' ou '~')."
+#define TXT_TERM_ERR_ZNAME_DUP                                                 \
+  "Erro: O nome '%s' ja esta a ser usado pela Zona %d ('%s').\r\n"
+#define TXT_TERM_ERR_ZNAME_SAVE                                                \
+  "Erro: Falha ao gravar o nome da zona na memoria flash."
+#define TXT_TERM_ZNAME_UNCHANGED                                               \
+  "Zona %d ja tem o nome '%s' (sem alteracoes).\r\n"
+#define TXT_TERM_ZNAME_OK                                                      \
+  "Nome da Zona %d alterado para '%s' e gravado na memoria flash.\r\n"
 
 // Modos para o Status do Terminal e Logs
 #define TXT_TERM_MODE_INTENSE "Intenso"
@@ -448,6 +470,9 @@
 #define TXT_IMP_FLD_INTERVAL "dias de intervalo personalizado"
 #define TXT_IMP_FLD_SLOTS "ciclos diarios personalizados"
 #define TXT_IMP_FLD_TIME "hora de agendamento"
+#define TXT_IMP_FLD_ZONE_NAME "nome da zona"
+#define TXT_LOG_NVS_ZONE_NAME_INV                                              \
+  "Definicoes rejeitadas: nome de zona invalido ou duplicado"
 #define TXT_NVS_RSN_SIZE "tamanho invalido"
 #define TXT_NVS_RSN_VER "versao incompativel"
 #define TXT_NVS_RSN_BOOL "estado invalido"
@@ -473,4 +498,13 @@
 #define TXT_LOG_HIST_PEND_REPLAY                                               \
   "Recuperado(s) %d registo(s) do historico pendentes antes da falha de energia"
 #define TXT_LOG_TERM_REBOOT "Reinicio pedido via terminal - a reiniciar"
+#define TXT_LOG_ZONE_NAME_ACTIVE                                               \
+  "Alteracao de nome de zona rejeitada com rega ativa"
+#define TXT_LOG_ZONE_NAME_TOO_LONG                                             \
+  "Alteracao de nome rejeitada: %u caracteres excede limite de %u"
+#define TXT_LOG_ZONE_NAME_BAD_CHAR                                             \
+  "Alteracao de nome rejeitada: caractere nao suportado pelo LCD"
+#define TXT_LOG_ZONE_NAME_DUP                                                  \
+  "Alteracao de nome rejeitada: '%s' ja esta em uso pela Zona %d ('%s')"
+#define TXT_LOG_ZONE_NAME_SET "Zona %d renomeada: '%s' -> '%s'"
 #define TXT_TERM_WIPE_EXPIRED "Confirmacao expirada. Limpeza de historico cancelada."

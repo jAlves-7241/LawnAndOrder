@@ -23,6 +23,7 @@ test/
 │   ├── Wire.h              # TwoWire I2C bus mock
 │   ├── Print.h             # Minimal Arduino Print base class mock (short-circuit write)
 │   ├── LiquidCrystal_I2C.h # LCD controller stub
+│   ├── esp_littlefs.h      # ESP-IDF LittleFS explicit-label format shim
 │   ├── esp_task_wdt.h      # ESP-IDF task watchdog stub
 │   ├── esp_timer.h         # High-resolution microsecond timer stub
 │   ├── driver/gpio.h       # ESP-IDF GPIO level get/set shim
@@ -57,7 +58,8 @@ test/
 | `Wire.h` | <ul><li>I2C address detection simulation via `detectedAddresses` vector plus multi-slave register-transaction map (`setSlaveHandlers`, 0-byte presence probe dispatch, `write()`, `requestFrom()`, `read()`) powering real DS3231 raw BCD and vendored `LiquidCrystal_I2C` PCF8574 tests without `#ifdef UNIT_TEST` in `src/`</li><li>`begin()`, `begin(int, int)` (tracked via `beginCalls` / `initialized` / `enforceInitialized`), `end()` (`endCalls`), `setTimeOut()` (recorded in `lastTimeoutMs`), `beginTransmission()`, `endTransmission()` return codes, plus Arduino-ESP32 Core 3.x `TwoWire::endTransmission()` uninitialized mutex-leak / deadlock emulation (`simulateCore3MutexLeak`, `mutexLeaked`, `deadlockDetected`)</li><li>Bus & slave reset: `reset()` (clears `_slaves`; `resetAllTestMocks()` re-registers active `RTC_DS3231` and resets `setI2cBusReady(true)`)</li></ul> | `Wire.reset()` (via `resetAllTestMocks()`) |
 | `Print.h` | <ul><li>Minimal Arduino `Print` base class mock (`write(uint8_t)`, `write(const uint8_t*, size_t)` with Arduino-ESP32 short-circuit break on `0`, `print()`) enabling native compilation of `lib/LiquidCrystal_I2C`</li></ul> | Stateless |
 | `LiquidCrystal_I2C.h` | <ul><li>20×4 character grid buffer (`screen[4][21]`, `getRow()`) with `_cols - 1` cursor clamping, `Wire.enforceInitialized` bus checks, and `#ifndef LiquidCrystal_I2C_h` guard allowing coexistence with real vendored `lib/LiquidCrystal_I2C` in `test_lcd`</li><li>Fault injection (`mockI2cError`, `lastError()`, `clearError()` across prints, `clear()`, `backlight()`, `noBacklight()`, `display()`, `noDisplay()`) and wire-init tracking (`init(bool)`, `initWireCalls`)</li><li>Call counters (`printCalls`, `clearCalls`) and state flags (`backlightState`, `displayState`)</li></ul> | `Display()` / `clear()` |
-| `esp_task_wdt.h` | <ul><li>Stateful WDT stubs: `esp_task_wdt_reset()`, `esp_task_wdt_add()`, `esp_task_wdt_delete()` tracking `_mock_wdt_delete_calls`, `_mock_wdt_add_calls`, `_mock_wdt_reset_calls`, `_mock_wdt_reset_while_paused`, and `_mock_wdt_paused`</li></ul> | Reset in `resetAllTestMocks()` |
+| `esp_littlefs.h` | <ul><li>ESP-IDF LittleFS format shim: `esp_littlefs_format(label)` formatting by explicit partition label even after `LittleFS.end()`</li></ul> | Tied to `LittleFS.reset()` |
+| `esp_task_wdt.h` | <ul><li>Stateful WDT stubs: `esp_task_wdt_reset()`, `esp_task_wdt_reconfigure()` (`_mock_wdt_timeout_ms`), `esp_task_wdt_add()`, `esp_task_wdt_delete()` tracking `_mock_wdt_delete_calls`, `_mock_wdt_add_calls`, `_mock_wdt_reset_calls`, `_mock_wdt_reset_while_paused`, and `_mock_wdt_paused`</li></ul> | Reset in `resetAllTestMocks()` |
 | `esp_timer.h` | <ul><li>64-bit monotonic microsecond timer stub: `esp_timer_get_time()` backed by `_mock_esp_timer_us` (advanced in lockstep by `delay()`, `delayMicroseconds()`, `advanceMockMillis()`, and `advanceMockMicros()`, surviving 32-bit `millis()` wraparound)</li></ul> | `_mock_esp_timer_us = 1000000LL` (via `resetAllTestMocks()`) |
 | `driver/gpio.h`, `hal/gpio_ll.h`, `soc/gpio_struct.h` | <ul><li>ESP-IDF GPIO shims: `gpio_get_level()`, `gpio_set_level()` (pre-loads output latch directly before `pinMode()`), and IRAM-safe `gpio_ll_get_level(&GPIO, pin)` backed by `_mock_gpio`</li></ul> | Tied to `_mock_gpio` |
 
@@ -66,7 +68,7 @@ test/
 ## 3. Test Suites Technical Reference
 
 ### `test_appstate`
-* `test_struct_sizes_and_alignment`: Validates compile-time size and packed layout invariants (`sizeof(HistoryEntry) == 12`, `sizeof(RecoveryState) == 36` with `offsetof(RecoveryState, crc16) == 34`, `sizeof(AppConfigBlob) == 36`).
+* `test_struct_sizes_and_alignment`: Validates compile-time size and packed layout invariants (`sizeof(HistoryEntry) == 12`, `sizeof(RecoveryState) == 36` with `offsetof(RecoveryState, crc16) == 34`, `sizeof(AppConfigBlob) == 68` with `offsetof(AppConfigBlob, crc16) == 66`).
 * `test_init_app_state_defaults`: Verifies `initAppState()` establishes default zone mappings, durations, disabled modes, and initial sentinel values.
 * `test_mode_schedules_table`: Validates static `MODE_SCHEDULES` matrix against compile-time configuration defines (`INTENSO`, `MEDIO`, `FRACO`, `DESATIVADO`, `PERSONALIZADO`) and human-readable serial name helpers (`i2cDeviceName`, `serialTriggerName`, `serialModeName`).
 * `test_calendar_and_custom_schedule_helpers`: Verifies shared `daysInMonth()`, `computeMinCustomSpacing()` (including 1-minute dead-time overhead for a single enabled zone), `sortCustomSlots()`, `hasCustomSlotOverlap()` (including midnight wrap), and `respaceCustomSlots()` (including trailing slot zeroing).
@@ -160,7 +162,7 @@ test/
 * `test_scheduler_dst_fallback_manual_collision_blocks_pass2`: Verifies a `MANUAL` watering collision during EU DST fall-back Pass 1 marks the slot so Pass 2 does not double-water an hour later.
 
 ### `test_storage`
-* `test_storage_export_hex_length_and_format`: Verifies exported string length equals `sizeof(AppConfigBlob) * 2` (72 hex chars for NVS v5 + CRC16) with valid uppercase hexadecimal representation.
+* `test_storage_export_hex_length_and_format`: Verifies exported string length equals `sizeof(AppConfigBlob) * 2` (136 hex chars for NVS v6 + CRC16) with valid uppercase hexadecimal representation.
 * `test_storage_export_and_import_roundtrip`: End-to-end serialization and deserialization integrity across state, schedules, and zone durations.
 * `test_storage_import_rejects_invalid_inputs`: Defensive rejection of null pointers, incorrect lengths, non-hex characters, and out-of-bounds mode enumerations.
 * `test_storage_recovery_state_roundtrip`: Verifies persistence and recovery of packed `RecoveryState` binary struct.
@@ -179,7 +181,7 @@ test/
 * `test_storage_clear_guard_invalid_hist_cache_and_respace_logs`: Verifies `storage.clear()` failure guard when NVS is uninitialized, `loadHistoryCache()` invalid-header warning (`TXT_LOG_NVS_HIST_INV`), and dormant custom slot auto-respace warning (`TXT_LOG_NVS_CUSTOM_RESPACED`).
 * `test_storage_backlight_upper_bound_import_and_load`: Verifies `importConfigHex()` rejects `backlight_timeout_ms > 3600000UL` (unless `BACKLIGHT_TIMEOUT_NEVER`) and `load()` defensively falls back to `120000UL`.
 * `test_storage_begin_idempotent_oversized_blobs_write_rollback_and_range_clamp`: Verifies idempotent `Storage::begin()`, `Preferences::beginFail` handling, oversized NVS blob (`> sizeof(struct)`) mismatch detection via `getBytesLength()`, atomic RAM rollback on `writeFail` during `importConfigHex()`, and defensive `load()` clamping for `suspended_until`/`custom_ref_day`.
-* `test_storage_dual_slot_ping_pong_backup_and_legacy_compat`: Verifies dual-slot `cfg`/`cfg_b` ping-pong sequencing, automatic fallback when the newer slot is corrupted, legacy 36-byte `cfg` backwards compatibility, `ConfigLoadResult` classification (`EMPTY`, `CORRUPT`, `VERSION_MISMATCH`, `OK`), and `configLoadFailed()` signaling.
+* `test_storage_dual_slot_ping_pong_backup_and_legacy_compat`: Verifies dual-slot `cfg`/`cfg_b` ping-pong sequencing, automatic fallback when the newer slot is corrupted, legacy raw `cfg` backwards compatibility and NVS v5→v6 migration, `ConfigLoadResult` classification (`EMPTY`, `CORRUPT`, `VERSION_MISMATCH`, `OK`), and `configLoadFailed()` signaling.
 * `test_storage_dedup_checks_slot_crc_and_max_seq_on_backup_fallback`: Verifies `save()` checks `slot_crc16` before skipping unchanged writes, and `load()` adopts the maximum valid-envelope sequence across both slots when falling back to backup.
 * `test_storage_retry_exponential_backoff_and_recovery_log`: Verifies failed NVS config saves escalate through exponential backoff (`5 s -> 30 s -> 5 min`), signal `hasPersistentSaveError()`, avoid repeated `LOG_E` spam, and log `TXT_LOG_NVS_RECOVERED` upon succeeding.
 * `test_storage_rejects_and_sanitizes_pre_2020_suspended_until`: Verifies `importConfigHex()` rejects and `load()` sanitizes out-of-range pre-2020 `suspended_until` timestamps.
@@ -403,7 +405,7 @@ test/
 ## 4. Usage & Execution Commands
 
 ```bash
-# Execute fast unit suites (351 test cases across 11 suites; skips test_soak)
+# Execute fast unit suites (384 test cases across 11 suites; skips test_soak)
 pio test -e native
 
 # Execute soak & wraparound suite last, only if the 11 unit suites pass (-O2, 13 test cases)

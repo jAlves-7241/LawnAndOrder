@@ -22,6 +22,7 @@ static bool _ui_went_idle = false;
 static bool _ui_in_setup = false;
 static bool _ui_synced_setup = false;
 static bool _ui_refreshed_clock = false;
+static bool _ui_refreshed_zones = false;
 static bool _ui_disp_fault = false;
 class UI {
 public:
@@ -38,6 +39,7 @@ public:
         }
     }
     void refreshClockEditors() { _ui_refreshed_clock = true; }
+    void refreshZoneNames() { _ui_refreshed_zones = true; }
 };
 UI ui;
 
@@ -49,6 +51,7 @@ void setUp(void) {
     _ui_in_setup = false;
     _ui_synced_setup = false;
     _ui_refreshed_clock = false;
+    _ui_refreshed_zones = false;
     _ui_disp_fault = false;
     rtclock = RTClock();
     mockRtc.resetMock();
@@ -1510,7 +1513,7 @@ static void test_terminal_import_config_setup_done_guard_and_preanchors_custom_r
                    (uint8_t)nowLoc.dayOfTheWeek(), nowUtc };
     gState.setup_done = false;
     gState.mode = AppMode::MEDIO; // 08:00 slot within 30 min catch-up window
-    char hexIncomplete[80] = {};
+    char hexIncomplete[sizeof(AppConfigBlob) * 2 + 1] = {};
     storage.exportConfigHex(hexIncomplete, sizeof(hexIncomplete));
 
     storage.clear();
@@ -1538,7 +1541,7 @@ static void test_terminal_import_config_setup_done_guard_and_preanchors_custom_r
     cs.interval_days = 2;
     cs.slot_count = 1;
     cs.slots[0] = { 8, 0 };
-    char hexCustom[80] = {};
+    char hexCustom[sizeof(AppConfigBlob) * 2 + 1] = {};
     storage.exportConfigHex(hexCustom, sizeof(hexCustom));
 
     storage.clear();
@@ -1915,6 +1918,217 @@ static void test_terminal_i2c_scan_aborts_on_stuck_bus_and_export_replays_pendin
     TEST_ASSERT_TRUE(Serial.outputBuffer.find("2026-06-15T10:30,C,7,0,0,0") != std::string::npos);
 }
 
+static void test_terminal_set_zone_name_valid_persistence_and_ui_refresh(void) {
+    // 1. help output documents set_zone_name
+    Serial.reset();
+    Serial.feedInput("help\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("set_zone_name") != std::string::npos);
+
+    // 2. Valid rename persists to NVS, shows in status, and survives reload
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 Horta\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING("Horta", gState.zones[0].name);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("Horta") != std::string::npos);
+
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_EQUAL_STRING("Horta", gState.zones[0].name);
+
+    Serial.reset();
+    Serial.feedInput("status\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("Horta") != std::string::npos);
+
+    // 3. Internal space (5 chars), exact 7 chars, tab separator, and case-only change on same zone
+    Serial.reset();
+    Serial.feedInput("set_zone_name\t2\tZ Sul\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING("Z Sul", gState.zones[1].name);
+
+    Serial.reset();
+    Serial.feedInput("set_zone_name 3 Patio-3\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING("Patio-3", gState.zones[2].name);
+
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 HORTA\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING("HORTA", gState.zones[0].name);
+
+    // Exact same name -> unchanged notice, no error and no UI refresh needed
+    _ui_refreshed_zones = false;
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 HORTA\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING("HORTA", gState.zones[0].name);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("HORTA") != std::string::npos);
+    TEST_ASSERT_FALSE(_ui_refreshed_zones);
+
+    // 4. Valid rename triggers ui.refreshZoneNames()
+    _ui_refreshed_zones = false;
+    Serial.reset();
+    Serial.feedInput("set_zone_name 2 Norte\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING("Norte", gState.zones[1].name);
+    TEST_ASSERT_TRUE(_ui_refreshed_zones);
+}
+
+static void test_terminal_set_zone_name_validation_duplicates_and_guards(void) {
+    // 1. Missing arguments & invalid zone indices
+    const char* badArgs[] = {
+        "set_zone_name\r\n",
+        "set_zone_name 1\r\n",
+        "set_zone_name 1    \r\n",
+        "set_zone_name 0 Horta\r\n",
+        "set_zone_name 5 Horta\r\n",
+        "set_zone_name 1a Horta\r\n",
+        "set_zone_name x Horta\r\n"
+    };
+    for (size_t i = 0; i < sizeof(badArgs) / sizeof(badArgs[0]); i++) {
+        Serial.reset();
+        Serial.feedInput(badArgs[i]);
+        while (Serial.available() > 0) terminal.update();
+        TEST_ASSERT_EQUAL_STRING(ZONE1_NAME, gState.zones[0].name);
+    }
+
+    // 2. Name too long (>7 chars) rejected
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 12345678\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING(ZONE1_NAME, gState.zones[0].name);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("8") != std::string::npos);
+
+    // 3. Unsupported HD44780 ASCII characters ('\' and '~') rejected
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 A\\B\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING(ZONE1_NAME, gState.zones[0].name);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_ZNAME_CHARS) != std::string::npos);
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_ZONE_NAME_BAD_CHAR) != std::string::npos);
+#endif
+
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 A~B\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING(ZONE1_NAME, gState.zones[0].name);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_ZNAME_CHARS) != std::string::npos);
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_ZONE_NAME_BAD_CHAR) != std::string::npos);
+#endif
+
+    // 4. UTF-8 / accented bytes MUST be rejected instead of silently stripping to "Porto"
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 Port\xC3\xA3o\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING(ZONE1_NAME, gState.zones[0].name);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_ZNAME_CHARS) != std::string::npos);
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_ZONE_NAME_BAD_CHAR) != std::string::npos);
+#endif
+
+    // Only non-ASCII byte as name -> rejected as unsupported char (not missing arg)
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 \xC3\xA3\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING(ZONE1_NAME, gState.zones[0].name);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_ZNAME_CHARS) != std::string::npos);
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_ZONE_NAME_BAD_CHAR) != std::string::npos);
+#endif
+
+    // Flag must NOT leak into the subsequent valid command
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 Patio\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING("Patio", gState.zones[0].name);
+
+    // Ctrl+U clears _hadUnsupportedChar so a retyped command on the same session succeeds
+    Serial.reset();
+    Serial.feedInput("set_zone_name 1 \xC3\xA3\x15set_zone_name 1 Jardim\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING("Jardim", gState.zones[0].name);
+
+    // 5. Duplicate name on ANOTHER zone (case-insensitive) logs ERROR (LOG_E) and rejects
+    Serial.reset();
+    Serial.feedInput("set_zone_name 2 jardim\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING(ZONE2_NAME, gState.zones[1].name);
+#if LOG_LEVEL >= LVL_ERROR
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_LVL_ERROR) != std::string::npos);
+#endif
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("Jardim") != std::string::npos);
+
+    // 6. Active watering blocks set_zone_name
+    gState.watering.active = true;
+    Serial.reset();
+    Serial.feedInput("set_zone_name 2 Sul\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING(ZONE2_NAME, gState.zones[1].name);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_ZNAME_ACTIVE) != std::string::npos);
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_ZONE_NAME_ACTIVE) != std::string::npos);
+#endif
+    gState.watering.active = false;
+
+    // 7. NVS write failure rolls back RAM name cleanly
+    Preferences::putBytesFail = true;
+    _ui_refreshed_zones = false;
+    Serial.reset();
+    Serial.feedInput("set_zone_name 2 Sul\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_STRING(ZONE2_NAME, gState.zones[1].name);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_ERR_ZNAME_SAVE) != std::string::npos);
+    TEST_ASSERT_FALSE(_ui_refreshed_zones);
+    Preferences::putBytesFail = false;
+}
+
+static void test_terminal_rejects_noisy_binary_bytes_and_setup_status_precedence(void) {
+    // 1. Binary/non-ASCII UART noise mixed with "y" must NOT confirm clear_history
+    gState.rtc_valid = true;
+    HistoryEntry e = { 2026, 6, 15, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+
+    Serial.reset();
+    Serial.feedInput("clear_history\r\n");
+    while (Serial.available() > 0) terminal.update();
+    Serial.reset();
+    Serial.feedInput("\x80\xFFy\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_CANCELLED) != std::string::npos);
+
+    // 2. Binary/non-ASCII UART noise mixed with destructive commands ("stop", "reboot") is rejected
+    gState.zones[0] = { "Z1", true, 5 };
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    Serial.reset();
+    Serial.feedInput("\x80\xFFstop\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+
+    ESP.reset();
+    Serial.reset();
+    Serial.feedInput("\xFEreboot\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_FALSE(ESP.rebooted);
+    wateringCtrl.stop();
+
+    // 3. When setup_done == false, rtc_valid == true, and suspended == true, status reports
+    //    TXT_TERM_STAT_SETUP (matching Scheduler::update() precedence).
+    gState.setup_done = false;
+    gState.rtc_valid = true;
+    gState.mode = AppMode::MEDIO;
+    gState.suspended = true;
+    gState.suspended_until = gState.now.unix + 86400UL;
+    Serial.reset();
+    Serial.feedInput("status\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_STAT_SETUP) != std::string::npos);
+}
+
 };
 
 int main(void) {
@@ -1969,5 +2183,8 @@ int main(void) {
     RUN_UT(test_terminal_h2_m2_m5_l1_set_time_guard_reboot_checkpoint_and_status);
     RUN_UT(test_terminal_status_wdt_err_and_reboot_flush_before_resume_check);
     RUN_UT(test_terminal_i2c_scan_aborts_on_stuck_bus_and_export_replays_pending);
+    RUN_UT(test_terminal_set_zone_name_valid_persistence_and_ui_refresh);
+    RUN_UT(test_terminal_set_zone_name_validation_duplicates_and_guards);
+    RUN_UT(test_terminal_rejects_noisy_binary_bytes_and_setup_status_precedence);
     return UNITY_END();
 }

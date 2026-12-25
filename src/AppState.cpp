@@ -10,12 +10,18 @@
 #include "log.h"
 
 // Compile-time invariants for user-customizable config.h parameters
-static_assert(NUM_ZONES == 4, "NUM_ZONES must remain 4 (NVS v5 schema, CSV, and 20x4 UI)");
-static_assert(MAX_SLOTS_PER_MODE == 4, "MAX_SLOTS_PER_MODE must remain 4 (NVS v5 schema and UI)");
-static_assert(RELAY_ON != RELAY_OFF, "RELAY_ON and RELAY_OFF must be opposite logic levels");
-static_assert(sizeof(ZONE1_NAME) <= 8 && sizeof(ZONE2_NAME) <= 8 &&
-              sizeof(ZONE3_NAME) <= 8 && sizeof(ZONE4_NAME) <= 8,
-              "Zone default names must be <= 7 chars to fit 20x4 LCD menus without truncation");
+static_assert(NUM_ZONES == 4, "NUM_ZONES must remain 4 (NVS v6 schema, CSV, and 20x4 UI)");
+static_assert(MAX_SLOTS_PER_MODE == 4, "MAX_SLOTS_PER_MODE must remain 4 (NVS v6 schema and UI)");
+static_assert((RELAY_ON == LOW && RELAY_OFF == HIGH) ||
+              (RELAY_ON == HIGH && RELAY_OFF == LOW),
+              "RELAY_ON and RELAY_OFF must be opposite binary logic levels (LOW/HIGH)");
+static_assert(ZONE_NAME_MAX_LEN >= 1 && ZONE_NAME_BUF_SIZE == ZONE_NAME_MAX_LEN + 1,
+              "ZONE_NAME_BUF_SIZE must equal ZONE_NAME_MAX_LEN + 1");
+static_assert(sizeof(ZONE1_NAME) > 1 && sizeof(ZONE1_NAME) <= ZONE_NAME_BUF_SIZE &&
+              sizeof(ZONE2_NAME) > 1 && sizeof(ZONE2_NAME) <= ZONE_NAME_BUF_SIZE &&
+              sizeof(ZONE3_NAME) > 1 && sizeof(ZONE3_NAME) <= ZONE_NAME_BUF_SIZE &&
+              sizeof(ZONE4_NAME) > 1 && sizeof(ZONE4_NAME) <= ZONE_NAME_BUF_SIZE,
+              "Zone default names must be 1..ZONE_NAME_MAX_LEN chars to fit 20x4 LCD menus without truncation");
 static_assert(ZONE1_DUR <= ZONE_MAX_DUR_MIN && ZONE2_DUR <= ZONE_MAX_DUR_MIN &&
               ZONE3_DUR <= ZONE_MAX_DUR_MIN && ZONE4_DUR <= ZONE_MAX_DUR_MIN,
               "Default zone durations must be <= ZONE_MAX_DUR_MIN");
@@ -260,13 +266,62 @@ void respaceCustomSlots(ModeSchedule& sched) {
 }
 
 // ─────────────────────────────────────────────────────────
+const char* defaultZoneName(uint8_t zoneIdx) {
+    static const char* const kNames[NUM_ZONES] = {
+        ZONE1_NAME, ZONE2_NAME, ZONE3_NAME, ZONE4_NAME
+    };
+    return (zoneIdx < NUM_ZONES) ? kNames[zoneIdx] : "";
+}
+
+bool isLcdPrintableChar(char c) {
+    // HD44780 ROM A00 faithfully reproduces standard ASCII 0x20..0x7D except
+    // 0x5C ('\' renders as Yen '¥'). 0x7E ('~') renders as '→', and anything
+    // < 0x20 or >= 0x7F (control chars, DEL, UTF-8/accented bytes) is invalid.
+    const unsigned char uc = static_cast<unsigned char>(c);
+    return (uc >= 0x20U && uc <= 0x7DU && uc != '\\');
+}
+
+ZoneNameError validateZoneName(const char* name) {
+    if (!name || name[0] == '\0') {
+        return ZoneNameError::EMPTY;
+    }
+
+    size_t len = 0;
+    for (const char* p = name; *p != '\0'; ++p) {
+        if (!isLcdPrintableChar(*p)) {
+            return ZoneNameError::INVALID_CHAR;
+        }
+        len++;
+    }
+
+    if (name[0] == ' ' || name[len - 1] == ' ') {
+        return ZoneNameError::EDGE_SPACE;
+    }
+    if (len > ZONE_NAME_MAX_LEN) {
+        return ZoneNameError::TOO_LONG;
+    }
+    return ZoneNameError::OK;
+}
+
+int8_t findDuplicateZoneName(const char* name, int8_t excludeZoneIdx) {
+    if (!name || name[0] == '\0') return -1;
+    for (uint8_t i = 0; i < NUM_ZONES; i++) {
+        if ((int8_t)i == excludeZoneIdx) continue;
+        if (strcasecmp(gState.zones[i].name, name) == 0) {
+            return (int8_t)i;
+        }
+    }
+    return -1;
+}
+
+// ─────────────────────────────────────────────────────────
 void initAppState() {
     // ── Zone defaults ────────────────────────────────────
-    const char*   names[NUM_ZONES]   = { ZONE1_NAME, ZONE2_NAME, ZONE3_NAME, ZONE4_NAME };
-    const uint8_t durs[NUM_ZONES]    = { ZONE1_DUR, ZONE2_DUR, ZONE3_DUR, ZONE4_DUR };
+    const uint8_t durs[NUM_ZONES] = { ZONE1_DUR, ZONE2_DUR, ZONE3_DUR, ZONE4_DUR };
 
     for (uint8_t i = 0; i < NUM_ZONES; i++) {
-        strncpy(gState.zones[i].name, names[i], sizeof(gState.zones[i].name) - 1);
+        memset(gState.zones[i].name, 0, sizeof(gState.zones[i].name));
+        strncpy(gState.zones[i].name, defaultZoneName(i), sizeof(gState.zones[i].name) - 1);
         gState.zones[i].name[sizeof(gState.zones[i].name) - 1] = '\0';
         gState.zones[i].enabled      = (durs[i] > 0);
         gState.zones[i].duration_min = durs[i];

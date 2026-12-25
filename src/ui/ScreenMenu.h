@@ -7,6 +7,7 @@
 class ScreenMenu : public UIScreen {
 public:
     void setup(MenuID mid, bool preserveCursor = false);
+    MenuID currentMenu() const { return _mid; }
 
     void onEnter(UI& ui) override;
     void update(UI& ui) override;

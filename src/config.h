@@ -7,7 +7,7 @@
 // ── Logs (ver log.h para macros e documentação) ──────────
 // LVL_NONE=-1  LVL_ERROR=0  LVL_WARN=1  LVL_INFO=2  LVL_DEBUG=3
 #ifndef LVL_NONE
-#define LVL_NONE   -1
+#define LVL_NONE   (-1)
 #define LVL_ERROR   0
 #define LVL_WARN    1
 #define LVL_INFO    2
@@ -64,7 +64,7 @@
 #define RELAY_ON LOW // change to HIGH if your board is active-HIGH
 #endif
 #ifndef RELAY_OFF
-#define RELAY_OFF HIGH
+#define RELAY_OFF ((RELAY_ON) == LOW ? HIGH : LOW)
 #endif
 
 // ── Schedule defaults - alter these to change the built-in mode timetables ───
@@ -94,7 +94,10 @@
 #define SCHED_CUSTOM_SLOTS 1
 
 // ── Zone Defaults ─────────────────────────────────────────
-// Note: Zone names should ideally be 7 characters or less to perfectly fit the 20x4 LCD.
+// Zone names are limited to 7 printable HD44780 ASCII characters so they fit
+// every 20x4 LCD menu row (worst case: ">[20 min] Z4 <7chars>" = 20 cols).
+#define ZONE_NAME_MAX_LEN 7
+#define ZONE_NAME_BUF_SIZE (ZONE_NAME_MAX_LEN + 1)
 #define ZONE1_NAME "Entrada"
 #define ZONE1_DUR 8
 #define ZONE2_NAME "Portao"

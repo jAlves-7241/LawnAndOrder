@@ -120,7 +120,7 @@
 #define TXT_TERM_HELP_4                                                        \
   "  export_config                - Export current settings backup code"
 #define TXT_TERM_HELP_5                                                        \
-  "  import_config <code>         - Restore settings from 72-char backup code"
+  "  import_config <code>         - Restore settings from 136-char backup code"
 #define TXT_TERM_HELP_6                                                        \
   "  export_history               - Export watering history over Serial"
 #define TXT_TERM_HELP_7                                                        \
@@ -131,6 +131,10 @@
   "  i2c_scan                     - Scan connected hardware devices"
 #define TXT_TERM_HELP_10                                                       \
   "  stop                         - Immediately stop active watering"
+#define TXT_TERM_HELP_11                                                       \
+  "  set_zone_name <1-4> <name>   - Rename a watering zone (1-7 chars)"
+#define TXT_TERM_HELP_11_EX                                                    \
+  "                               Ex: set_zone_name 1 Garden"
 #define TXT_TERM_STAT_LOCAL "  Local Time:  %04d-%02d-%02d %02d:%02d:%02d\r\n"
 #define TXT_TERM_STAT_LOCAL_SW                                                 \
   "  Local Time:  %04d-%02d-%02d %02d:%02d:%02d (controller memory only)\r\n"
@@ -153,7 +157,7 @@
 #define TXT_TERM_STAT_CFG_LOST                                                 \
   "  Settings:       WARNING - Saved config failed to load (reverted to defaults)"
 #define TXT_TERM_STAT_ZONES "  Watering Zones:"
-#define TXT_TERM_STAT_Z_FMT "    Zone %d: [%s] Duration: %d min - Name: %.11s\r\n"
+#define TXT_TERM_STAT_Z_FMT "    Zone %d: [%s] Duration: %d min - Name: %.7s\r\n"
 #define TXT_TERM_STAT_ACT "  Active Watering: "
 #define TXT_TERM_STAT_ACT_NO "No"
 #define TXT_TERM_STAT_SEP                                                      \
@@ -178,7 +182,7 @@
 #define TXT_TERM_EXPORT_COPY "Copy the line below for backup:"
 #define TXT_TERM_EXPORT_SEP "==============================================="
 #define TXT_TERM_ERR_IMP_FMT                                                   \
-  "Error: import_config command requires the 72-character backup code."
+  "Error: import_config command requires the 136-character backup code."
 #define TXT_TERM_IMP_OK "Configuration imported and saved to flash storage."
 #define TXT_TERM_ERR_IMP_BLOB                                                  \
   "Error: Configuration import failed. Check backup code formatting and integrity."
@@ -208,6 +212,24 @@
   "Error: Cannot run i2c_scan while watering is active. Stop watering first."
 #define TXT_TERM_ERR_TIME_ACTIVE                                               \
   "Error: Cannot change time while watering is active. Stop watering first."
+#define TXT_TERM_ERR_ZNAME_ACTIVE                                              \
+  "Error: Cannot rename zones while watering is active. Stop watering first."
+#define TXT_TERM_ERR_ZNAME_ARGS                                                \
+  "Error: Invalid usage. Use: set_zone_name <1-4> <name> (Ex: set_zone_name 1 Garden)"
+#define TXT_TERM_ERR_ZNAME_IDX                                                 \
+  "Error: Invalid zone number. Use a value between 1 and %d.\r\n"
+#define TXT_TERM_ERR_ZNAME_LEN                                                 \
+  "Error: Name is too long (maximum %u characters, got %u).\r\n"
+#define TXT_TERM_ERR_ZNAME_CHARS                                               \
+  "Error: Name contains characters not supported by the LCD (use plain ASCII only, no accents, '\\' or '~')."
+#define TXT_TERM_ERR_ZNAME_DUP                                                 \
+  "Error: Name '%s' is already in use by Zone %d ('%s').\r\n"
+#define TXT_TERM_ERR_ZNAME_SAVE                                                \
+  "Error: Failed to save zone name to flash storage."
+#define TXT_TERM_ZNAME_UNCHANGED                                               \
+  "Zone %d is already named '%s' (no changes).\r\n"
+#define TXT_TERM_ZNAME_OK                                                      \
+  "Zone %d renamed to '%s' and saved to flash storage.\r\n"
 
 // Modes for Terminal Status & Logs
 #define TXT_TERM_MODE_INTENSE "Intense"
@@ -369,6 +391,8 @@
 #define TXT_IMP_FLD_INTERVAL "custom interval days"
 #define TXT_IMP_FLD_SLOTS "custom daily cycles"
 #define TXT_IMP_FLD_TIME "schedule slot time"
+#define TXT_IMP_FLD_ZONE_NAME "zone name"
+#define TXT_LOG_NVS_ZONE_NAME_INV "Settings rejected: invalid or duplicate zone name"
 #define TXT_NVS_RSN_SIZE "size mismatch"
 #define TXT_NVS_RSN_VER "version mismatch"
 #define TXT_NVS_RSN_BOOL "invalid on/off setting"
@@ -384,4 +408,9 @@
 #define TXT_LOG_HIST_FS_PRESERVED "Could not open history, kept backup data safe"
 #define TXT_LOG_HIST_PEND_REPLAY "Restored %d pending history record(s) from before power loss"
 #define TXT_LOG_TERM_REBOOT "Reboot requested via terminal - restarting"
+#define TXT_LOG_ZONE_NAME_ACTIVE "Zone rename rejected while watering is active"
+#define TXT_LOG_ZONE_NAME_TOO_LONG "Zone rename rejected: %u chars exceeds %u limit"
+#define TXT_LOG_ZONE_NAME_BAD_CHAR "Zone rename rejected: unsupported LCD character"
+#define TXT_LOG_ZONE_NAME_DUP "Zone rename rejected: '%s' already used by Zone %d ('%s')"
+#define TXT_LOG_ZONE_NAME_SET "Zone %d renamed: '%s' -> '%s'"
 #define TXT_TERM_WIPE_EXPIRED "Confirmation timed out. Clear history cancelled."

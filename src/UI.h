@@ -37,6 +37,7 @@ public:
     void completeSetup();
     void syncSetupState();
     void refreshClockEditors();
+    void refreshZoneNames();
 
     bool flagConfigChanged();
     bool executeConfirmed(const ConfirmAction& action);

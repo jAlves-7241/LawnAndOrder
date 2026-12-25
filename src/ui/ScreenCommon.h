@@ -30,6 +30,7 @@ private:
 class ScreenConfirm : public UIScreen {
 public:
     void setup(const char* l1, const char* l2, MenuID backMenu, const ConfirmAction& action);
+    void refreshZoneName(UI& ui);
 
     void onEnter(UI& ui) override;
     void update(UI& ui) override;

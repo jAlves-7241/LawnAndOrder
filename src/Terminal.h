@@ -24,6 +24,8 @@ private:
     uint8_t _ansi_bytes = 0;
     uint32_t _ansiStartMs = 0;
     bool _ignore_rest = false;
+    bool _hadUnsupportedChar = false;
+    bool _cmdHadUnsupportedChar = false;
     bool _tailDirty = false;
     char _last_c = 0;
 
@@ -45,6 +47,7 @@ private:
     void _cmdHelp(char* args);
     void _cmdStatus(char* args);
     void _cmdSetTime(char* args);
+    void _cmdSetZoneName(char* args);
     void _cmdExportConfig(char* args);
     void _cmdImportConfig(char* args);
     void _cmdExportHistory(char* args);

@@ -28,17 +28,18 @@ extern UI ui;
 // ─────────────────────────────────────────────────────────
 
 const Terminal::CmdEntry Terminal::CMD_TABLE[] = {
-    { "help",           &Terminal::_cmdHelp,          TXT_TERM_HELP_1,  nullptr,           false },
-    { "?",              &Terminal::_cmdHelp,          nullptr,          nullptr,           false },
-    { "status",         &Terminal::_cmdStatus,        TXT_TERM_HELP_2,  nullptr,           false },
-    { "set_time",       &Terminal::_cmdSetTime,       TXT_TERM_HELP_3,  TXT_TERM_HELP_3_EX, true },
-    { "export_config",  &Terminal::_cmdExportConfig,  TXT_TERM_HELP_4,  nullptr,           false },
-    { "import_config",  &Terminal::_cmdImportConfig,  TXT_TERM_HELP_5,  nullptr,            true },
-    { "export_history", &Terminal::_cmdExportHistory, TXT_TERM_HELP_6,  nullptr,           false },
-    { "clear_history",  &Terminal::_cmdClearHistory,  TXT_TERM_HELP_7,  nullptr,            true },
-    { "reboot",         &Terminal::_cmdReboot,        TXT_TERM_HELP_8,  nullptr,           false },
-    { "i2c_scan",       &Terminal::_cmdI2cScan,       TXT_TERM_HELP_9,  nullptr,           false },
-    { "stop",           &Terminal::_cmdStop,          TXT_TERM_HELP_10, nullptr,           false },
+    { "help",           &Terminal::_cmdHelp,          TXT_TERM_HELP_1,  nullptr,            false },
+    { "?",              &Terminal::_cmdHelp,          nullptr,          nullptr,            false },
+    { "status",         &Terminal::_cmdStatus,        TXT_TERM_HELP_2,  nullptr,            false },
+    { "set_time",       &Terminal::_cmdSetTime,       TXT_TERM_HELP_3,  TXT_TERM_HELP_3_EX,  true },
+    { "set_zone_name",  &Terminal::_cmdSetZoneName,   TXT_TERM_HELP_11, TXT_TERM_HELP_11_EX, true },
+    { "export_config",  &Terminal::_cmdExportConfig,  TXT_TERM_HELP_4,  nullptr,            false },
+    { "import_config",  &Terminal::_cmdImportConfig,  TXT_TERM_HELP_5,  nullptr,             true },
+    { "export_history", &Terminal::_cmdExportHistory, TXT_TERM_HELP_6,  nullptr,            false },
+    { "clear_history",  &Terminal::_cmdClearHistory,  TXT_TERM_HELP_7,  nullptr,             true },
+    { "reboot",         &Terminal::_cmdReboot,        TXT_TERM_HELP_8,  nullptr,            false },
+    { "i2c_scan",       &Terminal::_cmdI2cScan,       TXT_TERM_HELP_9,  nullptr,            false },
+    { "stop",           &Terminal::_cmdStop,          TXT_TERM_HELP_10, nullptr,            false },
 };
 
 const uint8_t Terminal::CMD_COUNT = sizeof(Terminal::CMD_TABLE) / sizeof(Terminal::CMD_TABLE[0]);
@@ -136,6 +137,7 @@ Terminal::Terminal()
     : _bufLen(0), _cursorPos(0), _pendingClearHistory(false), _pendingClearForce(false),
       _pendingClearAtMs(0),
       _ansi_buf{}, _in_ansi(false), _ansi_overflow(false), _ansi_bytes(0), _ansiStartMs(0), _ignore_rest(false),
+      _hadUnsupportedChar(false), _cmdHadUnsupportedChar(false),
       _tailDirty(false), _last_c(0)
 {
     memset(_buffer, 0, sizeof(_buffer));
@@ -160,6 +162,8 @@ void Terminal::begin() {
     _resetAnsi();
     _ansiStartMs = 0;
     _ignore_rest = false;
+    _hadUnsupportedChar = false;
+    _cmdHadUnsupportedChar = false;
     _tailDirty = false;
     _last_c = 0;
     LOG_I(TXT_LOG_TAG_TERM, TXT_LOG_TERM_READY);
@@ -217,6 +221,7 @@ void Terminal::_deleteCharAtCursor() {
     if (_cursorPos < _bufLen) {
         _bufLen--;
         memmove(&_buffer[_cursorPos], &_buffer[_cursorPos + 1], _bufLen - _cursorPos);
+        if (_bufLen == 0) _hadUnsupportedChar = false;
         _tailDirty = true;
     }
 }
@@ -227,6 +232,7 @@ void Terminal::_backspaceAtCursor() {
         _cursorPos--;
         _bufLen--;
         memmove(&_buffer[_cursorPos], &_buffer[_cursorPos + 1], _bufLen - _cursorPos);
+        if (_bufLen == 0) _hadUnsupportedChar = false;
         Serial.print("\b");
         _tailDirty = true;
     }
@@ -239,6 +245,7 @@ void Terminal::_clearLine() {
         _bufLen = 0;
         _cursorPos = 0;
     }
+    _hadUnsupportedChar = false;
     _tailDirty = false;
 }
 
@@ -262,6 +269,8 @@ void Terminal::_drainInput() {
     _resetAnsi();
     _ansiStartMs = 0;
     _ignore_rest = false;
+    _hadUnsupportedChar = false;
+    _cmdHadUnsupportedChar = false;
     _tailDirty = false;
     _last_c = 0;
 }
@@ -435,11 +444,15 @@ bool Terminal::_handleLineEnd(char c, bool* outDispatched) {
     if (c == '\n' || c == '\r') {
         _flushTail();
         _ignore_rest = false;
+        const bool lineHadUnsupported = _hadUnsupportedChar;
+        _hadUnsupportedChar = false;
         if (_bufLen > 0 || _pendingClearHistory) {
             _buffer[_bufLen] = '\0';
             _bufLen = 0;
             _cursorPos = 0;
+            _cmdHadUnsupportedChar = lineHadUnsupported;
             _processCommand(_buffer);
+            _cmdHadUnsupportedChar = false;
             if (outDispatched) *outDispatched = true;
         }
         _last_c = c;
@@ -488,8 +501,11 @@ void Terminal::_insertChar(char c) {
     // Normalize TAB to space so documented tab-separated arguments work over Serial
     if (c == '\t') c = ' ';
 
-    // Only printable ASCII
-    if (c < 32 || c > 126) {
+    // Only printable ASCII; flag unsupported bytes (e.g. UTF-8 accents) so commands
+    // like set_zone_name can reject them explicitly instead of silently stripping them.
+    const unsigned char uc = static_cast<unsigned char>(c);
+    if (uc < 32U || uc > 126U) {
+        _hadUnsupportedChar = true;
         _last_c = c;
         return;
     }
@@ -513,6 +529,7 @@ void Terminal::_insertChar(char c) {
         _bufLen = 0;
         _cursorPos = 0;
         _resetPendingClear();
+        _hadUnsupportedChar = false;
         _tailDirty = false;
         _ignore_rest = true;
     }
@@ -595,8 +612,9 @@ void Terminal::_processCommand(char *cmd) {
             Serial.println();
             return;
         }
-        if (trimmed && (strcasecmp(trimmed, "y") == 0 || strcasecmp(trimmed, "yes") == 0 ||
-            strcasecmp(trimmed, "s") == 0 || strcasecmp(trimmed, "sim") == 0)) {
+        if (!_cmdHadUnsupportedChar && trimmed &&
+            (strcasecmp(trimmed, "y") == 0 || strcasecmp(trimmed, "yes") == 0 ||
+             strcasecmp(trimmed, "s") == 0 || strcasecmp(trimmed, "sim") == 0)) {
             if (gState.watering.active || wateringCtrl.isActive()) {
                 LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_CLEAR_ACTIVE);
                 Serial.println(TXT_TERM_ERR_CLEAR_ACTIVE);
@@ -636,6 +654,11 @@ void Terminal::_processCommand(char *cmd) {
     // Lookup in command table
     for (uint8_t i = 0; i < CMD_COUNT; i++) {
         if (strcasecmp(trimmed, CMD_TABLE[i].name) == 0) {
+            if (_cmdHadUnsupportedChar && strcasecmp(trimmed, "set_zone_name") != 0) {
+                Serial.printf(TXT_TERM_UNKNOWN_CMD, trimmed);
+                Serial.println();
+                return;
+            }
             if (!CMD_TABLE[i].acceptsArgs && args && *args != '\0') {
                 Serial.println(TXT_TERM_ERR_NO_ARGS);
                 Serial.println();
@@ -733,6 +756,8 @@ void Terminal::_printStatusSchedule() const {
 
     if (gState.mode == AppMode::DESATIVADO) {
         Serial.println(TXT_TERM_STAT_INACTIVE);
+    } else if (!gState.setup_done && gState.rtc_valid) {
+        Serial.println(TXT_TERM_STAT_SETUP);
     } else if (gState.suspended) {
         if (gState.rtc_valid) {
             uint32_t remaining = (gState.suspended_until > gState.now.unix)
@@ -747,8 +772,6 @@ void Terminal::_printStatusSchedule() const {
         }
     } else if (!gState.rtc_valid) {
         Serial.println(TXT_TERM_STAT_AWAIT_RTC);
-    } else if (!gState.setup_done) {
-        Serial.println(TXT_TERM_STAT_SETUP);
     } else if (!Scheduler::hasEnabledZones()) {
         Serial.println(TXT_TERM_STAT_NO_ZONES);
     } else {
@@ -951,6 +974,85 @@ void Terminal::_cmdSetTime(char *args) {
                       (int)gState.now.year, (int)gState.now.month, (int)gState.now.day,
                       (int)gState.now.hour, (int)gState.now.min,   (int)gState.now.sec);
     }
+}
+
+void Terminal::_cmdSetZoneName(char* args) {
+    if (gState.watering.active || wateringCtrl.isActive()) {
+        LOG_W(TXT_LOG_TAG_TERM, TXT_LOG_ZONE_NAME_ACTIVE);
+        Serial.println(TXT_TERM_ERR_ZNAME_ACTIVE);
+        return;
+    }
+
+    if (_cmdHadUnsupportedChar) {
+        LOG_W(TXT_LOG_TAG_TERM, TXT_LOG_ZONE_NAME_BAD_CHAR);
+        Serial.println(TXT_TERM_ERR_ZNAME_CHARS);
+        return;
+    }
+
+    if (!args || *args == '\0') {
+        Serial.println(TXT_TERM_ERR_ZNAME_ARGS);
+        return;
+    }
+
+    char* sep = strpbrk(args, " \t");
+    if (!sep) {
+        Serial.println(TXT_TERM_ERR_ZNAME_ARGS);
+        return;
+    }
+    *sep = '\0';
+    const char* zoneTok = args;
+    if (strlen(zoneTok) != 1 || zoneTok[0] < '1' || zoneTok[0] > (char)('0' + NUM_ZONES)) {
+        Serial.printf(TXT_TERM_ERR_ZNAME_IDX, (int)NUM_ZONES);
+        return;
+    }
+    const uint8_t zoneIdx = (uint8_t)(zoneTok[0] - '1');
+
+    char* newName = trimWhitespace(sep + 1);
+    if (!newName || *newName == '\0') {
+        Serial.println(TXT_TERM_ERR_ZNAME_ARGS);
+        return;
+    }
+
+    const ZoneNameError err = validateZoneName(newName);
+    if (err == ZoneNameError::TOO_LONG) {
+        LOG_W(TXT_LOG_TAG_TERM, TXT_LOG_ZONE_NAME_TOO_LONG,
+              (unsigned)strlen(newName), (unsigned)ZONE_NAME_MAX_LEN);
+        Serial.printf(TXT_TERM_ERR_ZNAME_LEN,
+                      (unsigned)ZONE_NAME_MAX_LEN, (unsigned)strlen(newName));
+        return;
+    }
+    if (err != ZoneNameError::OK) {
+        LOG_W(TXT_LOG_TAG_TERM, TXT_LOG_ZONE_NAME_BAD_CHAR);
+        Serial.println(TXT_TERM_ERR_ZNAME_CHARS);
+        return;
+    }
+
+    const int8_t dupIdx = findDuplicateZoneName(newName, (int8_t)zoneIdx);
+    if (dupIdx >= 0) {
+        LOG_E(TXT_LOG_TAG_TERM, TXT_LOG_ZONE_NAME_DUP,
+              newName, (int)dupIdx + 1, gState.zones[dupIdx].name);
+        Serial.printf(TXT_TERM_ERR_ZNAME_DUP,
+                      newName, (int)dupIdx + 1, gState.zones[dupIdx].name);
+        return;
+    }
+
+    if (strcmp(gState.zones[zoneIdx].name, newName) == 0) {
+        Serial.printf(TXT_TERM_ZNAME_UNCHANGED, (int)zoneIdx + 1, newName);
+        return;
+    }
+
+    char oldName[ZONE_NAME_BUF_SIZE];
+    memcpy(oldName, gState.zones[zoneIdx].name, sizeof(oldName));
+
+    if (!storage.saveZoneName(zoneIdx, newName)) {
+        Serial.println(TXT_TERM_ERR_ZNAME_SAVE);
+        return;
+    }
+
+    ui.refreshZoneNames();
+    LOG_I(TXT_LOG_TAG_TERM, TXT_LOG_ZONE_NAME_SET,
+          (int)zoneIdx + 1, oldName, gState.zones[zoneIdx].name);
+    Serial.printf(TXT_TERM_ZNAME_OK, (int)zoneIdx + 1, gState.zones[zoneIdx].name);
 }
 
 void Terminal::_cmdExportConfig(char* /*args*/) {

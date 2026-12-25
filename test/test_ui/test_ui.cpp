@@ -3134,6 +3134,50 @@ static void test_ui_sleep_emi_retry_escalates_bus_recovery_complete_setup_clears
     wateringCtrl.stop();
 }
 
+static void test_ui_refresh_zone_names_updates_menus_and_confirm(void) {
+    gState.setup_done = true;
+    testUi.setInSetup(false);
+
+    // 1. CFG_ZONAS menu refreshes labels while preserving cursor position
+    testUi.goMenu(MenuID::CFG_ZONAS);
+    testUi.getScreenMenu().handleRotation(testUi, 1); // select Zone 2
+    TEST_ASSERT_EQUAL_UINT8(1, testUi.getScreenMenu()._cur);
+    strcpy(gState.zones[1].name, "Norte");
+    testUi.refreshZoneNames();
+    TEST_ASSERT_EQUAL_UINT8(1, testUi.getScreenMenu()._cur);
+    TEST_ASSERT_TRUE(strstr(testUi.getScreenMenu()._items[1].label, "Norte") != nullptr);
+
+    // 2. CUSTOM_ZONAS and SETUP_ZONES menus also refresh in place
+    testUi.goMenu(MenuID::CUSTOM_ZONAS);
+    strcpy(gState.zones[0].name, "Horta");
+    testUi.refreshZoneNames();
+    TEST_ASSERT_TRUE(strstr(testUi.getScreenMenu()._items[0].label, "Horta") != nullptr);
+
+    testUi.goMenu(MenuID::SETUP_ZONES);
+    strcpy(gState.zones[2].name, "Patio");
+    testUi.refreshZoneNames();
+    TEST_ASSERT_TRUE(strstr(testUi.getScreenMenu()._items[2].label, "Patio") != nullptr);
+
+    // 3. ScreenConfirm (TEST_ZONE) updates confirmation label without losing selection state
+    testUi.goMenu(MenuID::TESTES);
+    testUi.dispatchAction(MenuAction::confirmTestZone(1));
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
+    strcpy(gState.zones[1].name, "Oeste");
+    testUi.refreshZoneNames();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenConfirm(), testUi._currentScreen);
+    TEST_ASSERT_TRUE(strstr(testUi.getScreenConfirm()._rows[1], "Oeste") != nullptr);
+
+    // 4. Unrelated screens (MAIN, general confirm, idle) remain untouched
+    testUi.goMenu(MenuID::MAIN);
+    testUi.refreshZoneNames();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenMenu(), testUi._currentScreen);
+    TEST_ASSERT_EQUAL(MenuID::MAIN, testUi.getScreenMenu().currentMenu());
+
+    testUi.goIdle();
+    testUi.refreshZoneNames();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenIdle(), testUi._currentScreen);
+}
+
 static void test_ui_display_on_unready_bus_recover_opts_and_sleeping_emi_no_permanent_latch(void) {
     // 1. Display::displayOn() when !isI2cBusReady() and _initNeeded == false must arm _initNeeded
     //    so sync() runs full 4-bit init and turns the physical LCD ON once the bus recovers.
@@ -3350,6 +3394,7 @@ int main(void) {
     RUN_UT(test_ui_blocks_clock_dst_during_watering_and_sleep_emi_recovery);
     RUN_UT(test_ui_sleep_post_watering_emi_recover_retries_once_on_transient_fault);
     RUN_UT(test_ui_sleep_emi_retry_escalates_bus_recovery_complete_setup_clears_susp_and_editors_evict);
+    RUN_UT(test_ui_refresh_zone_names_updates_menus_and_confirm);
     RUN_UT(test_ui_display_on_unready_bus_recover_opts_and_sleeping_emi_no_permanent_latch);
     return UNITY_END();
 }

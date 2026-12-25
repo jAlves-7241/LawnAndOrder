@@ -13,10 +13,14 @@ void tearDown(void) {}
 
 void test_struct_sizes_and_alignment(void) {
     TEST_ASSERT_EQUAL_UINT32(12, sizeof(HistoryEntry));
-    // Verify packed layout of RecoveryState and AppConfigBlob
+    // Verify packed layout of RecoveryState, AppConfigBlob, AppConfigSlot, and Zone::name
     TEST_ASSERT_EQUAL_UINT32(36, sizeof(RecoveryState));
     TEST_ASSERT_EQUAL_UINT32(34, offsetof(RecoveryState, crc16));
-    TEST_ASSERT_EQUAL_UINT32(36, sizeof(AppConfigBlob));
+    TEST_ASSERT_EQUAL_UINT32(68, sizeof(AppConfigBlob));
+    TEST_ASSERT_EQUAL_UINT32(66, offsetof(AppConfigBlob, crc16));
+    TEST_ASSERT_EQUAL_UINT32(76, sizeof(AppConfigSlot));
+    TEST_ASSERT_EQUAL_UINT32(74, offsetof(AppConfigSlot, slot_crc16));
+    TEST_ASSERT_EQUAL_UINT32(ZONE_NAME_BUF_SIZE, sizeof(gState.zones[0].name));
 }
 
 void test_init_app_state_defaults(void) {
@@ -188,6 +192,57 @@ void test_esp32_gpio_pin_safety_predicates(void) {
     TEST_ASSERT_TRUE(isValidEsp32IoPin(PIN_SW));
 }
 
+void test_zone_name_validation_and_duplicate_helpers(void) {
+    initAppState();
+
+    // Default names must all be valid and unique
+    for (uint8_t i = 0; i < NUM_ZONES; i++) {
+        TEST_ASSERT_EQUAL(ZoneNameError::OK, validateZoneName(defaultZoneName(i)));
+        TEST_ASSERT_EQUAL_INT8(-1, findDuplicateZoneName(gState.zones[i].name, (int8_t)i));
+    }
+    TEST_ASSERT_EQUAL_STRING("", defaultZoneName(NUM_ZONES));
+
+    // Valid HD44780 names (1..7 chars, internal space, safe punctuation)
+    TEST_ASSERT_EQUAL(ZoneNameError::OK, validateZoneName("A"));
+    TEST_ASSERT_EQUAL(ZoneNameError::OK, validateZoneName("1234567"));
+    TEST_ASSERT_EQUAL(ZoneNameError::OK, validateZoneName("Z Sul"));
+    TEST_ASSERT_EQUAL(ZoneNameError::OK, validateZoneName("A|Lawn"));
+    TEST_ASSERT_EQUAL(ZoneNameError::OK, validateZoneName("Horta-1"));
+
+    // Empty & null
+    TEST_ASSERT_EQUAL(ZoneNameError::EMPTY, validateZoneName(nullptr));
+    TEST_ASSERT_EQUAL(ZoneNameError::EMPTY, validateZoneName(""));
+
+    // Too long (>7 chars)
+    TEST_ASSERT_EQUAL(ZoneNameError::TOO_LONG, validateZoneName("12345678"));
+
+    // Leading/trailing spaces
+    TEST_ASSERT_EQUAL(ZoneNameError::EDGE_SPACE, validateZoneName(" Relva"));
+    TEST_ASSERT_EQUAL(ZoneNameError::EDGE_SPACE, validateZoneName("Relva "));
+    TEST_ASSERT_EQUAL(ZoneNameError::EDGE_SPACE, validateZoneName("   "));
+
+    // Non-HD44780 characters ('\' -> Yen, '~' -> arrow, control chars, DEL, UTF-8)
+    TEST_ASSERT_FALSE(isLcdPrintableChar('\\'));
+    TEST_ASSERT_FALSE(isLcdPrintableChar('~'));
+    TEST_ASSERT_FALSE(isLcdPrintableChar('\x1F'));
+    TEST_ASSERT_FALSE(isLcdPrintableChar('\x7F'));
+    TEST_ASSERT_FALSE(isLcdPrintableChar((char)0xC3));
+    TEST_ASSERT_TRUE(isLcdPrintableChar(' '));
+    TEST_ASSERT_TRUE(isLcdPrintableChar('}'));
+    TEST_ASSERT_EQUAL(ZoneNameError::INVALID_CHAR, validateZoneName("A\\B"));
+    TEST_ASSERT_EQUAL(ZoneNameError::INVALID_CHAR, validateZoneName("A~B"));
+    TEST_ASSERT_EQUAL(ZoneNameError::INVALID_CHAR, validateZoneName("A\tB"));
+    TEST_ASSERT_EQUAL(ZoneNameError::INVALID_CHAR, validateZoneName("Port\xC3\xA3o"));
+
+    // Case-insensitive duplicate detection
+    TEST_ASSERT_EQUAL_INT8(0, findDuplicateZoneName("entrada", -1));
+    TEST_ASSERT_EQUAL_INT8(0, findDuplicateZoneName("ENTRADA", 1));
+    TEST_ASSERT_EQUAL_INT8(-1, findDuplicateZoneName("ENTRADA", 0));
+    TEST_ASSERT_EQUAL_INT8(-1, findDuplicateZoneName("Horta", -1));
+    TEST_ASSERT_EQUAL_INT8(-1, findDuplicateZoneName("", -1));
+    TEST_ASSERT_EQUAL_INT8(-1, findDuplicateZoneName(nullptr, -1));
+}
+
 int main(void) {
     UNITY_BEGIN();
     RUN_TEST(test_struct_sizes_and_alignment);
@@ -196,5 +251,6 @@ int main(void) {
     RUN_TEST(test_calendar_and_custom_schedule_helpers);
     RUN_TEST(test_wdt_and_i2c_health_flags);
     RUN_TEST(test_esp32_gpio_pin_safety_predicates);
+    RUN_TEST(test_zone_name_validation_and_duplicate_helpers);
     return UNITY_END();
 }

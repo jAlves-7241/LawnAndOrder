@@ -316,6 +316,20 @@ void UI::refreshClockEditors() {
     }
 }
 
+void UI::refreshZoneNames() {
+    if (_currentScreen == &_screenMenu) {
+        const MenuID mid = _screenMenu.currentMenu();
+        if (mid == MenuID::CFG_ZONAS ||
+            mid == MenuID::SETUP_ZONES ||
+            mid == MenuID::CUSTOM_ZONAS ||
+            mid == MenuID::TESTES) {
+            goMenu(mid, true);
+        }
+    } else if (_currentScreen == &_screenConfirm) {
+        _screenConfirm.refreshZoneName(*this);
+    }
+}
+
 void UI::showWateringActiveInfo(MenuID backMenu) {
     _screenInfo.setup(TXT_ATTENTION, TXT_WATERING_ACTIVE, TXT_STOP_FIRST, "", backMenu);
     changeScreen(&_screenInfo);

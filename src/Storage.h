@@ -10,11 +10,11 @@
 //
 // What is persisted:
 //   - gState.mode, custom_interval_days, custom_slot_count, custom_slots, custom_ref_day
-//   - gState.zones[i].enabled + duration_min  (for all NUM_ZONES)
+//   - gState.zones[i].enabled + duration_min + name  (for all NUM_ZONES)
 //   - gState.backlight_timeout_ms
 //   - gState.suspended_until (monotonic UTC boundary)
 //   - gState.auto_dst, gState.setup_done
-//   - NVS v5 blobs (`cfg`, `hblob`, `sched_tr`, `recv`) include CRC-16/CCITT integrity verification
+//   - NVS v6 blobs (`cfg`, `hblob`, `sched_tr`, `recv`) include CRC-16/CCITT integrity verification
 //   - RecoveryState (`recv`) includes `retry_count` for bounded blackout recovery
 //   - Scheduler slot trigger guards (`sched_tr`) persist across reboots
 //
@@ -36,7 +36,7 @@
 //   On factory reset            → storage.clear() + initAppState()
 // ─────────────────────────────────────────────────────────
 
-#define NVS_VERSION 5   // increment when key schema changes
+#define NVS_VERSION 6   // increment when key schema changes
 
 struct __attribute__((packed)) RecoveryState {
     uint8_t version;
@@ -74,12 +74,13 @@ struct __attribute__((packed)) AppConfigBlob {
         uint8_t hour;
         uint8_t minute;
     } custom_slots[MAX_SLOTS_PER_MODE];
+    char     zone_names[NUM_ZONES][ZONE_NAME_BUF_SIZE];
     uint16_t crc16;
 };
 
 // Redundant NVS ping-pong slot envelope (cfg / cfg_b).
 // Wraps AppConfigBlob with a monotonic sequence counter and outer CRC-16 so
-// export_config / import_config stays an unchanged 36-byte (72-hex) format.
+// export_config / import_config stays an unchanged 68-byte (136-hex) format.
 struct __attribute__((packed)) AppConfigSlot {
     uint8_t       magic;      // 0xA5
     uint8_t       version;    // NVS_VERSION
@@ -157,13 +158,17 @@ public:
     bool loadRecoveryState(RecoveryState& rs);
     bool saveRecoveryState(const RecoveryState& rs, bool quietError = false);
 
-    // Export current state as a 72-character hexadecimal string (v5 CRC-protected)
+    // Export current state as a 136-character hexadecimal string (v6 CRC-protected)
     void exportConfigHex(char* hexOut, size_t maxLen);
 
-    // Import a 72-character hexadecimal string (v5 CRC-protected), validate strictly and save to NVS.
+    // Import a 136-character hexadecimal string (v6 CRC-protected), validate strictly and save to NVS.
     // Optional resolveLocalDayFn provides post-import local day (days since 1970) to pre-anchor
     // custom_ref_day before persisting cfg (keeping Storage decoupled from RTClock).
     bool importConfigHex(const char* hexIn, uint32_t (*resolveLocalDayFn)() = nullptr);
+
+    // Atomically update a zone's name in RAM and persist to NVS; rolls back RAM and
+    // pending-save metadata if validation or NVS write fails.
+    bool saveZoneName(uint8_t zoneIdx, const char* newName);
 
 private:
     UNIT_TEST_FRIEND

@@ -16,9 +16,17 @@ enum class AppMode : uint8_t {
 };
 
 struct Zone {
-    char    name[12];       // e.g. "Jardim"
+    char    name[ZONE_NAME_BUF_SIZE]; // e.g. "Entrada" (1..ZONE_NAME_MAX_LEN chars + NUL)
     bool    enabled;
     uint8_t duration_min;   // 0–20
+};
+
+enum class ZoneNameError : uint8_t {
+    OK = 0,
+    EMPTY,
+    TOO_LONG,
+    INVALID_CHAR,
+    EDGE_SPACE,
 };
 
 struct WateringStatus {
@@ -136,6 +144,12 @@ struct AppState {
 extern AppState gState;
 
 void initAppState();
+
+// Zone name helpers shared across Terminal, Storage & AppState
+const char*   defaultZoneName(uint8_t zoneIdx);
+bool          isLcdPrintableChar(char c);
+ZoneNameError validateZoneName(const char* name);
+int8_t        findDuplicateZoneName(const char* name, int8_t excludeZoneIdx = -1);
 
 // Calendar & custom-schedule helpers shared across Storage, UI, RTClock, History & Terminal
 uint8_t  daysInMonth(uint16_t year, uint8_t month);

@@ -51,6 +51,15 @@ void ScreenConfirm::setup(const char* l1, const char* l2, MenuID backMenu, const
     _selectionOk = false;
 }
 
+void ScreenConfirm::refreshZoneName(UI& ui) {
+    if (_action.kind != ConfirmKind::TEST_ZONE || _action.param >= NUM_ZONES) return;
+    char l1[32], buf[LCD_COLS + 1];
+    snprintf(l1, sizeof(l1), TXT_CONFIRM_TEST_ZONE_L1,
+             (int)(_action.param + 1), gState.zones[_action.param].name);
+    snprintf(_rows[1], sizeof(_rows[1]), "%s", Display::fx(buf, l1));
+    render(ui);
+}
+
 void ScreenConfirm::onEnter(UI& ui) {
     _enterMs = millis();
     render(ui);

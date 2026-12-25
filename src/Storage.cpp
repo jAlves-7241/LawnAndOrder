@@ -88,8 +88,8 @@ uint16_t Storage::_crc16(const uint8_t* data, size_t len) {
 // C++ bool representations.
 static bool _blobHasValidBooleans(const AppConfigBlob& blob) {
     static_assert(sizeof(bool) == 1, "AppConfigBlob expects 1-byte bools");
-    static_assert(sizeof(AppConfigBlob) == 36, "AppConfigBlob must be 36 bytes");
-    static_assert(offsetof(AppConfigBlob, crc16) == 34,
+    static_assert(sizeof(AppConfigBlob) == 68, "AppConfigBlob must be 68 bytes");
+    static_assert(offsetof(AppConfigBlob, crc16) == 66,
                   "AppConfigBlob must have no padding before crc16");
     const uint8_t* raw = reinterpret_cast<const uint8_t*>(&blob);
 
@@ -102,6 +102,30 @@ static bool _blobHasValidBooleans(const AppConfigBlob& blob) {
     for (size_t i = 0; i < NUM_ZONES; ++i) {
         const size_t zoneOffset = zonesOffset + i * sizeof(blob.zones[0]);
         if (raw[zoneOffset] > 1) return false;
+    }
+    return true;
+}
+
+static bool _validateBlobZoneNames(const AppConfigBlob& blob, bool requireZeroPadding) {
+    for (int i = 0; i < NUM_ZONES; i++) {
+        const char* zname = blob.zone_names[i];
+        if (zname[ZONE_NAME_BUF_SIZE - 1] != '\0') {
+            return false;
+        }
+        const size_t len = strlen(zname);
+        if (requireZeroPadding) {
+            for (size_t k = len + 1; k < ZONE_NAME_BUF_SIZE; k++) {
+                if (zname[k] != '\0') return false;
+            }
+        }
+        if (validateZoneName(zname) != ZoneNameError::OK) {
+            return false;
+        }
+        for (int j = 0; j < i; j++) {
+            if (strcasecmp(zname, blob.zone_names[j]) == 0) {
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -147,6 +171,10 @@ static bool _validateImportBlob(const AppConfigBlob& blob) {
             return false;
         }
     }
+    if (!_validateBlobZoneNames(blob, true)) {
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_ZONE_NAME);
+        return false;
+    }
     return true;
 }
 
@@ -158,16 +186,76 @@ static int _hexNibble(char c) {
 }
 
 
-// One-step N-1 schema migration hook.
-// When bumping NVS_VERSION (e.g. v5 -> v6), decode the previous version's packed
-// blob here and populate outBlob (version = NVS_VERSION, recomputed CRC-16) so
-// firmware updates preserve user settings instead of wiping to defaults.
-// v4 used individual NVS keys rather than a packed blob and has no migration.
+struct __attribute__((packed)) AppConfigBlobV5 {
+    uint8_t  version;
+    uint8_t  mode;
+    uint32_t backlight_timeout_ms;
+    uint32_t suspended_until;
+    uint32_t custom_ref_day;
+    bool     auto_dst;
+    bool     setup_done;
+    struct __attribute__((packed)) {
+        bool    enabled;
+        uint8_t duration_min;
+    } zones[NUM_ZONES];
+    uint8_t  custom_interval_days;
+    uint8_t  custom_slot_count;
+    struct __attribute__((packed)) {
+        uint8_t hour;
+        uint8_t minute;
+    } custom_slots[MAX_SLOTS_PER_MODE];
+    uint16_t crc16;
+};
+static_assert(sizeof(AppConfigBlobV5) == 36, "AppConfigBlobV5 must be 36 bytes");
+static_assert(offsetof(AppConfigBlobV5, crc16) == 34,
+              "AppConfigBlobV5 must have no padding before crc16");
+
+// One-step N-1 schema migration hook (v5 -> v6).
+// Decodes a valid 36-byte v5 packed blob into v6 AppConfigBlob populated with
+// firmware default zone names so firmware upgrades preserve user settings.
 bool Storage::_migratePrevVersionBlob(const uint8_t* raw, size_t len, AppConfigBlob& outBlob) {
-    (void)raw;
-    (void)len;
-    (void)outBlob;
-    return false;
+    if (!raw || len != sizeof(AppConfigBlobV5)) return false;
+
+    if (raw[offsetof(AppConfigBlobV5, auto_dst)] > 1 ||
+        raw[offsetof(AppConfigBlobV5, setup_done)] > 1) {
+        return false;
+    }
+    const size_t zonesOffset = offsetof(AppConfigBlobV5, zones);
+    for (size_t i = 0; i < NUM_ZONES; ++i) {
+        if (raw[zonesOffset + i * sizeof(AppConfigBlobV5::zones[0])] > 1) {
+            return false;
+        }
+    }
+
+    AppConfigBlobV5 v5 = {};
+    memcpy(&v5, raw, sizeof(v5));
+    if (v5.version != (uint8_t)(NVS_VERSION - 1U)) return false;
+    if (v5.crc16 != _crc16(raw, offsetof(AppConfigBlobV5, crc16))) return false;
+
+    outBlob = {};
+    outBlob.version              = NVS_VERSION;
+    outBlob.mode                 = v5.mode;
+    outBlob.backlight_timeout_ms = v5.backlight_timeout_ms;
+    outBlob.suspended_until      = v5.suspended_until;
+    outBlob.custom_ref_day       = v5.custom_ref_day;
+    outBlob.auto_dst             = v5.auto_dst;
+    outBlob.setup_done           = v5.setup_done;
+    for (uint8_t i = 0; i < NUM_ZONES; i++) {
+        outBlob.zones[i].enabled      = v5.zones[i].enabled;
+        outBlob.zones[i].duration_min = v5.zones[i].duration_min;
+        memset(outBlob.zone_names[i], 0, ZONE_NAME_BUF_SIZE);
+        strncpy(outBlob.zone_names[i], defaultZoneName(i), ZONE_NAME_MAX_LEN);
+        outBlob.zone_names[i][ZONE_NAME_MAX_LEN] = '\0';
+    }
+    outBlob.custom_interval_days = v5.custom_interval_days;
+    outBlob.custom_slot_count    = v5.custom_slot_count;
+    for (uint8_t i = 0; i < MAX_SLOTS_PER_MODE; i++) {
+        outBlob.custom_slots[i].hour   = v5.custom_slots[i].hour;
+        outBlob.custom_slots[i].minute = v5.custom_slots[i].minute;
+    }
+    outBlob.crc16 = _crc16(reinterpret_cast<const uint8_t*>(&outBlob),
+                           offsetof(AppConfigBlob, crc16));
+    return true;
 }
 
 bool Storage::_validateConfigBlob(const AppConfigBlob& b, ConfigLoadResult& err) {
@@ -285,8 +373,8 @@ bool Storage::_tryMigrateRawConfigSlot(const char* key, size_t storedLen,
 bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
                               uint32_t& outSeq, bool& outEnveloped,
                               ConfigLoadResult& outErr, bool* outMigrated) {
-    static_assert(sizeof(AppConfigSlot) == 44, "AppConfigSlot must be 44 bytes");
-    static_assert(offsetof(AppConfigSlot, slot_crc16) == 42,
+    static_assert(sizeof(AppConfigSlot) == 76, "AppConfigSlot must be 76 bytes");
+    static_assert(offsetof(AppConfigSlot, slot_crc16) == 74,
                   "AppConfigSlot must have no padding before slot_crc16");
     outSeq = 0;
     outEnveloped = false;
@@ -298,12 +386,15 @@ bool Storage::_readConfigSlot(const char* key, AppConfigBlob& outBlob,
         return false;
     }
 
-    if (storedLen == sizeof(AppConfigSlot)) {
-        return _readEnvelopedConfigSlot(key, outBlob, outSeq, outEnveloped, outErr, outMigrated);
-    }
-
     ConfigLoadResult directErr = ConfigLoadResult::EMPTY;
-    if (storedLen == sizeof(AppConfigBlob)) {
+    if (storedLen == sizeof(AppConfigSlot)) {
+        if (_readEnvelopedConfigSlot(key, outBlob, outSeq, outEnveloped, directErr, outMigrated)) {
+            outErr = ConfigLoadResult::OK;
+            return true;
+        }
+        // Fall through to N-1 migration below in case a future -8-byte blob shrink
+        // makes a prior-version raw AppConfigBlob match current AppConfigSlot size.
+    } else if (storedLen == sizeof(AppConfigBlob)) {
         AppConfigBlob blob = {};
         if (prefs.getBytes(key, &blob, sizeof(blob)) != sizeof(blob)) {
             LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_SIZE_MISMATCH);
@@ -565,7 +656,7 @@ bool Storage::_saveInternal(bool isRetry) {
 
     // Seed the alternate slot on first save (or after recovering from a damaged slot)
     // so two valid copies exist immediately without waiting for a second user edit.
-    // Skip rewriting the mirror slot if it already holds an intact, identical copy
+    // Skip rewriting the mirror slot if it already holds an intact, identical v6 copy
     // (halves flash wear on single-slot heals and prevents infinite 30-min wear loops
     // on degraded/nearly-full NVS partitions).
     if (!_backupSeeded) {
@@ -1212,6 +1303,40 @@ bool Storage::importConfigHex(const char* hexIn, uint32_t (*resolveLocalDayFn)()
     return true;
 }
 
+// ─────────────────────────────────────────────────────────
+bool Storage::saveZoneName(uint8_t zoneIdx, const char* newName) {
+    if (zoneIdx >= NUM_ZONES || !newName) return false;
+    if (_lastLoadResult == ConfigLoadResult::NOT_READY) return false;
+    if (validateZoneName(newName) != ZoneNameError::OK) return false;
+    if (findDuplicateZoneName(newName, (int8_t)zoneIdx) >= 0) return false;
+
+    char previousName[ZONE_NAME_BUF_SIZE];
+    memcpy(previousName, gState.zones[zoneIdx].name, sizeof(previousName));
+
+    memset(gState.zones[zoneIdx].name, 0, sizeof(gState.zones[zoneIdx].name));
+    strncpy(gState.zones[zoneIdx].name, newName, ZONE_NAME_MAX_LEN);
+    gState.zones[zoneIdx].name[ZONE_NAME_MAX_LEN] = '\0';
+
+    const bool prevSavePending = _savePending;
+    const bool prevHealPending = _healPending;
+    const bool prevSaveErrLogged = _saveErrorLogged;
+    const uint8_t prevSaveRetries = _saveRetryAttempts;
+    const uint32_t prevLastSaveRetryMs = _lastSaveRetryMs;
+    if (!_ready) {
+        tryReopen();
+    }
+    if (!save()) {
+        memcpy(gState.zones[zoneIdx].name, previousName, sizeof(previousName));
+        _savePending = prevSavePending;
+        _healPending = prevHealPending;
+        _saveErrorLogged = prevSaveErrLogged;
+        _saveRetryAttempts = prevSaveRetries;
+        _lastSaveRetryMs = prevLastSaveRetryMs;
+        return false;
+    }
+    return true;
+}
+
 
 // ─────────────────────────────────────────────────────────
 void Storage::_stateToBlob(AppConfigBlob& blob) {
@@ -1228,6 +1353,8 @@ void Storage::_stateToBlob(AppConfigBlob& blob) {
         const bool en = gState.zones[i].enabled && (gState.zones[i].duration_min > 0);
         blob.zones[i].enabled      = en;
         blob.zones[i].duration_min = en ? gState.zones[i].duration_min : 0;
+        strncpy(blob.zone_names[i], gState.zones[i].name, ZONE_NAME_MAX_LEN);
+        blob.zone_names[i][ZONE_NAME_MAX_LEN] = '\0';
     }
 
     const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
@@ -1245,6 +1372,10 @@ void Storage::_stateToBlob(AppConfigBlob& blob) {
 bool Storage::_blobToState(const AppConfigBlob& blob) {
     if (blob.mode >= (uint8_t)AppMode::_COUNT) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_MODE, (unsigned)blob.mode);
+        return false;
+    }
+    if (!_validateBlobZoneNames(blob, false)) {
+        LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_ZONE_NAME_INV);
         return false;
     }
 
@@ -1322,6 +1453,9 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
     for (int i = 0; i < NUM_ZONES; i++) {
         gState.zones[i].enabled = zoneEn[i];
         gState.zones[i].duration_min = zoneDur[i];
+        memset(gState.zones[i].name, 0, sizeof(gState.zones[i].name));
+        strncpy(gState.zones[i].name, blob.zone_names[i], ZONE_NAME_MAX_LEN);
+        gState.zones[i].name[ZONE_NAME_MAX_LEN] = '\0';
     }
     MODE_SCHEDULES[customMode] = candCs;
 

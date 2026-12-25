@@ -24,7 +24,7 @@ Este projeto foi desenvolvido com [PlatformIO](https://platformio.org/) e é com
 ## Decisões de projeto e limites operacionais
 
 - **Retoma após blackout e desgaste da flash**: a NVS guarda o início do ciclo, a fila, a posição da zona, os minutos acumulados e o tempo restante da zona ativa em incrementos de `RECOVERY_CHECKPOINT_MIN` (2 min) para limitar escritas na flash. Se faltar energia durante uma zona, ao reiniciar são executados apenas os minutos inteiros em falta (repetindo no máximo até ao intervalo do último checkpoint, <2 min). O contador `retry_count` só é limpo quando a zona conclui, limitando qualquer zona em falha periódica a `MAX_RECOVERY_RETRIES` (3) tentativas. Em retomas `AUTO`, zonas desativadas (ou com duração 0 min) na configuração atual são ignoradas; se não restarem zonas elegíveis ou se uma retoma válida for abortada (limite de tentativas, expiração, suspensão ou ausência de RTC no arranque), os minutos já regados antes da falha são registados no histórico antes de limpar o estado. A retoma só ocorre se houver hora válida (com RTC de hardware presente) e as verificações de duração e intervalo de segurança permitirem. Para instalações em que qualquer repetição adicional não seja aceitável, usar um corte de água independente ou exigir confirmação manual após um blackout.
-- **Redundância de configuração em NVS**: as definições são gravadas em dois slots alternados (`cfg` / `cfg_b`) com contador de sequência e CRC-16/CCITT (mantendo retrocompatibilidade de leitura com `cfg` legado v5). Se o slot mais recente estiver corrompido ou apenas um slot existir, o arranque recupera o backup válido e agenda a reparação do espelho em segundo plano (sem bloquear a persistência de `sched_tr`); se ambos falharem (corrupção ou incompatibilidade de versão), o sistema reverte em segurança para `DESATIVADO`, regista erro (`LOG_E`), apresenta um alerta persistente no LCD antes do assistente inicial e sinaliza o estado no comando `status`. Falhas de escrita em NVS usam backoff exponencial (`5 s → 30 s → 5 min → 30 min`) para evitar desgaste da flash e spam de logs, sinalizando falhas persistentes em `status`. A arquitetura inclui ainda um hook de migração `N-1` para futuras evoluções de esquema.
+- **Redundância de configuração em NVS**: as definições são gravadas em dois slots alternados (`cfg` / `cfg_b`) com contador de sequência e CRC-16/CCITT (mantendo retrocompatibilidade de leitura com `cfg` sem envelope v6). Se o slot mais recente estiver corrompido ou apenas um slot existir, o arranque recupera o backup válido e agenda a reparação do espelho em segundo plano (sem bloquear a persistência de `sched_tr`); se ambos falharem (corrupção ou incompatibilidade de versão), o sistema reverte em segurança para `DESATIVADO`, regista erro (`LOG_E`), apresenta um alerta persistente no LCD antes do assistente inicial e sinaliza o estado no comando `status`. Falhas de escrita em NVS usam backoff exponencial (`5 s → 30 s → 5 min → 30 min`) para evitar desgaste da flash e spam de logs, sinalizando falhas persistentes em `status`. A arquitetura inclui ainda um hook de migração `N-1` para futuras evoluções de esquema.
 - **Proteção contra preempção e colisões de agendamento**: regas manuais e testes recusam interromper um ciclo já em curso (defesa no controlador e aviso no LCD `"Rega em curso / Pare a rega primeiro"`). No modo `PERSONALIZADO`, o espaçamento mínimo entre ciclos inclui margem de comutação/dead-time mesmo com uma única zona ativa (mínimo `+1 min` para 1 zona) para evitar colisões diárias. Se um horário automático coincidir com um teste (`TEST`) ou rega personalizada (`CUSTOM`), o agendamento é adiado e recuperado automaticamente mal o ciclo termine (dentro de `SCHED_CATCHUP_WINDOW_S`, 30 min); se coincidir com uma rega geral manual (`MANUAL`) ou exceder a janela de recuperação, o horário é marcado sem duplicação (incluindo bloqueio da 2.ª passagem no recuo DST) e um aviso `Ignorada HH:MM` é apresentado no ecrã inicial e em `status`.
 - **Hora de verão**: a proteção contra a hora repetida no fim do DST (`DST_DUP_WINDOW_S` = 2 h) persiste os marcadores de último disparo em NVS (`sched_tr`, com CRC-16) para evitar ativações duplicadas mesmo após reinício dentro da janela de recuo. Alterações de modo ou edições de horários preservam marcadores de slots com o mesmo `(hora, minuto)` e marcam slots recém-decorridos dentro de `SCHED_CATCHUP_WINDOW_S`; apenas acertos manuais de relógio (`manualRevision()`) limpam integralmente `sched_tr`.
 - **RTC indisponível**: no assistente inicial, é possível confirmar que se pretende continuar sem RTC. A interface e a rega manual continuam disponíveis. Sem uma hora válida, rega agendada, suspensões temporizadas e validação da retoma após blackout ficam inibidas. No LCD, falhas de escrita no DS3231 não ativam silenciosamente o relógio por software; apenas `set_time` por Serial pode acertar o relógio por software e permitir automatismos até ao próximo reboot. Para operação automática persistente, defina/recupere o RTC.
@@ -137,7 +137,7 @@ pio device monitor
 Host-native unit test suite executed via PlatformIO and Unity:
 
 ```bash
-# Execute fast unit suites (351 tests across 11 suites)
+# Execute fast unit suites (384 tests across 11 suites)
 pio test -e native
 
 # Execute longevity soak & wraparound suite last, only if unit tests pass (compiled with -O2, 13 tests)
@@ -163,8 +163,9 @@ Disponível através de `pio device monitor` ou qualquer terminal série:
 | `help` / `?` | Mostra a lista de comandos disponíveis |
 | `status` | Relatório em tempo real do sistema |
 | `set_time AAAA-MM-DD HH:MM:SS` | Define a data e hora local (rejeitado durante rega ativa) |
+| `set_zone_name <1-4> <nome>` | Renomeia uma zona em runtime (1–7 carateres ASCII suportados pelo LCD, sem duplicados; gravado em NVS v6; rejeitado durante rega ativa) |
 | `export_config` | Exporta a configuração atual como string hexadecimal |
-| `import_config <hex>` | Importa configuração v5 a partir de string hexadecimal de 72 carateres com CRC-16 (rejeitada durante rega ativa) |
+| `import_config <hex>` | Importa configuração v6 a partir de string hexadecimal de 136 carateres com CRC-16 (rejeitada durante rega ativa) |
 | `export_history` | Exporta todo o histórico de regas em CSV via Serial |
 | `clear_history [force]` | Apaga permanentemente o histórico de regas (pede confirmação; `force`/`--force` formata LittleFS em erro persistente; rejeitado durante rega ativa) |
 | `stop` | Aborta imediatamente a rega ativa |
@@ -185,9 +186,9 @@ A maioria dos parâmetros do sistema está centralizada em **`src/config.h`** e 
 | `AUTO_DST_DEFAULT` | Ativa por defeito a compensação automática de horário de verão (regras EU) | `true` |
 | `SCHED_INTENSO_*` / `SCHED_MEDIO_*` / `SCHED_FRACO_*` | Horários (hora/minuto) de cada slot dos modos predefinidos | ver `config.h` |
 | `SCHED_CUSTOM_*` | Valores iniciais do modo Personalizado (hora do 1º ciclo, intervalo em dias, nº de ciclos) | 06:00 / 1 dia / 1 ciclo |
-| `ZONE1_NAME..ZONE4_NAME` / `ZONE1_DUR..ZONE4_DUR` | Nome e duração (min) de fábrica de cada zona (nomes devem ter ≤7 carateres para caber no LCD) | ver `config.h` |
-| `NUM_ZONES` | Número de zonas de rega suportadas (fixo em `4` pelo esquema binário NVS v5, CSV e UI 20×4) | `4` |
-| `MAX_SLOTS_PER_MODE` | Número máximo de ciclos diários no modo Personalizado (fixo em `4` pelo esquema NVS v5 e UI 20×4) | `4` |
+| `ZONE1_NAME..ZONE4_NAME` / `ZONE1_DUR..ZONE4_DUR` | Nome e duração (min) de fábrica de cada zona (nomes devem ter 1–7 carateres ASCII suportados pelo LCD; alteráveis em runtime com `set_zone_name`) | ver `config.h` |
+| `NUM_ZONES` | Número de zonas de rega suportadas (fixo em `4` pelo esquema binário NVS v6, CSV e UI 20×4) | `4` |
+| `MAX_SLOTS_PER_MODE` | Número máximo de ciclos diários no modo Personalizado (fixo em `4` pelo esquema NVS v6 e UI 20×4) | `4` |
 | `IDLE_TIMEOUT_MS` | Tempo de inatividade até regressar ao ecrã inicial | `30000` (30 s) |
 | `BACKLIGHT_TIMEOUT_NEVER` | Valor sentinela para "luz de fundo sempre ligada" (selecionável no menu Definições Avançadas) | `0xFFFFFFFF` |
 | `DISPLAY_OFF_DELAY_MS` | Atraso adicional após apagar a luz de fundo até desligar os pixels do LCD | `20000` (20 s) |
@@ -207,7 +208,7 @@ A maioria dos parâmetros do sistema está centralizada em **`src/config.h`** e 
 | `HISTORY_DISPLAY` | Número de entradas de histórico mostradas no menu do LCD | `3` |
 | `MENU_WRAP_AROUND` | Se `1`, a navegação nos menus dá a volta ao chegar ao fim da lista | `1` |
 | `LOG_LEVEL` | Nível de verbosidade dos logs Serial (`LVL_NONE`..`LVL_DEBUG`) | `LVL_INFO` |
-| `NVS_VERSION` (em `Storage.h`) | Versão do esquema NVS v5 (inclui CRC-16/CCITT em `AppConfigBlob` e cache atómica `hblob`, além de `RecoveryState::retry_count`); incrementar sempre que a estrutura mudar | `5` |
+| `NVS_VERSION` (em `Storage.h`) | Versão do esquema NVS v6 (inclui nomes das zonas em `AppConfigBlob`, CRC-16/CCITT em `AppConfigBlob` e cache atómica `hblob`, além de `RecoveryState::retry_count`); incrementar sempre que a estrutura mudar | `6` |
 
 O idioma da interface LCD e dos logs/terminal Serial é definido de forma independente em `platformio.ini`:
 
