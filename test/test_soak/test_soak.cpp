@@ -130,12 +130,14 @@ static void simulateReboot(uint32_t rtcUtcAtBoot, bool rtcPresent = true, bool r
     _mock_us_carry = 0;
     _mock_esp_timer_us = 0LL;
     _soakI2cState = {};
+    LittleFS.end(); // Mirror real reboot: VFS starts unmounted until History::begin()
     memset(_mock_gpio, LOW, sizeof(_mock_gpio));
     memset(_mock_gpio_mode, 0, sizeof(_mock_gpio_mode));
     memset(_mock_gpio_configured, 0, sizeof(_mock_gpio_configured));
     memset(_mock_gpio_ext_low, 0, sizeof(_mock_gpio_ext_low));
     memset(_mock_gpio_glitch_low, 0, sizeof(_mock_gpio_glitch_low));
     memset(_mock_gpio_glitch_high, 0, sizeof(_mock_gpio_glitch_high));
+    _mock_enforce_periman = true;
     digitalWrite(PIN_CLK, HIGH);
     digitalWrite(PIN_DT, HIGH);
     digitalWrite(PIN_SW, HIGH);
@@ -308,7 +310,10 @@ static void test_wraparound_49_day_millis_all_subsystems(void) {
     TEST_ASSERT_EQUAL_UINT32(startUnix + 35, gState.now.unix);
 
     // Call RTClock::set() right after wrap (millis() == 100 -> millis() - 30000 underflow)
-    setMockMillis(100);
+    // while keeping 64-bit esp_timer_get_time() strictly monotonic (as on real ESP32).
+    const uint64_t upBeforeWrapSet = getUptimeMs();
+    setMockMillisKeepUptime(100);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64(upBeforeWrapSet, getUptimeMs());
     TEST_ASSERT_TRUE(rtclock.set(2026, 6, 15, 10, 5, 0));
     advanceMockMillis(500);
     mockRtc.adjust(DateTime(gState.now.unix + 1));
@@ -484,6 +489,77 @@ static void test_wraparound_49_day_millis_all_subsystems(void) {
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
     TEST_ASSERT_EQUAL_UINT8(RELAY_OFF, digitalRead(PIN_RELAY_2));
     TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+
+    //    6e. 2-minute mid-zone NVS recovery checkpoint across 32-bit millis() wraparound
+    gState.zones[0] = { "Z1", true, 5 };
+    gState.zones[1].enabled = false;
+    setMockMillis(0xFFFF0000UL); // ~65.5 s before wrap
+    wateringCtrl.startGeneral(WaterTrigger::MANUAL);
+    advanceMockMillis(RELAY_DEADTIME_MS + 4);
+    wateringCtrl.update();
+    advanceMockMillis((uint32_t)RECOVERY_CHECKPOINT_MIN * 60000UL + 50UL); // crosses 0xFFFFFFFF -> 0x0000D4ED
+    wateringCtrl.update();
+    RecoveryState ckpt = {};
+    TEST_ASSERT_TRUE(storage.loadRecoveryState(ckpt));
+    TEST_ASSERT_TRUE(ckpt.active);
+    TEST_ASSERT_EQUAL_UINT8(RECOVERY_CHECKPOINT_MIN, ckpt.zone_dur_min[0]);
+    wateringCtrl.stop();
+
+    //    7. Storage retry backoff, History remount backoff & export stall timeout, and
+    //       UI post-watering EMI recovery across 32-bit millis() wraparound
+    setMockMillis(0xFFFFF000UL); // 4096 ms before wrap
+    Preferences::writeFail = true;
+    gState.mode = AppMode::FRACO;
+    TEST_ASSERT_FALSE(storage.save());
+    TEST_ASSERT_TRUE(storage.hasPendingSave());
+    Preferences::writeFail = false;
+    advanceMockMillis(4900UL); // wrapped past 0xFFFFFFFF -> 0x00000324 (< 5 s backoff)
+    storage.update();
+    TEST_ASSERT_TRUE(storage.hasPendingSave());
+    advanceMockMillis(200UL);  // >= 5 s backoff across wrap -> commits cleanly
+    storage.update();
+    TEST_ASSERT_FALSE(storage.hasPendingSave());
+
+    // History remount backoff (60 s) across wrap
+    setMockMillis(0xFFFF8000UL);
+    LittleFS.end();
+    LittleFS.mountFail = true;
+    history = History();
+    TEST_ASSERT_FALSE(history.begin(false));
+    LittleFS.mountFail = false;
+    advanceMockMillis(59000UL); // crossed wrap, still < 60 s
+    history.update();
+    TEST_ASSERT_FALSE(history.isReady());
+    advanceMockMillis(2000UL);  // >= 60 s across wrap -> remounts cleanly
+    history.update();
+    TEST_ASSERT_TRUE(history.isReady());
+
+    // History CSV export stall timeout (EXPORT_STALL_TIMEOUT_MS = 15 s) across wrap
+    gState.rtc_valid = true;
+    HistoryEntry expEntry = { 2026, 6, 15, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(expEntry);
+    setMockMillis(0xFFFFE000UL);
+    TEST_ASSERT_TRUE(history.startExport(false));
+    Serial.mockAvailableForWrite = 0; // simulate stalled TX buffer
+    advanceMockMillis(EXPORT_STALL_TIMEOUT_MS - 100UL); // crossed wrap, < 15 s
+    history.update();
+    TEST_ASSERT_TRUE(history.isExporting());
+    advanceMockMillis(200UL); // >= 15 s across wrap -> cancels export and restores logs
+    history.update();
+    TEST_ASSERT_FALSE(history.isExporting());
+    Serial.mockAvailableForWrite = 512;
+
+    // UI post-watering LCD EMI recovery timer (2 s) across wrap
+    setMockMillis(0xFFFFFC00UL); // 1024 ms before wrap
+    ui.goIdle();
+    const uint32_t recSeqBefore = display._recoverExecSeq;
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    ui.update();
+    wateringCtrl.stop();
+    ui.update();
+    advanceMockMillis(POST_WATERING_LCD_RECOVER_MS + 100UL); // crosses wrap
+    ui.update();
+    TEST_ASSERT_EQUAL_UINT32(recSeqBefore + 1UL, display._recoverExecSeq);
 }
 
 // ─────────────────────────────────────────────────────────
@@ -559,16 +635,11 @@ static void test_soak_520_days_regular_usage_all_modes_dst_leap_and_rotations(vo
         // Advance simulation time and hardware RTC
         uint32_t prevMs = millis();
         uint32_t newMs = prevMs + stepMs;
-        // Track whole seconds elapsed cleanly across sub-second dead-time steps
-        if (stepMs >= 1000UL) {
-            simUtc += stepMs / 1000UL;
-            subSecMsAcc = 0;
-        } else {
-            subSecMsAcc += stepMs;
-            if (subSecMsAcc >= 1000UL) {
-                simUtc += subSecMsAcc / 1000UL;
-                subSecMsAcc %= 1000UL;
-            }
+        // Track whole seconds elapsed cleanly across sub-second dead-time steps without losing remainder
+        subSecMsAcc += stepMs;
+        if (subSecMsAcc >= 1000UL) {
+            simUtc += subSecMsAcc / 1000UL;
+            subSecMsAcc %= 1000UL;
         }
         (void)newMs;
 
@@ -1005,19 +1076,19 @@ static void test_soak_transient_rtc_disconnect_preserves_triggers(void) {
     stepLoopOnce(29000UL); // poll 1 fail (_consecErrors=1)
     for (int i = 0; i < 2; i++) {
         utc += 5;
-        mockRtc.adjust(DateTime(utc));
+        mockRtc.advanceHardwareClock(DateTime(utc));
         stepLoopOnce(5000UL); // poll 2, poll 3 fail -> _found=false via RTClock::update()
     }
     TEST_ASSERT_FALSE(rtclock.isPresent());
     utc += 30;
-    mockRtc.adjust(DateTime(utc));
+    mockRtc.advanceHardwareClock(DateTime(utc));
     stepLoopOnce(30000UL);
 
     uint32_t revBefore = rtclock.revision();
     uint32_t manBefore = rtclock.manualRevision();
     mockRtc.mockPresent = true;
     utc += 30;
-    mockRtc.adjust(DateTime(utc));
+    mockRtc.advanceHardwareClock(DateTime(utc));
     stepLoopOnce(30000UL);
     TEST_ASSERT_TRUE(rtclock.isPresent());
     // Zero-drift hotplug reconnect preserves revision() and triggers without spurious re-eval
@@ -1123,15 +1194,10 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
     uint32_t isrDetentCount = 0;
 
     auto advanceAndCheck = [&](uint32_t stepMs) {
-        if (stepMs >= 1000UL) {
-            simUtc += stepMs / 1000UL;
-            subSecMsAcc = 0;
-        } else {
-            subSecMsAcc += stepMs;
-            if (subSecMsAcc >= 1000UL) {
-                simUtc += subSecMsAcc / 1000UL;
-                subSecMsAcc %= 1000UL;
-            }
+        subSecMsAcc += stepMs;
+        if (subSecMsAcc >= 1000UL) {
+            simUtc += subSecMsAcc / 1000UL;
+            subSecMsAcc %= 1000UL;
         }
         // Advance simulated DS3231 oscillator WITHOUT wiping mockLostPower (OSF)!
         mockRtc.advanceHardwareClock(DateTime(simUtc));
@@ -1195,12 +1261,18 @@ static void test_soak_120_days_chaotic_blackouts_and_faults(void) {
                 // LCD transient I2C fault under Always-On mode, followed by natural sync() recovery
                 display._lcd.mockI2cError = 1;
                 display._invalidateShadow(); // ensure fault is observed even mid-minute
-                for (int i = 0; i < 4; i++) {
-                    advanceAndCheck(1000UL);
+                uint32_t faultEndUtc = simUtc + 4UL;
+                while (simUtc < faultEndUtc) {
+                    uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
+                        ? 20UL : 1000UL;
+                    advanceAndCheck(sMs);
                 }
                 display._lcd.mockI2cError = 0;
-                for (int i = 0; i < 2; i++) {
-                    advanceAndCheck(1000UL);
+                uint32_t recEndUtc = simUtc + 2UL;
+                while (simUtc < recEndUtc) {
+                    uint32_t sMs = (wateringCtrl.phase() == WateringController::Phase::RELAY_DEADTIME)
+                        ? 20UL : 1000UL;
+                    advanceAndCheck(sMs);
                 }
                 TEST_ASSERT_FALSE(display.hasBusFault());
             } else if (kind == 4) {
@@ -1284,6 +1356,8 @@ void tearDown(void) {
     wateringCtrl.stop();
     TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_reset_while_paused);
     TEST_ASSERT_FALSE(_mock_wdt_paused);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)WDT_TIMEOUT_S * 1000UL, _mock_wdt_timeout_ms);
+    TEST_ASSERT_TRUE(isWdtHealthy());
     if (!history.isExporting() && !history.isRotating()) {
         TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)LittleFS.openFileCount);
     }

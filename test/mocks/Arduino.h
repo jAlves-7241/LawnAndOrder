@@ -85,6 +85,14 @@ inline void setMockMillis(uint32_t ms) {
     _mock_us_carry = 0;
     _mock_esp_timer_us = (int64_t)ms * 1000LL;
 }
+inline void setMockMillisKeepUptime(uint32_t ms) {
+    // Sets 32-bit millis() near/across wraparound without rewinding 64-bit esp_timer_get_time()
+    const uint32_t delta = ms - _mock_millis;
+    _mock_millis = ms;
+    _mock_micros += delta * 1000UL;
+    _mock_us_carry = 0;
+    _mock_esp_timer_us += (int64_t)delta * 1000LL;
+}
 inline void advanceMockMillis(uint32_t ms) {
     _mock_millis += ms;
     _mock_micros += ms * 1000UL;
