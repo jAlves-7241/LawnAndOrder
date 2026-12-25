@@ -597,7 +597,7 @@ void Terminal::_processCommand(char *cmd) {
         }
         if (trimmed && (strcasecmp(trimmed, "y") == 0 || strcasecmp(trimmed, "yes") == 0 ||
             strcasecmp(trimmed, "s") == 0 || strcasecmp(trimmed, "sim") == 0)) {
-            if (gState.watering.active) {
+            if (gState.watering.active || wateringCtrl.isActive()) {
                 LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_CLEAR_ACTIVE);
                 Serial.println(TXT_TERM_ERR_CLEAR_ACTIVE);
                 Serial.println();
@@ -969,7 +969,7 @@ void Terminal::_cmdImportConfig(char *args) {
         return;
     }
 
-    if (gState.watering.active) {
+    if (gState.watering.active || wateringCtrl.isActive()) {
         LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_ACTIVE);
         Serial.println(TXT_TERM_ERR_IMP_ACTIVE);
         return;
@@ -1007,17 +1007,23 @@ void Terminal::_cmdExportHistory(char* /*args*/) {
         Serial.println(TXT_TERM_HIST_UNAVAIL);
         return;
     }
-    if (history.entryCount() == 0) {
+    if (history.entryCount() == 0 && !history.hasFileData()) {
         Serial.println(TXT_TERM_HIST_EMPTY);
         return;
     }
     if (!history.startExport(true)) {
-        Serial.println(history.isRotating() ? TXT_LOG_NO_EXPORT_ROT : TXT_LOG_HIST_EXPORT_FAIL);
+        if (history.isRotating()) {
+            Serial.println(TXT_LOG_NO_EXPORT_ROT);
+        } else if (history.entryCount() == 0) {
+            Serial.println(TXT_TERM_HIST_EMPTY);
+        } else {
+            Serial.println(TXT_LOG_HIST_EXPORT_FAIL);
+        }
     }
 }
 
 void Terminal::_cmdClearHistory(char* args) {
-    if (gState.watering.active) {
+    if (gState.watering.active || wateringCtrl.isActive()) {
         LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_CLEAR_ACTIVE);
         Serial.println(TXT_TERM_ERR_CLEAR_ACTIVE);
         return;
@@ -1073,7 +1079,7 @@ void Terminal::_cmdReboot(char* /*args*/) {
 }
 
 void Terminal::_cmdI2cScan(char* /*args*/) {
-    if (gState.watering.active) {
+    if (gState.watering.active || wateringCtrl.isActive()) {
         LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_SCAN_ACTIVE);
         Serial.println(TXT_TERM_ERR_I2C_ACTIVE);
         return;
@@ -1083,13 +1089,24 @@ void Terminal::_cmdI2cScan(char* /*args*/) {
         return;
     }
     byte i2cCount = 0;
+    uint8_t consecTimeouts = 0;
     for (byte i = 8; i < 120; i++) {
         esp_task_wdt_reset();
         Wire.beginTransmission(i);
-        if (Wire.endTransmission() == 0) {
+        uint8_t err = Wire.endTransmission();
+        if (err == 0) {
+            consecTimeouts = 0;
             Serial.printf(TXT_TERM_I2C_FOUND, i, i2cDeviceName(i));
             i2cCount++;
             delay(1);
+        } else if (err == 5) {
+            // I2C_ERROR_TIMEOUT (50 ms/probe): abort early on stuck SCL instead of stalling ~5.6 s
+            if (++consecTimeouts >= 2) {
+                LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_SCL_STUCK);
+                break;
+            }
+        } else {
+            consecTimeouts = 0;
         }
     }
     if (i2cCount == 0) {
@@ -1100,7 +1117,7 @@ void Terminal::_cmdI2cScan(char* /*args*/) {
 }
 
 void Terminal::_cmdStop(char* /*args*/) {
-    if (gState.watering.active) {
+    if (gState.watering.active || wateringCtrl.isActive()) {
         wateringCtrl.stop();
         Serial.println(TXT_TERM_STOP_OK);
     } else {

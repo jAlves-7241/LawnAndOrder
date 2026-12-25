@@ -1878,6 +1878,43 @@ static void test_terminal_status_wdt_err_and_reboot_flush_before_resume_check(vo
     TEST_ASSERT_EQUAL(AppMode::INTENSO, gState.mode);
 }
 
+static void test_terminal_i2c_scan_aborts_on_stuck_bus_and_export_replays_pending(void) {
+    // 1. i2c_scan aborts after 2 consecutive I2C timeouts (err == 5) instead of probing all 112 addresses
+    static int timeoutProbes = 0;
+    timeoutProbes = 0;
+    for (uint8_t addr = 8; addr < 120; addr++) {
+        Wire.setSlaveHandlers(addr, [](uint8_t, const uint8_t*, size_t) -> uint8_t {
+            timeoutProbes++;
+            return 5; // I2C_ERROR_TIMEOUT
+        }, nullptr);
+    }
+    Serial.reset();
+    Serial.feedInput("i2c_scan\r\n");
+    while (Serial.available() > 0) terminal.update();
+    TEST_ASSERT_EQUAL_INT(2, timeoutProbes);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_TERM_I2C_NONE) != std::string::npos);
+#if LOG_LEVEL >= LVL_WARN
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_I2C_SCL_STUCK) != std::string::npos);
+#endif
+    Wire.reset();
+    Wire.begin(PIN_SDA, PIN_SCL);
+    setI2cBusReady(true);
+
+    // 2. export_history exports surviving /hist_pend.txt records even when entryCount() was 0
+    history.clear();
+    LittleFS.files["/hist_pend.txt"] = "2026-06-15T10:30,C,7,0,0,0\r\n";
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    Serial.reset();
+    Serial.feedInput("export_history\r\n");
+    while (Serial.available() > 0) terminal.update();
+    int guard = 0;
+    while (history.isExporting() && guard++ < 500) {
+        history.update();
+    }
+    TEST_ASSERT_EQUAL_UINT16(1, history.exportSent());
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("2026-06-15T10:30,C,7,0,0,0") != std::string::npos);
+}
+
 };
 
 int main(void) {
@@ -1931,5 +1968,6 @@ int main(void) {
     RUN_UT(test_terminal_reboot_omits_active_notice_when_safety_gap_blocks_resume);
     RUN_UT(test_terminal_h2_m2_m5_l1_set_time_guard_reboot_checkpoint_and_status);
     RUN_UT(test_terminal_status_wdt_err_and_reboot_flush_before_resume_check);
+    RUN_UT(test_terminal_i2c_scan_aborts_on_stuck_bus_and_export_replays_pending);
     return UNITY_END();
 }

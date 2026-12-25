@@ -59,10 +59,13 @@ static void debugI2cScan() {
     char i2cList[192] = "";
     size_t i2cPos = 0;
     bool i2cTruncated = false;
+    uint8_t consecTimeouts = 0;
     for (byte i = 8; i < 120; i++) {
         esp_task_wdt_reset();
         Wire.beginTransmission(i);
-        if (Wire.endTransmission() == 0) {
+        uint8_t err = Wire.endTransmission();
+        if (err == 0) {
+            consecTimeouts = 0;
             if (!i2cTruncated) {
                 int n = snprintf(i2cList + i2cPos, sizeof(i2cList) - i2cPos,
                                  "%s0x%02X (%s)",
@@ -79,6 +82,13 @@ static void debugI2cScan() {
             }
             i2cCount++;
             delay(1);
+        } else if (err == 5) {
+            if (++consecTimeouts >= 2) {
+                LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_SCL_STUCK);
+                break;
+            }
+        } else {
+            consecTimeouts = 0;
         }
     }
     if (i2cCount == 0) {
