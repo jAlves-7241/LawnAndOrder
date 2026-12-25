@@ -66,7 +66,14 @@ static bool _validateRecoveryState(const RecoveryState& rs, bool quiet = false) 
     return true;
 }
 
-static bool _isSubsumedByLatestHistory(const RecoveryState& rec) {
+static bool _hasRecordedZoneDur(const RecoveryState& rec) {
+    for (uint8_t z = 0; z < NUM_ZONES; z++) {
+        if (rec.zone_dur_min[z] > 0) return true;
+    }
+    return false;
+}
+
+static bool _isSubsumedByLatestHistory(const RecoveryState& rec, bool requireManualGuard = false) {
     if (rec.trigger == WaterTrigger::TEST) return false;
     if (rec.start_unix_time < UNIX_MIN_VALID || rec.start_unix_time > UNIX_MAX_VALID) return false;
     DateTime startDT = RTClock::utcToLocal(DateTime(rec.start_unix_time));
@@ -81,19 +88,23 @@ static bool _isSubsumedByLatestHistory(const RecoveryState& rec) {
         last.trigger != rec.trigger) {
         return false;
     }
+    uint16_t lastTotalMin = 0;
     for (uint8_t z = 0; z < NUM_ZONES; z++) {
         if (last.zone_dur[z] < rec.zone_dur_min[z]) {
             return false;
         }
+        lastTotalMin += last.zone_dur[z];
+    }
+    // For MANUAL/CUSTOM runs, guard against falsely suppressing a back-to-back manual run
+    // started in the same calendar minute HH:MM. A second run in the same minute is only
+    // possible when the prior recorded run took < 60 s (lastTotalMin <= 1) AND started before
+    // this run (so this run starts at second >= 30, after the 30 s minimum recording threshold).
+    if (requireManualGuard && rec.trigger != WaterTrigger::AUTO && !_hasRecordedZoneDur(rec)) {
+        if (lastTotalMin < 2U && (rec.start_unix_time % 60UL) >= 30UL) {
+            return false;
+        }
     }
     return true;
-}
-
-static bool _hasRecordedZoneDur(const RecoveryState& rec) {
-    for (uint8_t z = 0; z < NUM_ZONES; z++) {
-        if (rec.zone_dur_min[z] > 0) return true;
-    }
-    return false;
 }
 
 static void _recordPartialRecovery(const RecoveryState& rec) {
@@ -216,10 +227,7 @@ void WateringController::_tryRecoverInterruptedCycle() {
 
     // If a completed/stopped cycle already reached history but its NVS recovery clear failed
     // before reboot, do not re-energize valves or append a duplicate history entry.
-    // For MANUAL/CUSTOM require at least one recorded minute so a back-to-back manual run
-    // started in the same calendar minute is not falsely suppressed.
-    if ((rs.trigger == WaterTrigger::AUTO || _hasRecordedZoneDur(rs)) &&
-        _isSubsumedByLatestHistory(rs)) {
+    if (_isSubsumedByLatestHistory(rs, true)) {
         _clearRecoveryState();
         return;
     }
@@ -245,6 +253,7 @@ void WateringController::_tryRecoverInterruptedCycle() {
         LOG_I(TXT_LOG_TAG_WATER, TXT_LOG_REC_SKIP_DISABLED);
     } else if (!_filterAutoRecoveryQueue(rs)) {
         LOG_W(TXT_LOG_TAG_WATER, TXT_LOG_START_NO_ZONES);
+        _suppressAbortedAutoRecoverySlot(rs);
     } else if (rs.start_unix_time >= UNIX_MIN_VALID && rs.start_unix_time <= UNIX_MAX_VALID) {
         const uint32_t remaining_sec = _computeRemainingRecoverySec(rs);
         if (!scheduler.isCycleExpired(rs.start_unix_time, gState.now, remaining_sec)) {
@@ -512,8 +521,7 @@ bool WateringController::willResumeAfterReboot() {
         return false;
     }
     if (!_filterAutoRecoveryQueue(rs)) return false;
-    if ((rs.trigger == WaterTrigger::AUTO || _hasRecordedZoneDur(rs)) &&
-        _isSubsumedByLatestHistory(rs)) {
+    if (_isSubsumedByLatestHistory(rs, true)) {
         return false;
     }
     if (rs.retry_count >= MAX_RECOVERY_RETRIES) return false;
