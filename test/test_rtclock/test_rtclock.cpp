@@ -1301,6 +1301,39 @@ struct StuckEoscMock {
     }
 };
 
+static void test_rtclock_set_recovers_transient_bus_fault_and_skips_when_never_present(void) {
+    static int recCalls = 0;
+    recCalls = 0;
+
+    // 1. Hardware RTC present on boot, then bus goes transiently down before RTClock::set():
+    //    set() must invoke _errorCb once and succeed on hardware without falling back to SW clock.
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_TRUE(rtclock.isPresent());
+    mockRtc.mockPresent = false;
+    rtclock.setErrorCallback([]() {
+        recCalls++;
+        mockRtc.mockPresent = true;
+    });
+    TEST_ASSERT_TRUE(rtclock.set(2026, 7, 1, 14, 30, 0, false));
+    TEST_ASSERT_EQUAL_INT(1, recCalls);
+    TEST_ASSERT_TRUE(rtclock.isPresent());
+    TEST_ASSERT_EQUAL_UINT16(2026, gState.now.year);
+    TEST_ASSERT_EQUAL_UINT8(7, gState.now.month);
+    TEST_ASSERT_EQUAL_UINT8(1, gState.now.day);
+
+    // 2. Hardware RTC never present on a healthy I2C bus: set() must NOT trigger spurious bus recovery.
+    rtclock = RTClock();
+    mockRtc.resetMock();
+    mockRtc.mockPresent = false;
+    setI2cBusReady(true);
+    recCalls = 0;
+    rtclock.setErrorCallback([]() { recCalls++; });
+    TEST_ASSERT_FALSE(rtclock.begin());
+    TEST_ASSERT_FALSE(rtclock.set(2026, 7, 2, 10, 0, 0, true));
+    TEST_ASSERT_EQUAL_INT(0, recCalls);
+    rtclock.setErrorCallback(nullptr);
+}
+
 };
 
 int main(void) {
@@ -1335,5 +1368,6 @@ int main(void) {
     RUN_UT(test_rtclock_single_read_emi_jump_rejected_and_confirmed_jump_accepted);
     RUN_UT(test_rtclock_h4_m5_l4_strict_bcd_bits_sw_fallback_age_and_setup_set_guard);
     RUN_UT(test_rtclock_sw_set_preserves_fallback_age_and_clear_bit_readback);
+    RUN_UT(test_rtclock_set_recovers_transient_bus_fault_and_skips_when_never_present);
     return UNITY_END();
 }

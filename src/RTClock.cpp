@@ -532,19 +532,27 @@ bool RTClock::set(uint16_t year, uint8_t month,  uint8_t day,
     }
     DateTime effectiveLocal = utcToLocal(utcDt);
 
-    bool hwOk = false;
-    if (_found) {
+    auto tryHwWrite = [&]() -> bool {
+        bool ok = false;
         if (_probeRtcI2c()) {
-            _adjustAndVerify(utcDt, hwOk);
+            _adjustAndVerify(utcDt, ok);
         }
-        if (!hwOk) _found = false;
-    } else {
+        return ok;
+    };
+
+    const bool canRecoverBus = (_found || _hadHardwareRtc || !isI2cBusReady());
+    if (!_found) {
         LOG_D(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_SAVE_ATTEMPT);
-        if (_probeRtcI2c()) {
-            _adjustAndVerify(utcDt, hwOk);
-            if (hwOk) _found = true;
-        }
     }
+    bool hwOk = tryHwWrite();
+    if (!hwOk && canRecoverBus && _errorCb && !_inErrorCallback) {
+        _inErrorCallback = true;
+        _errorDeferred = false;
+        _errorCb();
+        _inErrorCallback = false;
+        hwOk = tryHwWrite();
+    }
+    _found = hwOk;
 
     if (!hwOk && !allowSwFallback) {
         _lastReadMs = millis();

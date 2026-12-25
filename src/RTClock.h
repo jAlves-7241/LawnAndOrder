@@ -6,8 +6,9 @@
 // ─────────────────────────────────────────────────────────
 // RTClock
 //
-// Wraps RTC_DS3231 (compatible with Wokwi DS1307 simulation as well
-// since registers 0x00-0x06 match and 0x0F returns 0x00 on DS1307).
+// Wraps DS3231 I2C RTC registers (also compatible with Wokwi's DS1307
+// simulation, which returns 0x00 on status register 0x0F; physical hardware
+// requires a DS3231 because register 0x0F on a real DS1307 is battery-backed NVRAM).
 //
 // Usage:
 //   setup() → rtclock.begin()
