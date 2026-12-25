@@ -20,6 +20,7 @@ public:
     void recoverBusIfPossible(bool quiet = false, bool flushShadow = true); // Escalates through _onError (full I2C recovery) when registered
     void wake(bool hasRenderer); // Turns display/backlight on while avoiding stale shadow flush before render
     void onRecoveryThrottled() { if (_inErrorCallback) _errorDeferred = true; }
+    bool wasRecoveryDeferred() const { return _errorDeferred; }
     bool needsPeriodicRecover(uint32_t intervalMs = 6UL * 3600UL * 1000UL) const;
     void setErrorCallback(ErrorCallback cb) { _onError = cb; }
     bool hasBusFault() const { return _busFault; }
@@ -64,6 +65,9 @@ private:
     bool _hasRecoverAttempt = false;
     bool _inErrorCallback = false;
     bool _errorDeferred = false;
+    bool _cbHasRecoverOpts = false;
+    bool _cbQuiet = false;
+    bool _cbFlushShadow = true;
     bool _backlightOffFailed = false;
     bool _displayOffFailed = false;
     bool _backlightSyncNeeded = false;

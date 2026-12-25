@@ -2,6 +2,7 @@
 #include "ScreenMenu.h"
 #include "../UI.h"
 #include "../History.h"
+#include "../WateringController.h"
 
 void ScreenMenu::setup(MenuID mid, bool preserveCursor) {
     bool keepPos = preserveCursor && (mid == _mid);
@@ -35,20 +36,21 @@ void ScreenMenu::onEnter(UI& ui) {
 }
 
 void ScreenMenu::update(UI& ui) {
+    const bool wateringActive = gState.watering.active || wateringCtrl.isActive();
     if ((_mid == MenuID::MANUAL || _mid == MenuID::CUSTOM_ZONAS || _mid == MenuID::TESTES) &&
-        gState.watering.active && !_lastWateringActive) {
+        wateringActive && !_lastWateringActive) {
         _lastWateringActive = true;
         ui.showWateringActiveInfo(_mid == MenuID::TESTES ? MenuID::DEF : MenuID::MAIN);
         return;
     }
-    if ((_mid == MenuID::MAIN && _lastWateringActive != gState.watering.active) ||
+    if ((_mid == MenuID::MAIN && _lastWateringActive != wateringActive) ||
         (_mid == MenuID::PROG && (_lastSuspended != gState.suspended || _lastMode != gState.mode)) ||
         (_mid == MenuID::HISTORICO && _lastHistRev != history.revision())) {
         MenuAction prevAction = MenuAction::none();
         if (_itemCount > 0 && _cur < _itemCount) {
             prevAction = _items[_cur].action;
         }
-        _lastWateringActive = gState.watering.active;
+        _lastWateringActive = wateringActive;
         _lastSuspended = gState.suspended;
         _lastMode = gState.mode;
         _lastHistRev = history.revision();

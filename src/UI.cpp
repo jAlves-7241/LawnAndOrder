@@ -179,8 +179,9 @@ void UI::update() {
             ? POST_WATERING_LCD_RECOVER_MS : 10000UL;
         if (_postWaterRecoverPending && (millis() - _wateringEndedMs) >= postDelayMs) {
             const bool wasFault = _d.hasBusFault();
-            if (!wasFault || _postWaterRecoverRetries > 0) {
-                if (_postWaterRecoverRetries > 0) {
+            const bool sleeping = !_d.isDisplayOn();
+            if (!wasFault || sleeping || _postWaterRecoverRetries > 0) {
+                if (_postWaterRecoverRetries > 0 || (wasFault && sleeping)) {
                     _d.recoverBusIfPossible(true, _d.isDisplayOn());
                 } else {
                     _d.recover(true, _d.isDisplayOn());
@@ -189,10 +190,12 @@ void UI::update() {
                     _postWaterRecoverPending = false;
                     _postWaterRecoverRetries = 0;
                     LOG_D(TXT_LOG_TAG_LCD, TXT_LOG_LCD_EMI_RECOVER);
-                } else if (!_d.isDisplayOn() && _postWaterRecoverRetries == 0) {
-                    // Transient EMI glitch while asleep: schedule one delayed retry so
-                    // _busFault does not stay latched in status until physical wake.
-                    _postWaterRecoverRetries = 1;
+                } else if (sleeping &&
+                           (_postWaterRecoverRetries == 0 ||
+                            (_postWaterRecoverRetries == 1 && _d.wasRecoveryDeferred()))) {
+                    // Transient EMI glitch while asleep: schedule delayed 10 s bus-recovery retry,
+                    // plus one extra 10 s retry if the shared I2C throttle collided with RTClock.
+                    _postWaterRecoverRetries++;
                     _wateringEndedMs = millis();
                 } else {
                     _postWaterRecoverPending = false;

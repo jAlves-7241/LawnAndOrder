@@ -40,6 +40,9 @@ void Display::begin() {
     _hasRecoverAttempt = false;
     _inErrorCallback = false;
     _errorDeferred = false;
+    _cbHasRecoverOpts = false;
+    _cbQuiet = false;
+    _cbFlushShadow = true;
     _backlightOffFailed = false;
     _displayOffFailed = false;
     _backlightSyncNeeded = _busFault;
@@ -60,6 +63,10 @@ uint32_t Display::_cooldownForAttempts(uint8_t attempts) {
 }
 
 void Display::recover(bool quiet, bool flushShadow) {
+    if (_inErrorCallback && _cbHasRecoverOpts) {
+        quiet = _cbQuiet;
+        flushShadow = _cbFlushShadow;
+    }
     _recoverExecSeq++;
     _lcd.clearError();
     if (isI2cBusReady()) {
@@ -107,7 +114,11 @@ void Display::recoverBusIfPossible(bool quiet, bool flushShadow) {
         const uint32_t seqBefore = _recoverExecSeq;
         _inErrorCallback = true;
         _errorDeferred = false;
+        _cbHasRecoverOpts = true;
+        _cbQuiet = quiet;
+        _cbFlushShadow = flushShadow;
         _onError();
+        _cbHasRecoverOpts = false;
         _inErrorCallback = false;
         if (!_errorDeferred && _recoverExecSeq != seqBefore) {
             return;
@@ -172,6 +183,7 @@ void Display::displayOn() {
     if (_initNeeded || !isI2cBusReady()) {
         // Controller is not cleanly initialized in 4-bit mode; defer display-on to full
         // 4-bit re-init in setRows()/sync() rather than sending a raw 4-bit command now.
+        _initNeeded = true;
         _displaySyncNeeded = true;
         _busFault = true;
         _displayOn = true;
@@ -283,7 +295,7 @@ bool Display::_ensureInitAndBacklight(bool& wroteAny) {
         wroteAny = true;
         return false;
     }
-    if (_initNeeded) {
+    if (_initNeeded || (_displaySyncNeeded && _displayOn)) {
         wroteAny = true;
         _lcd.init(false, _displayOn, _backlightOn ? 1 : 0);
         if (_lcd.lastError() != 0) {

@@ -3134,6 +3134,111 @@ static void test_ui_sleep_emi_retry_escalates_bus_recovery_complete_setup_clears
     wateringCtrl.stop();
 }
 
+static void test_ui_display_on_unready_bus_recover_opts_and_sleeping_emi_no_permanent_latch(void) {
+    // 1. Display::displayOn() when !isI2cBusReady() and _initNeeded == false must arm _initNeeded
+    //    so sync() runs full 4-bit init and turns the physical LCD ON once the bus recovers.
+    initUiIdleFixture();
+    testDisp.displayOff();
+    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+    TEST_ASSERT_FALSE(testDisp._initNeeded);
+    testDisp._lcd.displayState = false;
+
+    setI2cBusReady(false);
+    testDisp.displayOn();
+    TEST_ASSERT_TRUE(testDisp.isDisplayOn());
+    TEST_ASSERT_TRUE(testDisp._initNeeded);
+    TEST_ASSERT_TRUE(testDisp._displaySyncNeeded);
+    TEST_ASSERT_FALSE(testDisp._lcd.displayState);
+
+    setI2cBusReady(true);
+    advanceMockMillis(1000UL);
+    testDisp.sync();
+    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testDisp._initNeeded);
+    TEST_ASSERT_FALSE(testDisp._displaySyncNeeded);
+    TEST_ASSERT_TRUE(testDisp._lcd.displayState);
+
+    // 2. Display::recoverBusIfPossible(true, false) preserves quiet=true & flushShadow=false via _onError
+    static bool sCbRan = false;
+    sCbRan = false;
+    testDisp.setErrorCallback([]() {
+        sCbRan = true;
+        testDisp.recover(); // default args (quiet=false, flushShadow=true) overridden by caller options
+    });
+    Serial.reset();
+    testDisp.recoverBusIfPossible(true, false);
+    TEST_ASSERT_TRUE(sCbRan);
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find(TXT_LOG_LCD_RECOVERED) == std::string::npos);
+    testDisp.setErrorCallback(nullptr);
+
+    // 3. Sleeping post-watering EMI recovery: throttle collision on retry #1 triggers retry #2,
+    //    and a latched _busFault while asleep is STILL retried on the next watering cycle.
+    initUiIdleFixture();
+    rtclock.set(2026, 6, 15, 8, 5, 0);
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    static int sRecCalls = 0;
+    static bool sThrottleOnce = true;
+    sRecCalls = 0;
+    sThrottleOnce = true;
+    testDisp.setErrorCallback([]() {
+        sRecCalls++;
+        if (sThrottleOnce) {
+            sThrottleOnce = false;
+            testDisp.onRecoveryThrottled();
+            return;
+        }
+        testDisp._lcd.mockI2cError = 0;
+        testDisp.recover();
+    });
+
+    testUi.goIdle();
+    testDisp.displayOff();
+    testDisp.backlightOff();
+
+    // Cycle 1: EMI fault at T+2s, throttle collision at T+12s, unthrottled recovery succeeds at T+22s
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+    wateringCtrl.stop();
+    testUi.update();
+
+    testDisp._lcd.mockI2cError = 2;
+    advanceMockMillis(POST_WATERING_LCD_RECOVER_MS);
+    testUi.update();
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
+    TEST_ASSERT_EQUAL_UINT8(1, testUi._postWaterRecoverRetries);
+
+    advanceMockMillis(10000UL);
+    testUi.update();
+    TEST_ASSERT_EQUAL_INT(1, sRecCalls);
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
+    TEST_ASSERT_EQUAL_UINT8(2, testUi._postWaterRecoverRetries);
+
+    advanceMockMillis(10000UL);
+    testUi.update();
+    TEST_ASSERT_EQUAL_INT(2, sRecCalls);
+    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testUi._postWaterRecoverPending);
+
+    // Cycle 2 starting with _busFault ALREADY latched while asleep must STILL escalate recovery
+    testDisp._busFault = true;
+    testDisp._lcd.mockI2cError = 2;
+    sRecCalls = 0;
+    sThrottleOnce = false;
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+    wateringCtrl.stop();
+    testUi.update();
+    advanceMockMillis(POST_WATERING_LCD_RECOVER_MS);
+    testUi.update();
+    TEST_ASSERT_EQUAL_INT(1, sRecCalls);
+    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+    testDisp.setErrorCallback(nullptr);
+}
+
 };
 
 void setUp(void) {
@@ -3245,5 +3350,6 @@ int main(void) {
     RUN_UT(test_ui_blocks_clock_dst_during_watering_and_sleep_emi_recovery);
     RUN_UT(test_ui_sleep_post_watering_emi_recover_retries_once_on_transient_fault);
     RUN_UT(test_ui_sleep_emi_retry_escalates_bus_recovery_complete_setup_clears_susp_and_editors_evict);
+    RUN_UT(test_ui_display_on_unready_bus_recover_opts_and_sleeping_emi_no_permanent_latch);
     return UNITY_END();
 }
