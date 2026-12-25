@@ -101,7 +101,7 @@ private:
                         bool clearBatteryLow, bool checkDrift, uint32_t driftRefUnix);
     static DateTime _resolveRamUtc(const SystemTime& st);
     DateTime _restoreHardwareFromRam(const SystemTime& st, bool& ok);
-    void _pollHotplug(uint32_t nowMs);
+    void _pollHotplug();
     void _pollActiveRtc(uint32_t nowMs);
     void _handleReadError(uint32_t nowMs, const DateTime& badDt);
 

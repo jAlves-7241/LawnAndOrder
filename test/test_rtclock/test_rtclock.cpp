@@ -1334,6 +1334,57 @@ static void test_rtclock_set_recovers_transient_bus_fault_and_skips_when_never_p
     rtclock.setErrorCallback(nullptr);
 }
 
+static void test_rtclock_minute_emi_flip_rejected_utc_to_local_clamp_and_unready_bus_hotplug(void) {
+    // 1. Single-read +60 s (1-minute BCD bit-flip EMI) is rejected by the ±10 s confirmation window
+    DateTime realUtc(2026, 6, 15, 7, 59, 0);
+    mockRtc.adjust(realUtc);
+    TEST_ASSERT_TRUE(rtclock.begin());
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+
+    advanceMockMillis(30000UL);
+    mockRtc.advanceHardwareClock(DateTime(2026, 6, 15, 7, 59, 30));
+    mockRtc.mockRawStatus = 0x00;
+    mockRtc.mockRawTime[0] = 0x30; // 30 s
+    mockRtc.mockRawTime[1] = 0x00; // 00 m (+1 min -> 08:00:30!)
+    mockRtc.mockRawTime[2] = 0x08; // 08 h
+    mockRtc.mockRawTime[3] = 0x01; // dow
+    mockRtc.mockRawTime[4] = 0x15; // 15
+    mockRtc.mockRawTime[5] = 0x06; // 06
+    mockRtc.mockRawTime[6] = 0x26; // 2026
+    mockRtc.mockRawOverride = true;
+    mockRtc.mockRawOverrideOnce = true;
+
+    rtclock.update();
+    // Must reject the unconfirmed +60 s jump (stay at 07:59:30 UTC, not 08:00:30 UTC)
+    TEST_ASSERT_EQUAL_UINT32(DateTime(2026, 6, 15, 7, 59, 30).unixtime(), gState.now.unix);
+    TEST_ASSERT_EQUAL_UINT8(1, rtclock._consecErrors);
+
+    // 2. utcToLocal() clamps lower bound to SECONDS_FROM_1970_TO_2000 (no unsigned underflow)
+    DateTime clampedLoc = RTClock::utcToLocal(DateTime(0UL));
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32((uint32_t)SECONDS_FROM_1970_TO_2000, clampedLoc.unixtime());
+    TEST_ASSERT_EQUAL_UINT16(2000, clampedLoc.year());
+
+    // 3. Hotplug recovery invokes _errorCb when !isI2cBusReady() even if _hadHardwareRtc == false
+    static int sUnreadyRec = 0;
+    sUnreadyRec = 0;
+    rtclock = RTClock();
+    mockRtc.resetMock();
+    setI2cBusReady(false);
+    rtclock.setErrorCallback([]() {
+        sUnreadyRec++;
+        setI2cBusReady(true);
+    });
+    TEST_ASSERT_FALSE(rtclock.begin());
+    TEST_ASSERT_FALSE(rtclock._hadHardwareRtc);
+    for (int i = 0; i < 10; i++) {
+        advanceMockMillis(30000UL);
+        rtclock.update();
+    }
+    TEST_ASSERT_EQUAL_INT(1, sUnreadyRec);
+    TEST_ASSERT_TRUE(isI2cBusReady());
+    rtclock.setErrorCallback(nullptr);
+}
+
 };
 
 int main(void) {
@@ -1369,5 +1420,6 @@ int main(void) {
     RUN_UT(test_rtclock_h4_m5_l4_strict_bcd_bits_sw_fallback_age_and_setup_set_guard);
     RUN_UT(test_rtclock_sw_set_preserves_fallback_age_and_clear_bit_readback);
     RUN_UT(test_rtclock_set_recovers_transient_bus_fault_and_skips_when_never_present);
+    RUN_UT(test_rtclock_minute_emi_flip_rejected_utc_to_local_clamp_and_unready_bus_hotplug);
     return UNITY_END();
 }

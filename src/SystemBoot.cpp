@@ -103,21 +103,26 @@ void recoverI2CWith(Display& disp, RTClock& clk, I2CRecoveryState& state) {
     recordI2cRecovery();
     esp_task_wdt_reset();
     LOG_W(TXT_LOG_TAG_I2C, TXT_LOG_I2C_REC_START);
-    if (isI2cBusReady()) {
-        Wire.end();
+    bool endOk = true;
+    if (isI2cBusReady() || state.wireEndPending) {
+        endOk = Wire.end();
         setI2cBusReady(false);
+        state.wireEndPending = !endOk;
     }
 
-    bool busOk = clearI2CBus();
+    bool busOk = false;
+    if (endOk) {
+        busOk = clearI2CBus();
 
-    bool wireOk = Wire.begin(PIN_SDA, PIN_SCL);
-    setI2cBusReady(wireOk);
-    busOk = busOk && wireOk;
-    if (wireOk) {
-        configureI2CTimeout();
-        clk.begin();
-        esp_task_wdt_reset();
-        disp.recover();
+        bool wireOk = Wire.begin(PIN_SDA, PIN_SCL);
+        setI2cBusReady(wireOk);
+        busOk = busOk && wireOk;
+        if (wireOk) {
+            configureI2CTimeout();
+            clk.begin();
+            esp_task_wdt_reset();
+            disp.recover();
+        }
     }
     // Timeout ja configurado antes de clk.begin() e preservado por Display::_lcd.init(false)
     if (busOk) {

@@ -38,11 +38,12 @@ bool RTClock::_confirmTimeJump(const DateTime& candidateUtc, uint32_t refUnix) {
     }
     const uint32_t candUnix = candidateUtc.unixtime();
     const int64_t drift = (int64_t)candUnix - (int64_t)refUnix;
-    if (drift >= -60 && drift <= 60) {
+    if (drift >= -10 && drift <= 10) {
         return true;
     }
-    // DS3231 has no I2C CRC; require a confirmation re-read before accepting a >60 s jump
-    // so a single EMI-corrupted BCD read cannot clear suspensions or fire false schedules.
+    // DS3231 has no I2C CRC; require a confirmation re-read before accepting a >10 s jump
+    // (including single-bit minutes EMI flips of ±60 s) so a single corrupted BCD read
+    // cannot clear suspensions or fire false schedules.
     bool ok2 = false;
     bool lost2 = false;
     DateTime confirmUtc = _readRtc(ok2, lost2);
@@ -296,7 +297,7 @@ void RTClock::_handleReadError(uint32_t nowMs, const DateTime& badDt) {
     _incrementSoftwareClock(); // Impede que o relogio congele no display durante falhas I2C
 }
 
-void RTClock::_pollHotplug(uint32_t nowMs) {
+void RTClock::_pollHotplug() {
     // Retry hotplug detection once per 30s update interval (already gated by _lastReadMs)
     LOG_D(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_DETECT);
     if (_probeRtcI2c()) {
@@ -317,15 +318,16 @@ void RTClock::_pollHotplug(uint32_t nowMs) {
             LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_FOUND);
 
             if (!_lostPower && _isValidDateTime(utcDt)) {
+                const uint32_t commitMs = millis();
                 const uint32_t expectedUnix = (_anchorUnix >= UNIX_MIN_VALID)
-                    ? (_anchorUnix + (nowMs - _anchorMs) / 1000UL) : 0UL;
+                    ? (_anchorUnix + (commitMs - _anchorMs) / 1000UL) : 0UL;
                 if (!_confirmTimeJump(utcDt, expectedUnix)) {
                     LOG_E(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_READ_CORRUPT,
                           (int)utcDt.year(), (int)utcDt.month(), (int)utcDt.day(),
                           (int)utcDt.hour(), (int)utcDt.minute(), (int)utcDt.second());
                     _found = false;
                 } else {
-                    _commitUtcTime(utcDt, nowMs, true, true, expectedUnix);
+                    _commitUtcTime(utcDt, commitMs, true, true, expectedUnix);
                     LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_SYNC,
                           (int)gState.now.year, (int)gState.now.month, (int)gState.now.day,
                           (int)gState.now.hour, (int)gState.now.min, (int)gState.now.sec);
@@ -346,7 +348,7 @@ void RTClock::_pollHotplug(uint32_t nowMs) {
                 DateTime verifiedUtc = _restoreHardwareFromRam(gState.now, adjOk);
                 if (adjOk) {
                     _lostPower = false;
-                    _commitUtcTime(verifiedUtc, nowMs, false, false, 0);
+                    _commitUtcTime(verifiedUtc, millis(), false, false, 0);
                     LOG_I(TXT_LOG_TAG_CLOCK, TXT_LOG_RTC_HOT_RESTORED);
                 } else {
                     _found = false;
@@ -365,10 +367,10 @@ void RTClock::_pollHotplug(uint32_t nowMs) {
         }
     }
 
-    // If a previously detected hardware RTC stays unreachable (e.g. a single
-    // bus recovery failed transiently and the LCD later went to sleep), invoke
-    // bus recovery on a conservative 5-minute backoff (10 x 30 s).
-    if (!_found && _hadHardwareRtc && _errorCb) {
+    // If a previously detected hardware RTC stays unreachable (or Wire.begin() failed
+    // transiently at boot leaving the I2C bus unready and the LCD later went to sleep),
+    // invoke bus recovery on a conservative 5-minute backoff (10 x 30 s).
+    if (!_found && (_hadHardwareRtc || !isI2cBusReady()) && _errorCb) {
         if (_hotplugMisses < 255) _hotplugMisses++;
         if (_hotplugMisses >= 10) {
             _hotplugMisses = 0;
@@ -417,15 +419,19 @@ void RTClock::_pollActiveRtc(uint32_t nowMs) {
             _handleReadError(nowMs, utcDt);
             return; // Aborta o update para proteger o gState contra dados corrompidos
         }
-        const uint32_t expectedUnix = (_anchorUnix >= UNIX_MIN_VALID)
-            ? (_anchorUnix + (nowMs - _anchorMs) / 1000UL) : 0UL;
-        if (!recoveredPowerLoss && !_confirmTimeJump(utcDt, expectedUnix)) {
-            _handleReadError(nowMs, utcDt);
-            return;
+        const uint32_t commitMs = millis();
+        uint32_t expectedUnix = 0UL;
+        if (!recoveredPowerLoss) {
+            expectedUnix = (_anchorUnix >= UNIX_MIN_VALID)
+                ? (_anchorUnix + (commitMs - _anchorMs) / 1000UL) : 0UL;
+            if (!_confirmTimeJump(utcDt, expectedUnix)) {
+                _handleReadError(nowMs, utcDt);
+                return;
+            }
         }
         _consecErrors = 0;
         _lostPower = false;
-        _commitUtcTime(utcDt, nowMs, !recoveredPowerLoss, !recoveredPowerLoss, expectedUnix);
+        _commitUtcTime(utcDt, commitMs, !recoveredPowerLoss, !recoveredPowerLoss, expectedUnix);
     };
 
     // Re-check oscillator health only after a verified I2C read succeeds.
@@ -474,7 +480,7 @@ void RTClock::update() {
     _lastReadMs = nowMs;
 
     if (!_found) {
-        _pollHotplug(nowMs);
+        _pollHotplug();
         return;
     }
 
@@ -867,10 +873,12 @@ bool RTClock::_isEU_DST(const DateTime& dt) {
 }
 
 DateTime RTClock::utcToLocal(const DateTime& utcDt) {
-    uint32_t localUnix = (uint32_t)((int64_t)utcDt.unixtime() + (int64_t)TIMEZONE_OFFSET * 3600LL);
+    int64_t localSigned = (int64_t)utcDt.unixtime() + (int64_t)TIMEZONE_OFFSET * 3600LL;
     if (gState.auto_dst && _isEU_DST(utcDt)) {
-        localUnix += 3600UL;
+        localSigned += 3600LL;
     }
+    uint32_t localUnix = (localSigned > (int64_t)SECONDS_FROM_1970_TO_2000)
+        ? (uint32_t)localSigned : (uint32_t)SECONDS_FROM_1970_TO_2000;
     return DateTime(localUnix);
 }
 

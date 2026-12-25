@@ -84,6 +84,7 @@ static void resetUi(UI& u) {
 }
 
 static void resetRamForReboot(uint32_t bootUtc, bool resetWire = true) {
+    LittleFS.end(); // Mirror real reboot: VFS starts unmounted until History::begin()
     if (resetWire) {
         Wire.reset();
         Wire.enforceInitialized = true;
@@ -313,7 +314,7 @@ static void test_boot_system_full_order_and_recovery_invariants(void) {
     history.clear();
     rs.zone_dur_min[0] = 3;
     TEST_ASSERT_TRUE(storage.saveRecoveryState(rs));
-    uint8_t bad[44];
+    uint8_t bad[sizeof(AppConfigSlot)];
     memset(bad, 0xCC, sizeof(bad));
     prefs.putBytes("cfg", bad, sizeof(bad));
     prefs.putBytes("cfg_b", bad, sizeof(bad));
@@ -800,6 +801,63 @@ static void test_single_zone_custom_min_spacing_prevents_daily_slot_collision(vo
     TEST_ASSERT_FALSE(scheduler.hasSkippedSlot());
 }
 
+static void test_wire_end_failure_avoids_core3_deadlock_and_boot_wire_fail_recovers_while_lcd_asleep(void) {
+    // 1. Wire.end() failure in recoverI2CWith() must NOT call Wire.begin()/clk.begin() with
+    //    freed Core 3.x TX/RX buffers (which would leak TwoWire::lock and deadlock).
+    const uint32_t bootUtc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime();
+    resetRamForReboot(bootUtc, true);
+    Wire.simulateCore3MutexLeak = true;
+    _sysI2cState = {};
+    bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
+    TEST_ASSERT_TRUE(isI2cBusReady());
+    TEST_ASSERT_TRUE(Wire.initialized);
+
+    Wire.endFail = true;
+    recoverI2CWith(sysDisp, rtclock, _sysI2cState);
+    TEST_ASSERT_FALSE(isI2cBusReady());
+    TEST_ASSERT_TRUE(_sysI2cState.wireEndPending);
+    TEST_ASSERT_FALSE(Wire.mutexLeaked);
+    TEST_ASSERT_FALSE(Wire.deadlockDetected);
+
+    // Once Wire.end() can succeed again after the 10 s throttle, recovery retries Wire.end()
+    // and cleanly restores I2C, RTC, and Display with zero mutex leaks.
+    Wire.endFail = false;
+    advanceMockMillis(10000UL);
+    recoverI2CWith(sysDisp, rtclock, _sysI2cState);
+    TEST_ASSERT_FALSE(_sysI2cState.wireEndPending);
+    TEST_ASSERT_TRUE(isI2cBusReady());
+    TEST_ASSERT_FALSE(Wire.mutexLeaked);
+    TEST_ASSERT_FALSE(Wire.deadlockDetected);
+    TEST_ASSERT_FALSE(sysDisp.hasBusFault());
+    TEST_ASSERT_TRUE(rtclock.isPresent());
+
+    // 2. Boot-time Wire.begin() failure (_hadHardwareRtc == false, !isI2cBusReady()) followed
+    //    by LCD sleep must still recover via RTClock::_pollHotplug() after 10 x 30 s misses.
+    resetRamForReboot(bootUtc, true);
+    Wire.simulateCore3MutexLeak = true;
+    Wire.beginFail = true;
+    _sysI2cState = {};
+    bootSystem({ sysDisp, sysEnc, ui, sysRecoverI2C, nullptr });
+    TEST_ASSERT_FALSE(isI2cBusReady());
+    TEST_ASSERT_FALSE(rtclock.isPresent());
+    TEST_ASSERT_FALSE(gState.rtc_valid);
+
+    // Force LCD asleep so Display::sync() is inactive (headless/sleeping unattended unit)
+    sysDisp._displayOn = false;
+    sysDisp._backlightOn = false;
+
+    Wire.beginFail = false;
+    for (int i = 0; i < 10; i++) {
+        advanceMockMillis(30000UL);
+        tickSystem(ui);
+    }
+    TEST_ASSERT_TRUE(isI2cBusReady());
+    TEST_ASSERT_FALSE(Wire.mutexLeaked);
+    TEST_ASSERT_FALSE(Wire.deadlockDetected);
+    TEST_ASSERT_TRUE(rtclock.isPresent());
+    TEST_ASSERT_TRUE(gState.rtc_valid);
+}
+
 };
 
 void setUp(void) {
@@ -825,6 +883,8 @@ void tearDown(void) {
     wateringCtrl.stop();
     TEST_ASSERT_EQUAL_UINT32(0, _mock_wdt_reset_while_paused);
     TEST_ASSERT_FALSE(_mock_wdt_paused);
+    TEST_ASSERT_EQUAL_UINT32((uint32_t)WDT_TIMEOUT_S * 1000UL, _mock_wdt_timeout_ms);
+    TEST_ASSERT_TRUE(isWdtHealthy());
     if (!history.isExporting() && !history.isRotating()) {
         TEST_ASSERT_EQUAL_UINT32(0, (uint32_t)LittleFS.openFileCount);
     }
@@ -844,5 +904,6 @@ int main(void) {
     RUN_UT(test_factory_reset_power_loss_and_flash_failure_never_resurrect_history);
     RUN_UT(test_wire_begin_failure_avoids_core3_mutex_deadlock_and_recovers);
     RUN_UT(test_single_zone_custom_min_spacing_prevents_daily_slot_collision);
+    RUN_UT(test_wire_end_failure_avoids_core3_deadlock_and_boot_wire_fail_recovers_while_lcd_asleep);
     return UNITY_END();
 }

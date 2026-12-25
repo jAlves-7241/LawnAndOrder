@@ -14,7 +14,9 @@ public:
     std::vector<uint8_t> detectedAddresses;
     uint32_t beginCalls = 0;
     bool beginFail = false;
+    bool endFail = false;
     bool initialized = false;
+    bool buffersFreed = false;
     bool enforceInitialized = false;
     bool simulateCore3MutexLeak = false;
     bool mutexLeaked = false;
@@ -28,26 +30,34 @@ public:
             deadlockDetected = true;
             return false;
         }
+        if (initialized) {
+            // Mirrors Core 3.x TwoWire::begin(): if i2cIsInit(num) is still true after a
+            // failed TwoWire::end(), allocateWireBuffer() is skipped and buffers stay NULL.
+            return true;
+        }
         initialized = !beginFail;
+        if (initialized) buffersFreed = false;
         return initialized;
     }
     bool begin(int sda, int scl) {
         (void)sda; (void)scl;
-        beginCalls++;
+        return begin();
+    }
+    bool end() {
+        endCalls++;
         if (simulateCore3MutexLeak && mutexLeaked) {
             deadlockDetected = true;
             return false;
         }
-        initialized = !beginFail;
-        return initialized;
-    }
-    void end() {
-        endCalls++;
-        if (simulateCore3MutexLeak && mutexLeaked) {
-            deadlockDetected = true;
-            return;
+        if (endFail) {
+            // Mirrors Core 3.x TwoWire::end(): freeWireBuffer() runs unconditionally even
+            // when i2cDeinit() fails and leaves i2cIsInit(num) == true.
+            buffersFreed = true;
+            return false;
         }
         initialized = false;
+        buffersFreed = true;
+        return true;
     }
     void setTimeOut(uint16_t ms) { lastTimeoutMs = ms; }
 
@@ -77,7 +87,7 @@ public:
 
     uint8_t endTransmission(bool sendStop = true) {
         (void)sendStop;
-        if ((enforceInitialized || simulateCore3MutexLeak) && !initialized) {
+        if ((enforceInitialized || simulateCore3MutexLeak) && (!initialized || buffersFreed)) {
             // Mirrors Arduino-ESP32 Core 3.x TwoWire::endTransmission() returning 4 on
             // txBuffer == NULL without releasing TwoWire::lock acquired in beginTransmission().
             if (simulateCore3MutexLeak) mutexLeaked = true;
@@ -96,7 +106,9 @@ public:
     size_t requestFrom(uint8_t addr, size_t qty) {
         _rxBuf.clear();
         _rxPos = 0;
-        if (enforceInitialized && !initialized) return 0;
+        if ((enforceInitialized || simulateCore3MutexLeak) && (!initialized || buffersFreed)) {
+            return 0;
+        }
         auto it = _slaves.find(addr);
         if (it != _slaves.end() && it->second.second && qty > 0) {
             _rxBuf.resize(qty);
@@ -119,7 +131,9 @@ public:
         _slaves.clear();
         beginCalls = 0;
         beginFail = false;
+        endFail = false;
         initialized = false;
+        buffersFreed = false;
         enforceInitialized = false;
         simulateCore3MutexLeak = false;
         mutexLeaked = false;
