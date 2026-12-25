@@ -1533,6 +1533,43 @@ static void test_storage_sched_sup_removed_on_clear_and_unused_slots_zeroed(void
     }
 }
 
+static void test_storage_disabled_zone_nonzero_duration_rejected_and_normalized(void) {
+    // 1. exportConfigHex() normalizes disabled zone duration_min to 0
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Z1", true, 10 };
+    gState.zones[1] = { "Z2", false, 15 };
+    char hex[sizeof(AppConfigBlob) * 2 + 1] = {};
+    storage.exportConfigHex(hex, sizeof(hex));
+    initAppState();
+    TEST_ASSERT_TRUE(storage.importConfigHex(hex));
+    TEST_ASSERT_FALSE(gState.zones[1].enabled);
+    TEST_ASSERT_EQUAL_UINT8(0, gState.zones[1].duration_min);
+
+    // 2. Hand-crafted import blob with enabled=false && duration_min>0 must be strictly rejected
+    AppConfigBlob raw = {};
+    storage._stateToBlob(raw);
+    raw.zones[1].enabled = false;
+    raw.zones[1].duration_min = 12;
+    raw.crc16 = Storage::_crc16(reinterpret_cast<const uint8_t*>(&raw),
+                                offsetof(AppConfigBlob, crc16));
+    static const char kHex[] = "0123456789ABCDEF";
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(&raw);
+    for (size_t i = 0; i < sizeof(raw); i++) {
+        hex[i * 2]     = kHex[p[i] >> 4];
+        hex[i * 2 + 1] = kHex[p[i] & 0x0F];
+    }
+    hex[sizeof(raw) * 2] = '\0';
+    TEST_ASSERT_FALSE(storage.importConfigHex(hex));
+
+    // 3. Direct NVS load of legacy/hand-written enabled=false && duration_min>0 normalizes duration to 0
+    storage.clear();
+    TEST_ASSERT_EQUAL_UINT32(sizeof(raw), prefs.putBytes(KEY_CFG, &raw, sizeof(raw)));
+    initAppState();
+    TEST_ASSERT_TRUE(storage.load());
+    TEST_ASSERT_FALSE(gState.zones[1].enabled);
+    TEST_ASSERT_EQUAL_UINT8(0, gState.zones[1].duration_min);
+}
+
 };
 
 void setUp(void) {
@@ -1580,5 +1617,6 @@ int main(void) {
     RUN_UT(test_storage_mirror_write_failure_arms_heal_with_backoff_and_does_not_block_triggers);
     RUN_UT(test_storage_clear_recovery_falls_back_to_remove_on_putbytes_fail);
     RUN_UT(test_storage_sched_sup_removed_on_clear_and_unused_slots_zeroed);
+    RUN_UT(test_storage_disabled_zone_nonzero_duration_rejected_and_normalized);
     return UNITY_END();
 }

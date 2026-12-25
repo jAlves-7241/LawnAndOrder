@@ -128,7 +128,7 @@ static bool _validateImportBlob(const AppConfigBlob& blob) {
     }
     for (int i = 0; i < NUM_ZONES; i++) {
         if (blob.zones[i].duration_min > ZONE_MAX_DUR_MIN ||
-            (blob.zones[i].enabled && blob.zones[i].duration_min == 0)) {
+            (blob.zones[i].enabled != (blob.zones[i].duration_min > 0))) {
             LOG_W(TXT_LOG_TAG_STORAGE, TXT_LOG_NVS_IMP_INV_FIELD, TXT_IMP_FLD_ZONE_DUR);
             return false;
         }
@@ -1205,8 +1205,9 @@ void Storage::_stateToBlob(AppConfigBlob& blob) {
     blob.setup_done           = gState.setup_done;
 
     for (int i = 0; i < NUM_ZONES; i++) {
-        blob.zones[i].enabled      = gState.zones[i].enabled && (gState.zones[i].duration_min > 0);
-        blob.zones[i].duration_min = gState.zones[i].duration_min;
+        const bool en = gState.zones[i].enabled && (gState.zones[i].duration_min > 0);
+        blob.zones[i].enabled      = en;
+        blob.zones[i].duration_min = en ? gState.zones[i].duration_min : 0;
     }
 
     const ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
@@ -1244,6 +1245,7 @@ bool Storage::_blobToState(const AppConfigBlob& blob) {
             zoneEn[i] = false;
         }
         if (zoneDur[i] == 0) zoneEn[i] = false;
+        if (!zoneEn[i]) zoneDur[i] = 0;
     }
     const uint16_t minSpacing = computeMinCustomSpacing(zoneDur, zoneEn);
 
