@@ -180,7 +180,11 @@ void UI::update() {
         if (_postWaterRecoverPending && (millis() - _wateringEndedMs) >= postDelayMs) {
             const bool wasFault = _d.hasBusFault();
             if (!wasFault || _postWaterRecoverRetries > 0) {
-                _d.recover(true, _d.isDisplayOn());
+                if (_postWaterRecoverRetries > 0) {
+                    _d.recoverBusIfPossible(true, _d.isDisplayOn());
+                } else {
+                    _d.recover(true, _d.isDisplayOn());
+                }
                 if (!_d.hasBusFault()) {
                     _postWaterRecoverPending = false;
                     _postWaterRecoverRetries = 0;
@@ -265,6 +269,8 @@ void UI::completeSetup() {
     _inSetup = false;
     _lastActivity = millis();
     gState.setup_done = true;
+    gState.suspended = false;
+    gState.suspended_until = 0;
     Scheduler::anchorCustomRefDayIfNeeded();
     // Persist setup_done + config (and pre-anchored custom_ref_day) BEFORE
     // scheduler.onModeChanged() updates sched_tr; Storage also defers sched_tr

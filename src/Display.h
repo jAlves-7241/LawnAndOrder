@@ -17,6 +17,7 @@ public:
     Display();
     void begin();
     void recover(bool quiet = false, bool flushShadow = true); // Re-initializes without forcing backlight/display ON if they were OFF
+    void recoverBusIfPossible(bool quiet = false, bool flushShadow = true); // Escalates through _onError (full I2C recovery) when registered
     void wake(bool hasRenderer); // Turns display/backlight on while avoiding stale shadow flush before render
     void onRecoveryThrottled() { if (_inErrorCallback) _errorDeferred = true; }
     bool needsPeriodicRecover(uint32_t intervalMs = 6UL * 3600UL * 1000UL) const;

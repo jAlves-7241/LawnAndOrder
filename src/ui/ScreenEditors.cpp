@@ -268,6 +268,12 @@ void ScreenDateEdit::onEnter(UI& ui) {
     render(ui);
 }
 
+void ScreenDateEdit::update(UI& ui) {
+    if (!ui.inSetup() && (gState.watering.active || wateringCtrl.isActive())) {
+        ui.showWateringActiveInfo(MenuID::DEF);
+    }
+}
+
 void ScreenDateEdit::handleRotation(UI& ui, int8_t dir) {
     if (_deField == 0) {
         int y = (int)_deYear + dir;
@@ -374,6 +380,13 @@ void ScreenTimeEdit::refreshFromClock(UI& ui) {
 
 void ScreenTimeEdit::onEnter(UI& ui) {
     render(ui);
+}
+
+void ScreenTimeEdit::update(UI& ui) {
+    if (_teContext == TimeEditContext::RTC && !ui.inSetup() &&
+        (gState.watering.active || wateringCtrl.isActive())) {
+        ui.showWateringActiveInfo(MenuID::DEF);
+    }
 }
 
 void ScreenTimeEdit::handleRotation(UI& ui, int8_t dir) {

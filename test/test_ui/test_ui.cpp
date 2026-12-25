@@ -3059,6 +3059,81 @@ static void test_ui_sleep_post_watering_emi_recover_retries_once_on_transient_fa
     TEST_ASSERT_EQUAL_UINT8(0, testUi._postWaterRecoverRetries);
 }
 
+static void test_ui_sleep_emi_retry_escalates_bus_recovery_complete_setup_clears_susp_and_editors_evict(void) {
+    // 1. Sleeping post-watering EMI retry escalates through Display's _onError bus recovery callback
+    initUiIdleFixture();
+    rtclock.set(2026, 6, 15, 8, 5, 0);
+    gState.mode = AppMode::MEDIO;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int i = 1; i < NUM_ZONES; i++) gState.zones[i].enabled = false;
+
+    static int busRecoverCalls = 0;
+    busRecoverCalls = 0;
+    testDisp.setErrorCallback([]() {
+        busRecoverCalls++;
+        testDisp._lcd.mockI2cError = 0; // simulate clearI2CBus() unsticking the bus
+        testDisp.recover(true, testDisp.isDisplayOn());
+    });
+
+    testUi.goIdle();
+    testDisp.displayOff();
+    testDisp.backlightOff();
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+    wateringCtrl.stop();
+    testUi.update();
+
+    testDisp._lcd.mockI2cError = 2;
+    advanceMockMillis(POST_WATERING_LCD_RECOVER_MS);
+    testUi.update();
+    TEST_ASSERT_EQUAL_INT(0, busRecoverCalls); // first attempt stays quiet LCD-only
+    TEST_ASSERT_TRUE(testDisp.hasBusFault());
+    TEST_ASSERT_TRUE(testUi._postWaterRecoverPending);
+
+    advanceMockMillis(10000UL);
+    testUi.update();
+    TEST_ASSERT_EQUAL_INT(1, busRecoverCalls); // delayed retry escalates to full I2C recovery
+    TEST_ASSERT_FALSE(testDisp.hasBusFault());
+    TEST_ASSERT_FALSE(testUi._postWaterRecoverPending);
+    TEST_ASSERT_FALSE(testDisp.isDisplayOn());
+    testDisp.setErrorCallback(nullptr);
+
+    // 2. UI::completeSetup() clears any stale suspension state before leaving Setup Wizard
+    initUiIdleFixture();
+    gState.setup_done = false;
+    gState.mode = AppMode::MEDIO;
+    gState.suspended = true;
+    gState.suspended_until = gState.now.unix + 86400UL;
+    testUi.setInSetup(true);
+    testUi.completeSetup();
+    TEST_ASSERT_TRUE(gState.setup_done);
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_EQUAL_UINT32(0UL, gState.suspended_until);
+
+    // 3. ScreenDateEdit and ScreenTimeEdit (RTC) evict immediately when watering starts mid-edit
+    initUiIdleFixture();
+    gState.zones[0] = { "Z1", true, 5 };
+    testUi.getScreenDateEdit().setup(MenuID::DEF);
+    testUi.changeScreen(&testUi.getScreenDateEdit());
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+    wateringCtrl.stop();
+
+    testUi.getScreenTimeEdit().setup(TimeEditContext::RTC, 0, MenuID::DEF);
+    testUi.changeScreen(&testUi.getScreenTimeEdit());
+    TEST_ASSERT_TRUE(wateringCtrl.startGeneral(WaterTrigger::MANUAL));
+    testUi.update();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenInfo(), testUi._currentScreen);
+
+    // Custom cycle time editing remains allowed while watering is active
+    testUi.getScreenTimeEdit().setup(TimeEditContext::CUSTOM_CYCLE, 0, MenuID::CFG_CUSTOM);
+    testUi.changeScreen(&testUi.getScreenTimeEdit());
+    testUi.update();
+    TEST_ASSERT_EQUAL_PTR(&testUi.getScreenTimeEdit(), testUi._currentScreen);
+    wateringCtrl.stop();
+}
+
 };
 
 void setUp(void) {
@@ -3169,5 +3244,6 @@ int main(void) {
     RUN_UT(test_ui_time_edit_midnight_rollover_and_idle_snapshot_clock_rev);
     RUN_UT(test_ui_blocks_clock_dst_during_watering_and_sleep_emi_recovery);
     RUN_UT(test_ui_sleep_post_watering_emi_recover_retries_once_on_transient_fault);
+    RUN_UT(test_ui_sleep_emi_retry_escalates_bus_recovery_complete_setup_clears_susp_and_editors_evict);
     return UNITY_END();
 }

@@ -102,6 +102,20 @@ void Display::recover(bool quiet, bool flushShadow) {
     }
 }
 
+void Display::recoverBusIfPossible(bool quiet, bool flushShadow) {
+    if (_onError && !_inErrorCallback) {
+        const uint32_t seqBefore = _recoverExecSeq;
+        _inErrorCallback = true;
+        _errorDeferred = false;
+        _onError();
+        _inErrorCallback = false;
+        if (!_errorDeferred && _recoverExecSeq != seqBefore) {
+            return;
+        }
+    }
+    recover(quiet, flushShadow);
+}
+
 void Display::wake(bool hasRenderer) {
     if (!_displayOn) {
         _displayOn = true;

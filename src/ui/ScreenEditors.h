@@ -41,6 +41,7 @@ public:
     void refreshFromClock(UI& ui);
 
     void onEnter(UI& ui) override;
+    void update(UI& ui) override;
     void handleRotation(UI& ui, int8_t dir) override;
     void handleClick(UI& ui) override;
     void render(UI& ui) override;
@@ -67,6 +68,7 @@ public:
     void refreshFromClock(UI& ui);
 
     void onEnter(UI& ui) override;
+    void update(UI& ui) override;
     void handleRotation(UI& ui, int8_t dir) override;
     void handleClick(UI& ui) override;
     void render(UI& ui) override;
