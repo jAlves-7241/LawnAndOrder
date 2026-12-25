@@ -2578,6 +2578,39 @@ static void test_history_sync_record_replays_pending_fifo_and_handles_replay_fai
     TEST_ASSERT_EQUAL_UINT8(8, last[1].day);
 }
 
+static void test_history_format_after_end_explicit_label_and_export_replays_pending(void) {
+    // 1. MockLittleFS mirrors Arduino-ESP32 Core 3.x: LittleFS.format() fails after LittleFS.end()
+    //    because partitionLabel_ is cleared, whereas History::clear(true) formats via explicit label.
+    gState.rtc_valid = true;
+    HistoryEntry e1 = { 2026, 6, 15, 8, 0, { 5, 0, 0, 0 }, WaterTrigger::MANUAL, 0 };
+    history.record(e1);
+    TEST_ASSERT_TRUE(LittleFS.exists(HISTORY_FILE));
+
+    LittleFS.end();
+    TEST_ASSERT_FALSE(LittleFS.format()); // partitionLabel_ cleared by end()
+    history._ready = false;
+    TEST_ASSERT_TRUE(history.clear(true, false));
+    TEST_ASSERT_TRUE(history.isReady());
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    TEST_ASSERT_FALSE(LittleFS.exists(HISTORY_FILE));
+
+    // 2. startExport() replays surviving /hist_pend.txt entries into /history.csv before streaming,
+    //    even when /history.csv was empty (_lineCount == 0).
+    LittleFS.files[HIST_PENDING_FILE] = "2026-06-15T09:15,M,6,0,0,0\r\n";
+    TEST_ASSERT_EQUAL_UINT16(0, history.entryCount());
+    Serial.reset();
+    TEST_ASSERT_TRUE(history.startExport(true));
+    TEST_ASSERT_FALSE(LittleFS.exists(HIST_PENDING_FILE));
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+    int guard = 0;
+    while (history.isExporting() && guard++ < 500) {
+        history.update();
+    }
+    TEST_ASSERT_FALSE(history.isExporting());
+    TEST_ASSERT_EQUAL_UINT16(1, history.exportSent());
+    TEST_ASSERT_TRUE(Serial.outputBuffer.find("2026-06-15T09:15,M,6,0,0,0") != std::string::npos);
+}
+
 };
 
 int main(void) {
@@ -2630,5 +2663,6 @@ int main(void) {
     RUN_UT(test_history_async_scan_read_error_active_watering_defer_and_64bit_backoff);
     RUN_UT(test_history_wdt_resume_fail_tail_fallback_and_fault_paths);
     RUN_UT(test_history_sync_record_replays_pending_fifo_and_handles_replay_fail);
+    RUN_UT(test_history_format_after_end_explicit_label_and_export_replays_pending);
     return UNITY_END();
 }

@@ -113,6 +113,9 @@
 #endif
 
 // ── History (LittleFS CSV) ────────────────────────────────
+#ifndef LITTLEFS_PARTITION_LABEL
+#define LITTLEFS_PARTITION_LABEL "spiffs"
+#endif
 #define HISTORY_FILE "/history.csv"
 #define HISTORY_MAX_ENTRIES 1500 // max lines in file (~2 years on 2x/day)
 #define HISTORY_DISPLAY 3        // entries shown in the UI menu

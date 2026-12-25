@@ -1,6 +1,7 @@
 #include "i18n_serial.h"
 #include "History.h"
 #include <LittleFS.h>
+#include <esp_littlefs.h>
 #include <esp_task_wdt.h>
 #include <string.h>
 #include <stdio.h>
@@ -13,6 +14,15 @@ History history;
 static const char* HIST_TMP_FILE     = "/hist_tmp.csv";
 static const char* HIST_PENDING_FILE = "/hist_pend.txt";
 static const uint8_t PEND_DEDUP_MAX  = 8;
+
+// Non-reentrant scratch buffers shared across pending-journal replay/merge paths
+// (single-threaded loopTask) to keep 640 B off ESP32's loopTask stack during LittleFS I/O.
+static char sPendScratch[PEND_DEDUP_MAX][HIST_CANON_BUF];
+static char sTailScratch[PEND_DEDUP_MAX][HIST_CANON_BUF];
+
+static bool _littleFsBegin(bool formatOnFail) {
+    return LittleFS.begin(formatOnFail, "/littlefs", 10, LITTLEFS_PARTITION_LABEL);
+}
 
 static uint8_t _computePendingOverlap(const char pendLines[][HIST_CANON_BUF], uint8_t pendCount,
                                       const char tailLines[][HIST_CANON_BUF], uint8_t tailCount,
@@ -216,10 +226,12 @@ bool History::_formatAndRemount(bool persistNvs, bool* outWiped, bool resetCache
     bool formatted = false;
     {
         ScopedWdtExtend wdtExtend;
-        // Unconditionally format rather than LittleFS.begin(true): begin(true) only formats
-        // when mount fails, so a transiently unmounted partition would mount without wiping files.
-        formatted = LittleFS.format();
-        _ready = formatted && LittleFS.begin(false);
+        // Format the explicit partition label directly rather than LittleFS.format():
+        // LittleFS.end() clears Arduino-ESP32's internal partitionLabel_, which would
+        // otherwise pass NULL to esp_littlefs_format(). Unconditional format also wipes
+        // files on a transiently unmounted partition (unlike LittleFS.begin(true)).
+        formatted = (esp_littlefs_format(LITTLEFS_PARTITION_LABEL) == 0);
+        _ready = formatted && _littleFsBegin(false);
     }
     if (!_ready) {
         _lastMountRetryMs = millis();
@@ -262,7 +274,7 @@ bool History::_handlePendingWipeOnBoot() {
     const uint8_t savedRetryAttempts = _mountRetryAttempts;
     // Mount non-destructively first so Arduino-ESP32 initializes LittleFS partitionLabel_
     // and a healthy FS can unlink files without an unnecessary NOR flash full format.
-    _ready = LittleFS.begin(false);
+    _ready = _littleFsBegin(false);
     bool wiped = false;
     clear(true, false, &wiped);
     if (wiped) {
@@ -294,11 +306,11 @@ bool History::_handlePendingWipeOnBoot() {
 }
 
 bool History::_mountLittleFs(bool formatOnFail) {
-    _ready = LittleFS.begin(false);
+    _ready = _littleFsBegin(false);
     if (!_ready) {
         esp_task_wdt_reset();
         // Retry once before considering format
-        _ready = LittleFS.begin(false);
+        _ready = _littleFsBegin(false);
     }
     bool formatAttempted = false;
     if (!_ready) {
@@ -306,7 +318,7 @@ bool History::_mountLittleFs(bool formatOnFail) {
             formatAttempted = true;
             {
                 ScopedWdtExtend wdtExtend;
-                _ready = LittleFS.begin(true); // nothing to lose
+                _ready = _littleFsBegin(true); // nothing to lose
             }
             if (_ready) {
                 LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_HIST_FORMATTED);
@@ -807,11 +819,9 @@ uint16_t History::_resolvePendingSkip(File& pf, char pendLines[][HIST_CANON_BUF]
     outReadErr = false;
     if (totalValidPend == 0 || maxSkipCap == 0) return 0;
 
-    // Keep tailLines[8][40] (320 B) confined to this call frame so its stack space is
-    // reclaimed before the caller streams entries via _forEachTrimmedLine() / LittleFS I/O.
-    char tailLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
+    memset(sTailScratch, 0, sizeof(sTailScratch));
     bool tailReadErr = false;
-    const uint8_t tailCount = _readTailLines(tailLines, PEND_DEDUP_MAX, &tailReadErr);
+    const uint8_t tailCount = _readTailLines(sTailScratch, PEND_DEDUP_MAX, &tailReadErr);
     if (tailReadErr) {
         outReadErr = true;
         return 0;
@@ -823,7 +833,7 @@ uint16_t History::_resolvePendingSkip(File& pf, char pendLines[][HIST_CANON_BUF]
             ? (uint8_t)(pendCount - keepLastCount) : 0U;
         const uint8_t maxOv = (maxSkipCap < dedupLimit) ? (uint8_t)maxSkipCap : dedupLimit;
         return (maxOv > 0)
-            ? _computePendingOverlap(pendLines, pendCount, tailLines, tailCount, maxOv)
+            ? _computePendingOverlap(pendLines, pendCount, sTailScratch, tailCount, maxOv)
             : 0U;
     }
 
@@ -831,7 +841,7 @@ uint16_t History::_resolvePendingSkip(File& pf, char pendLines[][HIST_CANON_BUF]
         const uint16_t dedupCap = (uint16_t)(totalValidPend - keepLastCount);
         const uint16_t capped = (maxSkipCap < dedupCap) ? maxSkipCap : dedupCap;
         if (capped > 0) {
-            const uint16_t skip = _findLargePendingSkip(pf, capped, tailLines, tailCount, pendLines,
+            const uint16_t skip = _findLargePendingSkip(pf, capped, sTailScratch, tailCount, pendLines,
                                                         &_lineToEntry, &_entryToLine, outReadErr);
             if (!outReadErr && keepLastCount == 0 && skip == totalValidPend) {
                 outAllPresent = true;
@@ -888,7 +898,8 @@ bool History::_replayPendingToHistory(File& pf, int* outReplayed,
     if (outReplayed) *outReplayed = 0;
     if (outAlreadyPresent) *outAlreadyPresent = false;
 
-    char pendLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
+    char (&pendLines)[PEND_DEDUP_MAX][HIST_CANON_BUF] = sPendScratch;
+    memset(pendLines, 0, sizeof(pendLines));
     uint8_t pendCount = 0;
     uint16_t totalValidPend = 0;
     bool scanReadErr = false;
@@ -935,7 +946,8 @@ void History::_mergePendingIntoRotation(uint16_t& pendingWritten) {
         return;
     }
 
-    char pendLines[PEND_DEDUP_MAX][HIST_CANON_BUF] = {};
+    char (&pendLines)[PEND_DEDUP_MAX][HIST_CANON_BUF] = sPendScratch;
+    memset(pendLines, 0, sizeof(pendLines));
     uint8_t pendCount = 0;
     uint16_t totalValidPend = 0;
     bool pendReadErr = false;
@@ -1750,12 +1762,28 @@ bool History::startExport(bool announce) {
         LOG_E(TXT_LOG_TAG_HIST, TXT_LOG_HIST_NOT_READY);
         return false;
     }
-    if (_lineCount == 0) return false;
     if (_exportState != ExportState::IDLE) return false;
     if (_rotState != RotState::IDLE) {
         LOG_W(TXT_LOG_TAG_HIST, TXT_LOG_NO_EXPORT_ROT);
         return false;
     }
+
+    // Flush any surviving pending journal entries into HISTORY_FILE before exporting
+    // so backups include records that were deferred after a failed rotation/replay.
+    if (_fileSize(HIST_PENDING_FILE) > 0) {
+        bool replayedOk = false;
+        File pf = LittleFS.open(HIST_PENDING_FILE, "r");
+        if (pf) {
+            replayedOk = _replayPendingToHistory(pf);
+            pf.close();
+        }
+        if (replayedOk) {
+            _removeOrTruncatePendingFile();
+            _rebuildIndexFromDisk(true);
+        }
+    }
+
+    if (_lineCount == 0) return false;
 
     _exportFile = LittleFS.open(HISTORY_FILE, "r");
     if (!_exportFile) {

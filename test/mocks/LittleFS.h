@@ -10,6 +10,8 @@ public:
     uint64_t generation = 0;
 
     bool mounted = false;
+    bool hasPartitionLabel = false;
+    std::string partitionLabel;
     bool mountFail = false;
     bool writeFail = false;
     bool partialWriteFail = false;
@@ -29,6 +31,8 @@ public:
 
     void reset() {
         mounted = false;
+        hasPartitionLabel = false;
+        partitionLabel.clear();
         mountFail = false;
         writeFail = false;
         partialWriteFail = false;
@@ -49,7 +53,14 @@ public:
         generation++;
     }
 
-    bool begin(bool formatOnFail = true) {
+    bool begin(bool formatOnFail = true, const char* basePath = "/littlefs",
+               uint8_t maxOpenFilesArg = 10, const char* label = "spiffs") {
+        (void)basePath;
+        (void)maxOpenFilesArg;
+        if (label && label[0] != '\0') {
+            hasPartitionLabel = true;
+            partitionLabel = label;
+        }
         if (mountFail) {
             if (formatOnFail && !formatFail) {
                 files.clear();
@@ -79,7 +90,14 @@ public:
     }
 
     bool format() {
-        if (formatFail) return false;
+        // Mirrors Arduino-ESP32 Core 3.x: LittleFSFS::format() passes partitionLabel_
+        // to esp_littlefs_format(), which fails if end() cleared it or begin() never ran.
+        if (!hasPartitionLabel || partitionLabel.empty()) return false;
+        return formatPartition(partitionLabel.c_str());
+    }
+
+    bool formatPartition(const char* label) {
+        if (!label || label[0] == '\0' || mounted || formatFail) return false;
         files.clear();
         generation++;
         openFileCount = 0;
@@ -101,6 +119,8 @@ public:
 
     void end() {
         mounted = false;
+        hasPartitionLabel = false;
+        partitionLabel.clear();
     }
 
     File open(const char* path, const char* mode = "r") {
