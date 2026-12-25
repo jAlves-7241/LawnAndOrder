@@ -80,7 +80,9 @@ public:
     // current time. Writes result into out_hour / out_min.
     // Returns false if the mode has no schedule (e.g. DESATIVADO).
     bool computeNext(AppMode mode, const SystemTime& now,
-                            uint8_t& out_hour, uint8_t& out_min, uint32_t* out_day_1970 = nullptr, bool writeBack = true);
+                            uint8_t& out_hour, uint8_t& out_min,
+                            uint32_t* out_day_1970 = nullptr, bool writeBack = true,
+                            uint32_t* out_utc = nullptr);
 
     // Returns true if at least one zone is enabled with duration_min > 0.
     static bool hasEnabledZones();

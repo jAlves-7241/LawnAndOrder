@@ -329,8 +329,9 @@ bool Scheduler::_handleSuspensionExpiry(const SystemTime& t) {
     gState.suspended = false;
     gState.suspended_until = 0;
     _lastMin = 0xFF; // Force schedule evaluation to avoid skip if cleared on same minute
-    if (t.unix > expiredAt && !wateringCtrl.isActive()) {
+    if (t.unix > expiredAt) {
         // Recover any post-expiry slot missed during transient RTC hotplug or forward jump
+        // (including collision deferral if a TEST/CUSTOM run is active when suspension clears).
         _catchUpPending = true;
     }
     storage.save();
@@ -388,6 +389,7 @@ bool Scheduler::_checkMinuteSlotTrigger(const SystemTime& t, const ModeSchedule&
         _collisionCatchUpPending = false;
         _collisionSlotIdx = 0xFF;
         _hasSkippedSlot = false;
+        computeNext(gState.mode, t, gState.next_hour, gState.next_min, nullptr, false);
         LOG_I(TXT_LOG_TAG_SCHEDULE, TXT_LOG_SCHED_AUTO_START,
               (int)t.hour, (int)t.min);
         return true;
@@ -819,8 +821,12 @@ void Scheduler::onWateringDone() {
 uint32_t Scheduler::getNextCycleUnix(SystemTime now) {
     uint8_t nextH = 0, nextM = 0;
     uint32_t nextDay1970 = 0;
-    if (!computeNext(gState.mode, now, nextH, nextM, &nextDay1970, false)) {
+    uint32_t nextUtc = 0;
+    if (!computeNext(gState.mode, now, nextH, nextM, &nextDay1970, false, &nextUtc)) {
         return 0xFFFFFFFF; // No next cycle
+    }
+    if (nextUtc != 0) {
+        return nextUtc;
     }
 
     DateTime dt(nextDay1970 * 86400UL);
@@ -941,7 +947,10 @@ bool Scheduler::isCycleExpired(uint32_t start_unix, const SystemTime& current_ti
 // Returns false if mode has no schedule.
 // ─────────────────────────────────────────────────────────
 bool Scheduler::computeNext(AppMode mode, const SystemTime& now,
-                             uint8_t& out_hour, uint8_t& out_min, uint32_t* out_day_1970, bool writeBack) {
+                             uint8_t& out_hour, uint8_t& out_min,
+                             uint32_t* out_day_1970, bool writeBack,
+                             uint32_t* out_utc) {
+    if (out_utc) *out_utc = 0;
     if ((uint8_t)mode >= (uint8_t)AppMode::_COUNT) {
         out_hour = 0; out_min = 0;
         return false;
@@ -980,19 +989,23 @@ bool Scheduler::computeNext(AppMode mode, const SystemTime& now,
 
     // Detect first pass of an ambiguous EU DST fall-back hour (same local hour repeats 3600 s later).
     // Guard against synthetic SystemTime callers whose unix field is unset or unaligned with calendar fields.
+    bool nowUnixAligned = false;
     bool inDstFallbackFirstPass = false;
-    if (gState.auto_dst && now.unix >= UNIX_MIN_VALID && now.unix <= UNIX_MAX_VALID) {
+    if (now.unix >= UNIX_MIN_VALID && now.unix <= UNIX_MAX_VALID) {
         DateTime nowLocalCheck = RTClock::utcToLocal(DateTime(now.unix));
         if (nowLocalCheck.year() == now.year &&
             nowLocalCheck.month() == now.month &&
             nowLocalCheck.day() == now.day &&
             nowLocalCheck.hour() == now.hour &&
             nowLocalCheck.minute() == now.min) {
-            DateTime nextHourLocal = RTClock::utcToLocal(DateTime(now.unix + 3600UL));
-            inDstFallbackFirstPass = (nextHourLocal.year() == now.year &&
-                                      nextHourLocal.month() == now.month &&
-                                      nextHourLocal.day() == now.day &&
-                                      nextHourLocal.hour() == now.hour);
+            nowUnixAligned = true;
+            if (gState.auto_dst) {
+                DateTime nextHourLocal = RTClock::utcToLocal(DateTime(now.unix + 3600UL));
+                inDstFallbackFirstPass = (nextHourLocal.year() == now.year &&
+                                          nextHourLocal.month() == now.month &&
+                                          nextHourLocal.day() == now.day &&
+                                          nextHourLocal.hour() == now.hour);
+            }
         }
     }
 
@@ -1002,6 +1015,9 @@ bool Scheduler::computeNext(AppMode mode, const SystemTime& now,
         if (_dayMatches(sched, candidate_day_1970, writeBack)) {
             bool found = false;
             uint16_t bestKey = 0xFFFF;
+            uint32_t bestUtc = 0xFFFFFFFFUL;
+            const bool compareByUtc = (dayOffset <= 1 && nowUnixAligned);
+            const DateTime candDate(candidate_day_1970 * 86400UL);
             for (uint8_t i = 0; i < sched.slot_count && i < MAX_SLOTS_PER_MODE; i++) {
                 const ScheduleSlot& sl = sched.slots[i];
                 bool isFallbackRepeat = false;
@@ -1014,35 +1030,61 @@ bool Scheduler::computeNext(AppMode mode, const SystemTime& now,
                         isFallbackRepeat = true;
                     }
                 }
+                uint32_t slotUtc = 0;
+                const bool needUtc = compareByUtc ||
+                    (dayOffset <= 1 && mode == gState.mode &&
+                     now.unix >= UNIX_MIN_VALID && now.unix <= UNIX_MAX_VALID &&
+                     (_lastTriggerUnix[i] > 0 || _suppressedCatchUpUtc[i] > 0));
+                if (needUtc) {
+                    const DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(),
+                                             sl.hour, sl.minute, 0);
+                    slotUtc = _resolveSlotUtc(slotLocal, now.unix);
+                }
                 // Skip slots already triggered/suppressed within DST_DUP_WINDOW_S (2 h)
                 // across both today (dayOffset==0) and tomorrow (dayOffset==1) so
                 // cross-midnight recovery validation and backward-jump predictions agree.
                 if (dayOffset <= 1 && mode == gState.mode &&
                     now.unix >= UNIX_MIN_VALID && now.unix <= UNIX_MAX_VALID &&
                     (_lastTriggerUnix[i] > 0 || _suppressedCatchUpUtc[i] > 0)) {
-                    DateTime candDate(candidate_day_1970 * 86400UL);
-                    DateTime slotLocal(candDate.year(), candDate.month(), candDate.day(),
-                                       sl.hour, sl.minute, 0);
-                    uint32_t slotUtc = _resolveSlotUtc(slotLocal, now.unix);
-                    if ((_lastTriggerUnix[i] > 0 && _isSlotDup(i, slotUtc)) ||
-                        (_suppressedCatchUpUtc[i] > 0 && _suppressedCatchUpUtc[i] == slotUtc)) {
+                    if (_lastTriggerUnix[i] > 0 && _isSlotDup(i, slotUtc)) {
                         continue;
                     }
+                    if (_suppressedCatchUpUtc[i] > 0 && _suppressedCatchUpUtc[i] == slotUtc) {
+                        uint32_t pass2Utc = 0;
+                        if (_isDstFallbackPass1(slotUtc, candDate, sl.hour, sl.minute, &pass2Utc) &&
+                            !(_lastTriggerUnix[i] > 0 && _isSlotDup(i, pass2Utc))) {
+                            slotUtc = pass2Utc;
+                            isFallbackRepeat = true;
+                        } else {
+                            continue;
+                        }
+                    }
                 }
-                uint16_t slotKey = (uint16_t)sl.hour * 60U + sl.minute;
-                if (dayOffset == 0 && inDstFallbackFirstPass &&
-                    (isFallbackRepeat || sl.hour > now.hour)) {
-                    slotKey = (uint16_t)(slotKey + 60U); // Pass-2 and post-transition slots follow Pass-1
-                }
-                if (!found || slotKey < bestKey) {
-                    bestKey  = slotKey;
-                    out_hour = sl.hour;
-                    out_min  = sl.minute;
-                    found    = true;
+                if (compareByUtc) {
+                    if (!found || slotUtc < bestUtc) {
+                        bestUtc  = slotUtc;
+                        out_hour = sl.hour;
+                        out_min  = sl.minute;
+                        found    = true;
+                    }
+                } else {
+                    uint16_t slotKey = (uint16_t)sl.hour * 60U + sl.minute;
+                    if (dayOffset == 0 && inDstFallbackFirstPass &&
+                        (isFallbackRepeat || sl.hour > now.hour)) {
+                        slotKey = (uint16_t)(slotKey + 60U); // Pass-2 and post-transition slots follow Pass-1
+                    }
+                    if (!found || slotKey < bestKey) {
+                        bestKey  = slotKey;
+                        bestUtc  = slotUtc;
+                        out_hour = sl.hour;
+                        out_min  = sl.minute;
+                        found    = true;
+                    }
                 }
             }
             if (found) {
                 if (out_day_1970) *out_day_1970 = candidate_day_1970;
+                if (out_utc) *out_utc = (bestUtc != 0xFFFFFFFFUL) ? bestUtc : 0UL;
                 return true;
             }
         }

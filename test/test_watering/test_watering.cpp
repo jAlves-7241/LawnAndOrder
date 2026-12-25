@@ -2022,6 +2022,54 @@ static void test_watering_short_manual_subsumption_and_filtered_auto_suppresses_
     TEST_ASSERT_FALSE(wateringCtrl.isActive());
 }
 
+static void test_watering_dst_pass2_manual_recovery_not_subsumed_by_pass1_history(void) {
+    // Complete a 2-min MANUAL run during EU DST fall-back Pass 1 (2026-10-25 00:30 UTC -> local 01:30).
+    // Then start a second MANUAL run 60 min later during Pass 2 (01:30 UTC -> local 01:30) and
+    // reboot before the 2-min checkpoint: Pass 2 MUST resume and NOT be subsumed by Pass 1's history.
+    storage.clear();
+    history.clear();
+    gState.setup_done = true;
+    gState.rtc_valid = true;
+    gState.auto_dst = true;
+    gState.mode = AppMode::DESATIVADO;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int z = 1; z < NUM_ZONES; z++) {
+        gState.zones[z].enabled = false;
+        gState.zones[z].duration_min = 0;
+    }
+    TEST_ASSERT_TRUE(storage.save());
+
+    const uint32_t pass1Utc = DateTime(2026, 10, 25, 0, 30, 0).unixtime();
+    const uint32_t pass2Utc = DateTime(2026, 10, 25, 1, 30, 0).unixtime();
+    const DateTime pass1Loc = RTClock::utcToLocal(DateTime(pass1Utc));
+
+    HistoryEntry p1Entry = {};
+    p1Entry.year = pass1Loc.year();
+    p1Entry.month = pass1Loc.month();
+    p1Entry.day = pass1Loc.day();
+    p1Entry.hour = pass1Loc.hour();
+    p1Entry.min = pass1Loc.minute();
+    p1Entry.zone_dur[0] = 5;
+    p1Entry.trigger = WaterTrigger::MANUAL;
+    history.record(p1Entry, false);
+    TEST_ASSERT_EQUAL_UINT16(1, history.entryCount());
+
+    RecoveryState p2Rec = {};
+    p2Rec.active = true;
+    p2Rec.start_unix_time = pass2Utc + 10UL; // 01:30:10 UTC (Pass 2, same local HH:MM)
+    p2Rec.queuePos = 0;
+    p2Rec.queueLen = 1;
+    p2Rec.queue[0] = { 0, 5UL * 60000UL };
+    p2Rec.trigger = WaterTrigger::MANUAL;
+    TEST_ASSERT_TRUE(storage.saveRecoveryState(p2Rec));
+
+    gState.now = RTClock::toSystemTime(RTClock::utcToLocal(DateTime(pass2Utc + 40UL)), pass2Utc + 40UL);
+    wateringCtrl = WateringController();
+    wateringCtrl.begin();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    wateringCtrl.stop();
+}
+
 };
 
 int main(void) {
@@ -2062,5 +2110,6 @@ int main(void) {
     RUN_UT(test_watering_auto_recovery_clamps_reduced_zone_durations);
     RUN_UT(test_watering_failed_checkpoint_rolls_back_retries_and_flushes_on_reboot);
     RUN_UT(test_watering_short_manual_subsumption_and_filtered_auto_suppresses_slot);
+    RUN_UT(test_watering_dst_pass2_manual_recovery_not_subsumed_by_pass1_history);
     return UNITY_END();
 }

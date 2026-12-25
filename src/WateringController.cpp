@@ -77,7 +77,7 @@ static bool _isSubsumedByLatestHistory(const RecoveryState& rec, bool requireMan
     if (rec.trigger == WaterTrigger::TEST) return false;
     if (rec.start_unix_time < UNIX_MIN_VALID || rec.start_unix_time > UNIX_MAX_VALID) return false;
     DateTime startDT = RTClock::utcToLocal(DateTime(rec.start_unix_time));
-    if (startDT.year() < DATE_YEAR_MIN || startDT.year() > DATE_YEAR_MAX) return false;
+    if (startDT.year() < DATE_YEAR_MIN - 1 || startDT.year() > DATE_YEAR_MAX + 1) return false;
     HistoryEntry last = {};
     if (history.readLast(1, &last) != 1) return false;
     if (last.year != startDT.year() ||
@@ -96,12 +96,20 @@ static bool _isSubsumedByLatestHistory(const RecoveryState& rec, bool requireMan
         lastTotalMin += last.zone_dur[z];
     }
     // For MANUAL/CUSTOM runs, guard against falsely suppressing a back-to-back manual run
-    // started in the same calendar minute HH:MM. A second run in the same minute is only
-    // possible when the prior recorded run took < 60 s (lastTotalMin <= 1) AND started before
-    // this run (so this run starts at second >= 30, after the 30 s minimum recording threshold).
+    // started in the same calendar minute HH:MM, or a Pass-2 run on EU DST fall-back night
+    // whose local HH:MM collides with a prior Pass-1 run 60 min earlier.
     if (requireManualGuard && rec.trigger != WaterTrigger::AUTO && !_hasRecordedZoneDur(rec)) {
         if (lastTotalMin < 2U && (rec.start_unix_time % 60UL) >= 30UL) {
             return false;
+        }
+        if (gState.auto_dst) {
+            const DateTime localMin(startDT.year(), startDT.month(), startDT.day(),
+                                    startDT.hour(), startDT.minute(), 0);
+            const uint32_t pass1Utc = RTClock::localToUtc(localMin).unixtime();
+            const uint32_t startMinUtc = rec.start_unix_time - (rec.start_unix_time % 60UL);
+            if (startMinUtc != pass1Utc && startMinUtc == pass1Utc + 3600UL) {
+                return false;
+            }
         }
     }
     return true;
@@ -114,7 +122,7 @@ static void _recordPartialRecovery(const RecoveryState& rec) {
     if (rec.start_unix_time < UNIX_MIN_VALID || rec.start_unix_time > UNIX_MAX_VALID) return;
     if (!_hasRecordedZoneDur(rec)) return;
     DateTime startDT = RTClock::utcToLocal(DateTime(rec.start_unix_time));
-    if (startDT.year() < DATE_YEAR_MIN || startDT.year() > DATE_YEAR_MAX) return;
+    if (startDT.year() < DATE_YEAR_MIN - 1 || startDT.year() > DATE_YEAR_MAX + 1) return;
     if (_isSubsumedByLatestHistory(rec)) return;
 
     HistoryEntry entry = {};

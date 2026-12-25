@@ -2579,6 +2579,101 @@ static void test_scheduler_mark_suppressed_block_dst_pass2_and_clears_sup_on_fir
     MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO] = origCustom;
 }
 
+static void test_scheduler_dst_suppressed_pass1_finds_pass2_susp_expiry_collision_and_pass1_next(void) {
+    ModeSchedule origCustom = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    auto setUtcNow = [](uint32_t utc) {
+        gState.now = RTClock::toSystemTime(RTClock::utcToLocal(DateTime(utc)), utc);
+    };
+
+    // 1. EU DST fall-back night (2026-10-25): Pass 1 suppressed into _suppressedCatchUpUtc[0]
+    //    must still resolve Pass 2 in computeNext()/getNextCycleUnix()/isCycleExpired() when queried
+    //    before Pass 1, instead of jumping to tomorrow.
+    gState.setup_done = true;
+    gState.auto_dst = true;
+    gState.rtc_valid = true;
+    gState.suspended = false;
+    gState.suspended_until = 0;
+    gState.zones[0] = { "Z1", true, 5 };
+    for (int z = 1; z < NUM_ZONES; z++) gState.zones[z].enabled = false;
+
+    const DateTime pass1Utc(2026, 10, 25, 0, 30, 0); // 01:30 local DST (Pass 1)
+    const DateTime pass2Utc(2026, 10, 25, 1, 30, 0); // 01:30 local STD (Pass 2)
+    const DateTime pass1Loc = RTClock::utcToLocal(pass1Utc);
+
+    gState.mode = AppMode::PERSONALIZADO;
+    ModeSchedule& cs = MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO];
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 1;
+    cs.slots[0] = { pass1Loc.hour(), pass1Loc.minute() };
+
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    scheduler._suppressedCatchUpUtc[0] = pass1Utc.unixtime();
+
+    const uint32_t beforePass1Utc = pass1Utc.unixtime() - 300UL; // 00:25 UTC
+    const SystemTime startST = RTClock::toSystemTime(RTClock::utcToLocal(DateTime(beforePass1Utc)), beforePass1Utc);
+    const uint32_t nextUtc = scheduler.getNextCycleUnix(startST);
+    TEST_ASSERT_EQUAL_UINT32(pass2Utc.unixtime(), nextUtc);
+
+    // Blackout spanning across Pass 2 (00:25 UTC -> 01:35 UTC) must be flagged as expired!
+    const uint32_t afterPass2Utc = pass2Utc.unixtime() + 300UL; // 01:35 UTC
+    const SystemTime nowST = RTClock::toSystemTime(RTClock::utcToLocal(DateTime(afterPass2Utc)), afterPass2Utc);
+    TEST_ASSERT_TRUE(scheduler.isCycleExpired(beforePass1Utc, nowST, 300UL));
+
+    // 2. Suspension expiring across a forward clock jump past a slot while a TEST run is active
+    //    must defer the missed slot via _handleSlotCollision() and fire it once TEST ends.
+    gState.mode = AppMode::FRACO; // 08:00 daily
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    const uint32_t slot08Utc = RTClock::localToUtc(DateTime(2026, 6, 15, 8, 0, 0)).unixtime();
+    gState.suspended = true;
+    gState.suspended_until = slot08Utc - 300UL; // expires at 07:55
+    setUtcNow(slot08Utc - 360UL);               // 07:54
+    scheduler.begin();
+
+    TEST_ASSERT_TRUE(wateringCtrl.startTest(0));
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+
+    // Jump clock to 08:02 (past both 07:55 expiry and 08:00 slot) while TEST is active
+    setUtcNow(slot08Utc + 120UL);
+    scheduler.update();
+    TEST_ASSERT_FALSE(gState.suspended);
+    TEST_ASSERT_TRUE(scheduler._collisionCatchUpPending);
+
+    // Finish TEST run -> deferred 08:00 AUTO slot fires on next scheduler.update()
+    advanceMockMillis(RELAY_DEADTIME_MS + 10UL);
+    wateringCtrl.update();
+    advanceMockMillis((uint32_t)ZONE_TEST_DURATION_S * 1000UL + 50UL);
+    wateringCtrl.update();
+    TEST_ASSERT_FALSE(wateringCtrl.isActive());
+
+    setUtcNow(slot08Utc + 126UL);
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL(WaterTrigger::AUTO, wateringCtrl.activeTrigger());
+    wateringCtrl.stop();
+
+    // 3. Firing DST fall-back Pass 1 in a 2-slot schedule immediately updates next_hour/next_min
+    //    past the blocked Pass-2 repeat to the afternoon slot (18:00).
+    gState.mode = AppMode::PERSONALIZADO;
+    cs.day_pattern = DayPattern::DAILY;
+    cs.slot_count = 2;
+    cs.slots[0] = { pass1Loc.hour(), pass1Loc.minute() };
+    cs.slots[1] = { 18, 0 };
+    scheduler = Scheduler();
+    scheduler.clearLastTriggers();
+    setUtcNow(pass1Utc.unixtime() - 1UL);
+    scheduler.begin();
+    setUtcNow(pass1Utc.unixtime());
+    scheduler.update();
+    TEST_ASSERT_TRUE(wateringCtrl.isActive());
+    TEST_ASSERT_EQUAL_UINT8(18, gState.next_hour);
+    TEST_ASSERT_EQUAL_UINT8(0, gState.next_min);
+    wateringCtrl.stop();
+
+    MODE_SCHEDULES[(uint8_t)AppMode::PERSONALIZADO] = origCustom;
+}
+
 };
 
 int main(void) {
@@ -2641,5 +2736,6 @@ int main(void) {
     RUN_UT(test_scheduler_dst_fallback_long_custom_collision_preserves_pass2_and_catchup_stamps_older_slots);
     RUN_UT(test_scheduler_dst_fallback_manual_collision_blocks_pass2);
     RUN_UT(test_scheduler_mark_suppressed_block_dst_pass2_and_clears_sup_on_fire);
+    RUN_UT(test_scheduler_dst_suppressed_pass1_finds_pass2_susp_expiry_collision_and_pass1_next);
     return UNITY_END();
 }
